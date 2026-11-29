@@ -22,6 +22,8 @@ import type {
 import type {Stats} from 'node:fs';
 
 import hasIncludedExtension from '../lib/hasIncludedExtension';
+import fs from 'node:fs';
+import {platform} from 'node:os';
 import path from 'node:path';
 
 /**
@@ -99,4 +101,28 @@ export function typeFromStat(stat: Stats): ?ChangeEventMetadata['type'] {
     return 'f'; // "Regular" file
   }
   return null;
+}
+
+/**
+ * Expand a Windows watch root that may contain 8.3 short names, such as
+ * `C:\Users\RUNNER~1`, to its long form for `fs.watch`.
+ *
+ * libuv 1.52 resolves each changed path to its long form and expects it to
+ * start with the watch path, which it doesn't under a short-name root. Node
+ * 24.16-24.20 and 26.0-26.7 abort on the failed assertion
+ * (https://github.com/libuv/libuv/issues/5010). Node 24.21+ and 26.8+ fall back
+ * to the name ReadDirectoryChangesW reports, which is the 8.3 alias for a file
+ * written through it (e.g. `A-LONG~1.JS`). That name fails the extension check,
+ * so the change is missed.
+ */
+export function getWatchRoot(root: string): string {
+  if (platform() === 'win32' && root.includes('~')) {
+    try {
+      // The non-native realpath implementation preserves 8.3 short names.
+      return fs.realpathSync.native(root);
+    } catch {
+      // Preserve fs.watch's existing handling of inaccessible roots.
+    }
+  }
+  return root;
 }
