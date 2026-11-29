@@ -1056,6 +1056,9 @@ describe('processRequest', () => {
       ['bytes=0-99', 206, 'bytes 0-9/10', 'i am image'],
       ['bytes=-5', 206, 'bytes 5-9/10', 'image'],
       ['bytes=10-', 416, 'bytes */10', ''],
+      // Other Range headers are ignored and the whole asset is sent
+      ['bytes=5-3', 200, undefined, 'i am image'],
+      ['bytes=0-1,3-4', 200, undefined, 'i am image'],
     ])(
       'should answer the range request %s with %i',
       async (range, status, contentRange, body) => {
