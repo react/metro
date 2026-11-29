@@ -1050,6 +1050,27 @@ describe('processRequest', () => {
       expect(response.getHeader('content-range')).toBe('bytes 0-3/10');
     });
 
+    test.each([
+      // [range, status, Content-Range, body]
+      ['bytes=5-', 206, 'bytes 5-9/10', 'image'],
+      ['bytes=0-99', 206, 'bytes 0-9/10', 'i am image'],
+      ['bytes=-5', 206, 'bytes 5-9/10', 'image'],
+      ['bytes=10-', 416, 'bytes */10', ''],
+    ])(
+      'should answer the range request %s with %i',
+      async (range, status, contentRange, body) => {
+        getAsset.mockResolvedValue('i am image');
+
+        const response = await makeRequest('/assets/imgs/a.png?platform=ios', {
+          headers: {range},
+        });
+
+        expect(response.statusCode).toBe(status);
+        expect(response.getHeader('content-range')).toBe(contentRange);
+        expect(response._getString()).toBe(body);
+      },
+    );
+
     test('should return content-type and content-length header for a png asset', async () => {
       const mockData = 'i am image';
       getAsset.mockResolvedValue(mockData);

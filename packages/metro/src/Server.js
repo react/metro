@@ -501,18 +501,29 @@ export default class Server {
     data: string | Buffer,
     assetPath: string,
   ): Buffer | string {
-    if (req.headers && req.headers.range) {
-      const [rangeStart, rangeEnd] = req.headers.range
-        .replace(/bytes=/, '')
-        .split('-');
-      const dataStart = parseInt(rangeStart, 10);
-      const dataEnd = rangeEnd ? parseInt(rangeEnd, 10) : data.length - 1;
-      const chunksize = dataEnd - dataStart + 1;
+    // A single byte range: `first-last`, `first-` or the suffix `-length`.
+    // Any other Range header is ignored and the whole asset is sent.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers?.range ?? '');
+    const first = range?.[1] ? parseInt(range[1], 10) : null;
+    const last = range?.[2] ? parseInt(range[2], 10) : null;
+    if (
+      (first != null || last != null) &&
+      (first == null || last == null || first <= last)
+    ) {
+      const size = data.length;
+      const dataStart = first ?? Math.max(size - (last ?? 0), 0);
+      const dataEnd =
+        first == null || last == null ? size - 1 : Math.min(last, size - 1);
+
+      if (dataStart >= size) {
+        res.writeHead(416, {'Content-Range': `bytes */${size}`});
+        return '';
+      }
 
       res.writeHead(206, {
         'Accept-Ranges': 'bytes',
-        'Content-Length': chunksize.toString(),
-        'Content-Range': `bytes ${dataStart}-${dataEnd}/${data.length}`,
+        'Content-Length': String(dataEnd - dataStart + 1),
+        'Content-Range': `bytes ${dataStart}-${dataEnd}/${size}`,
       });
 
       return data.slice(dataStart, dataEnd + 1);
