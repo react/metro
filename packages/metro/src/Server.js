@@ -40,6 +40,8 @@ import type {
   ActionStartLogEntry,
 } from 'metro-core/private/Logger';
 import type {CustomResolverOptions} from 'metro-resolver/private/types';
+import type {MixedSourceMap} from 'metro-source-map';
+import type {IConsumer} from 'metro-source-map/private/Consumer/types';
 import type {CustomTransformOptions} from 'metro-transform-worker';
 import type {ServerResponse} from 'node:http';
 
@@ -54,6 +56,7 @@ import IncrementalBundler from './IncrementalBundler';
 import ResourceNotFoundError from './IncrementalBundler/ResourceNotFoundError';
 import {calculateBundleProgressRatio} from './lib/bundleProgressUtils';
 import bundleToString from './lib/bundleToString';
+import compileHermesBytecode from './lib/compileHermesBytecode';
 import formatBundlingError from './lib/formatBundlingError';
 import getGraphId from './lib/getGraphId';
 import {
@@ -77,6 +80,7 @@ import {codeFrameColumns} from '@babel/code-frame';
 import debugModule from 'debug';
 import * as jscSafeUrl from 'jsc-safe-url';
 import {Logger} from 'metro-core';
+import {Consumer, composeSourceMaps} from 'metro-source-map';
 import mime from 'mime-types';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -146,6 +150,12 @@ type FetchTiming = {
   isPrefetch: boolean,
 };
 
+type HermesBytecodeSourceMap = {
+  readonly consumer: IConsumer,
+  readonly map: MixedSourceMap,
+  readonly sourceUrl: ?string,
+};
+
 export default class Server {
   _bundler: IncrementalBundler;
   _config: ConfigT;
@@ -160,6 +170,8 @@ export default class Server {
   _rootUrlMap: RootUrlMap;
   _fetchTimings: Array<FetchTiming>;
   _activeFetchCount: number;
+  _hermesBytecodeSourceMapsByGraphId: Map<GraphId, HermesBytecodeSourceMap>;
+  _hermesBytecodeSourceMapsBySourceUrl: Map<string, HermesBytecodeSourceMap>;
 
   constructor(config: ConfigT, options?: ServerOptions) {
     this._config = config;
@@ -190,6 +202,8 @@ export default class Server {
     this._isEnded = false;
     this._fetchTimings = [];
     this._activeFetchCount = 0;
+    this._hermesBytecodeSourceMapsByGraphId = new Map();
+    this._hermesBytecodeSourceMapsBySourceUrl = new Map();
 
     // TODO(T34760917): These two properties should eventually be instantiated
     // elsewhere and passed as parameters, since they are also needed by
@@ -206,6 +220,8 @@ export default class Server {
   async end() {
     if (!this._isEnded) {
       await this._bundler.end();
+      this._hermesBytecodeSourceMapsByGraphId.clear();
+      this._hermesBytecodeSourceMapsBySourceUrl.clear();
       this._isEnded = true;
     }
   }
@@ -1067,7 +1083,7 @@ export default class Server {
     },
     createEndEntry(
       context: ProcessEndContext<{
-        bundle: string,
+        bundle: string | Buffer,
         lastModifiedDate: Date,
         nextRevId: RevisionId,
         numModifiedFiles: number,
@@ -1177,13 +1193,43 @@ export default class Server {
 
       const bundleCode = typeof bundle === 'string' ? bundle : bundle.code;
 
+      let responseBundle: string | Buffer = bundleCode;
+      const hermesCompilerPath =
+        this._config.serializer.unstable_hermesCompilerPath;
+      if (
+        transformOptions.dev &&
+        !serializerOptions.modulesOnly &&
+        hermesCompilerPath != null
+      ) {
+        bundlePerfLogger.point('compilingHermesBytecode_start');
+        const compiledBundle = await compileHermesBytecode(
+          hermesCompilerPath,
+          bundleCode,
+        );
+        const sourceUrl = serializerOptions.sourceUrl;
+        const sourceMap: HermesBytecodeSourceMap = {
+          consumer: new Consumer(compiledBundle.sourceMap),
+          map: compiledBundle.sourceMap,
+          sourceUrl,
+        };
+        this._hermesBytecodeSourceMapsByGraphId.set(graphId, sourceMap);
+        if (sourceUrl != null) {
+          this._hermesBytecodeSourceMapsBySourceUrl.set(
+            this._rewriteAndNormalizeUrl(sourceUrl),
+            sourceMap,
+          );
+        }
+        responseBundle = compiledBundle.bytecode;
+        bundlePerfLogger.point('compilingHermesBytecode_end');
+      }
+
       return {
         numModifiedFiles: delta.reset
           ? delta.added.size + revision.prepend.length
           : delta.added.size + delta.modified.size + delta.deleted.size,
         lastModifiedDate: revision.date,
         nextRevId: revision.id,
-        bundle: bundleCode,
+        bundle: responseBundle,
       };
     },
     finish({req, mres, serializerOptions, result, bundlePerfLogger}) {
@@ -1237,6 +1283,13 @@ export default class Server {
     },
     delete: async ({graphId, res}) => {
       await this._bundler.endGraph(graphId);
+      const sourceMap = this._hermesBytecodeSourceMapsByGraphId.get(graphId);
+      if (sourceMap?.sourceUrl != null) {
+        this._hermesBytecodeSourceMapsBySourceUrl.delete(
+          this._rewriteAndNormalizeUrl(sourceMap.sourceUrl),
+        );
+      }
+      this._hermesBytecodeSourceMapsByGraphId.delete(graphId);
       res.statusCode = 204;
       res.end();
     },
@@ -1311,7 +1364,7 @@ export default class Server {
         prepend = [];
       }
 
-      return await sourceMapStringNonBlocking(
+      const sourceMap = await sourceMapStringNonBlocking(
         [...prepend, ...this._getSortedModules(graph)],
         {
           excludeSource: serializerOptions.excludeSource,
@@ -1322,6 +1375,14 @@ export default class Server {
             this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
         },
       );
+      const hermesSourceMap =
+        this._hermesBytecodeSourceMapsByGraphId.get(graphId);
+      if (transformOptions.dev && hermesSourceMap != null) {
+        return JSON.stringify(
+          composeSourceMaps([JSON.parse(sourceMap), hermesSourceMap.map]),
+        );
+      }
+      return sourceMap;
     },
     finish({mres, result}) {
       mres.setHeader('Content-Type', 'application/json');
@@ -1526,7 +1587,9 @@ export default class Server {
 
       const stack = validatedBody.stack.map((frame, lineNumber) => {
         try {
-          return validateAndNormalizeStackFrame(frame);
+          return this._remapHermesBytecodeStackFrame(
+            validateAndNormalizeStackFrame(frame),
+          );
         } catch (e) {
           throw new Error(`Bad frame at line ${lineNumber}: ${e.message}`);
         }
@@ -1582,6 +1645,29 @@ export default class Server {
       res.statusCode = inputValidated ? 500 : 400;
       res.end(JSON.stringify({error: error.message}));
     }
+  }
+
+  _remapHermesBytecodeStackFrame(frame: StackFrameInput): StackFrameInput {
+    const {column, file, lineNumber} = frame;
+    if (file == null || lineNumber == null || column == null) {
+      return frame;
+    }
+    const sourceMap = this._hermesBytecodeSourceMapsBySourceUrl.get(file);
+    if (sourceMap == null) {
+      return frame;
+    }
+    const originalPosition = sourceMap.consumer.originalPositionFor({
+      line: lineNumber as any,
+      column: column as any,
+    });
+    if (originalPosition.line == null || originalPosition.column == null) {
+      return frame;
+    }
+    return {
+      ...frame,
+      lineNumber: Number(originalPosition.line),
+      column: Number(originalPosition.column),
+    };
   }
 
   async _explodedSourceMapForBundleOptions(

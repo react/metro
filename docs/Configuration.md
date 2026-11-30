@@ -832,6 +832,12 @@ Type: `(graph: ReadOnlyGraph, delta: DeltaResult) => mixed`
 
 Called with the [dependency graph](./Concepts.md#dependency-graph) and the changes since the previous build, each time a graph is built or updated.
 
+#### `unstable_hermesCompilerPath` <div class="label experimental">Experimental</div>
+
+Type: `?string`
+
+Absolute path to a Hermes compiler executable. When set, Metro compiles full development bundle responses to Hermes bytecode after serialization. Partial bundles requested with `modulesOnly=true` and Fast Refresh updates remain JavaScript source. Metro composes the Hermes compiler source map with its own source map and uses it when symbolicating errors. Defaults to `null`.
+
 #### `unstable_lazilyDefineModules` <div class="label experimental">Experimental</div>
 
 Type: `boolean`

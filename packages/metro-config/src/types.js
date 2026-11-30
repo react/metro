@@ -154,6 +154,7 @@ type SerializerConfigT = {
   polyfillModuleNames: ReadonlyArray<string>,
   processModuleFilter: (modules: Module<>) => boolean,
   isThirdPartyModule: (module: Readonly<{path: string, ...}>) => boolean,
+  unstable_hermesCompilerPath: ?string,
   unstable_inlineDependencyMap: boolean,
   // When true, the default bundle serializer emits modules inside a single
   // segment definer (`__registerSegment(0, function (moduleId) { switch ... })`)

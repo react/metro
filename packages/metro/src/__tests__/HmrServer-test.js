@@ -126,7 +126,10 @@ describe('HmrServer', () => {
     });
 
     const config = mergeConfig(getDefaultValues(p('/root')), {
-      serializer: {experimentalSerializerHook: () => {}},
+      serializer: {
+        experimentalSerializerHook: () => {},
+        unstable_hermesCompilerPath: p('/bin/hermesc'),
+      },
       reporter: {update: jest.fn()},
       transformer: {
         unstable_allowRequireContext: false,

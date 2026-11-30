@@ -67,6 +67,7 @@ describe('processRequest', () => {
   let getResolveDependencyFn;
   let getAsset;
   let getAssetsSerializer;
+  let compileHermesBytecode;
 
   beforeEach(() => {
     jest.resetModules();
@@ -128,6 +129,20 @@ describe('processRequest', () => {
     jest.doMock('../../DeltaBundler/Serializers/getAssets', () => ({
       __esModule: true,
       default: getAssetsSerializer,
+    }));
+
+    compileHermesBytecode = jest.fn().mockResolvedValue({
+      bytecode: Buffer.from([0xc6, 0x1f, 0xbc, 0x03]),
+      sourceMap: {
+        version: 3,
+        sources: ['bundle.js'],
+        names: [],
+        mappings: ';;;;;;;;;AACkB',
+      },
+    });
+    jest.doMock('../../lib/compileHermesBytecode', () => ({
+      __esModule: true,
+      default: compileHermesBytecode,
     }));
 
     Server = require('../../Server').default;
@@ -370,6 +385,93 @@ describe('processRequest', () => {
       );
     },
   );
+
+  test('compiles full development bundles with the configured Hermes compiler', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+
+    const response = await makeRequest('mybundle.bundle?runModule=true');
+
+    expect(compileHermesBytecode).toHaveBeenCalledWith(
+      p('/bin/hermesc'),
+      expect.stringContaining('__d(function() {entry();}'),
+    );
+    expect(Buffer.concat(response._responseData)).toEqual(
+      Buffer.from([0xc6, 0x1f, 0xbc, 0x03]),
+    );
+    expect(response.getHeader('Content-Type')).toBe(
+      'application/javascript; charset=UTF-8',
+    );
+    expect(response.getHeader('Content-Length')).toBe('4');
+  });
+
+  test.each([
+    ['production', 'mybundle.bundle?dev=false'],
+    ['modules-only', 'mybundle.bundle?modulesOnly=true'],
+  ])('does not compile %s bundles', async (_kind, requestUrl) => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+
+    const response = await makeRequest(requestUrl);
+
+    expect(compileHermesBytecode).not.toHaveBeenCalled();
+    expect(response.getHeader('Content-Type')).toBe(
+      'application/javascript; charset=UTF-8',
+    );
+  });
+
+  test('composes Hermes and Metro source maps', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+
+    await makeRequest('mybundle.bundle?runModule=true');
+    const response = await makeRequest('mybundle.map?runModule=true');
+
+    expect(response._getJSON()).toMatchObject({
+      version: 3,
+      sources: expect.arrayContaining([p('/root/mybundle.js')]),
+    });
+  });
+
+  test('remaps Hermes bytecode locations before symbolication', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+
+    await makeRequest('mybundle.bundle?runModule=true');
+    const response = await makeRequest('/symbolicate', {
+      headers: {'content-type': 'application/json'},
+      data: JSON.stringify({
+        stack: [
+          {
+            file: 'http://localhost:8081/mybundle.bundle?runModule=true',
+            lineNumber: 10,
+            column: 0,
+            methodName: 'clientSideMethodName',
+          },
+        ],
+      }),
+    });
+
+    expect(response._getJSON().stack).toEqual([
+      expect.objectContaining({
+        file: p('/root/mybundle.js'),
+        lineNumber: 1,
+        column: 0,
+      }),
+    ]);
+  });
 
   test('returns JS bundle without the initial require() call', async () => {
     const response = await makeRequest('mybundle.bundle?runModule=false', null);
