@@ -162,6 +162,8 @@ describe.each(Object.keys(CRAWLERS))(
       rootDir = fs.realpathSync(
         fs.mkdtempSync(join(os.tmpdir(), 'metro-file-map-extensions-')),
       );
+      // Watchman may be configured to refuse watches without a root marker.
+      fs.writeFileSync(join(rootDir, '.watchmanconfig'), '{}');
       for (const name of [
         '.env',
         '.env.local',
