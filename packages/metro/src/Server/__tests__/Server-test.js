@@ -201,17 +201,18 @@ describe('processRequest', () => {
     requrl: string,
     options?: ?Readonly<{
       method?: string,
+      host?: string,
       headers?: Readonly<{[key: string]: string}>,
       data?: string,
     }>,
   ) =>
     new Promise<$FlowFixMe>((resolve, reject) => {
-      const {data, method, headers, ...reqOptions} = options ?? {};
+      const {data, method, host, headers, ...reqOptions} = options ?? {};
       const actualMethod = method ?? (data != null ? 'POST' : 'GET');
       const req = new MockRequest({
         url: requrl,
         method: actualMethod,
-        headers: {...headers, host: 'localhost:8081'},
+        headers: {...headers, host: host ?? 'localhost:8081'},
         ...reqOptions,
       });
       req.socket = {};
@@ -434,8 +435,10 @@ describe('processRequest', () => {
     );
 
     await makeRequest('mybundle.bundle?runModule=true');
+    getDelta.mockClear();
     const response = await makeRequest('mybundle.map?runModule=true');
 
+    expect(getDelta).not.toHaveBeenCalled();
     expect(response._getJSON()).toMatchObject({
       version: 3,
       sources: expect.arrayContaining([p('/root/mybundle.js')]),
@@ -450,6 +453,7 @@ describe('processRequest', () => {
     );
 
     await makeRequest('mybundle.bundle?runModule=true');
+    getDelta.mockClear();
     const response = await makeRequest('/symbolicate', {
       headers: {'content-type': 'application/json'},
       data: JSON.stringify({
@@ -464,6 +468,7 @@ describe('processRequest', () => {
       }),
     });
 
+    expect(getDelta).not.toHaveBeenCalled();
     expect(response._getJSON().stack).toEqual([
       expect.objectContaining({
         file: p('/root/mybundle.js'),
@@ -529,6 +534,11 @@ describe('processRequest', () => {
   });
 
   test('returns 304 on request of *.bundle when if-modified-since equals Last-Modified', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
     const response = await makeRequest('mybundle.bundle?runModule=true');
     const lastModified = response.getHeader('Last-Modified');
 
@@ -541,11 +551,15 @@ describe('processRequest', () => {
       }
     };
 
-    return makeRequest('mybundle.bundle?runModule=true', {
-      headers: {'if-modified-since': lastModified},
-    }).then(response => {
-      expect(response.statusCode).toEqual(304);
-    });
+    const notModifiedResponse = await makeRequest(
+      'mybundle.bundle?runModule=true',
+      {
+        headers: {'if-modified-since': lastModified},
+      },
+    );
+
+    expect(notModifiedResponse.statusCode).toEqual(304);
+    expect(compileHermesBytecode).toHaveBeenCalledTimes(1);
   });
 
   test('returns 200 on request of *.bundle when something changes (ignoring if-modified-since headers)', async () => {
@@ -753,6 +767,12 @@ describe('processRequest', () => {
   });
 
   test('source map request respects `modulesOnly` option', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+    await makeRequest('mybundle.bundle');
     const response = await makeRequest('mybundle.map?modulesOnly=true');
 
     expect(response._getJSON()).toEqual({
@@ -781,6 +801,64 @@ describe('processRequest', () => {
           },
         },
       ],
+    });
+  });
+
+  test('removes all Hermes source maps when deleting a graph', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+
+    await makeRequest('mybundle.bundle', {host: 'localhost:8081'});
+    await makeRequest('mybundle.bundle', {
+      host: '127.0.0.1:8081',
+    });
+
+    await makeRequest('mybundle.bundle', {method: 'DELETE'});
+
+    for (const host of ['localhost:8081', '127.0.0.1:8081']) {
+      const sourceUrl = `http://${host}/mybundle.bundle`;
+      const response = await makeRequest('/symbolicate', {
+        headers: {'content-type': 'application/json'},
+        data: JSON.stringify({
+          stack: [{file: sourceUrl, lineNumber: 10, column: 0}],
+        }),
+      });
+      expect(response._getJSON().stack[0]).toMatchObject({
+        file: sourceUrl,
+        lineNumber: 10,
+        column: 0,
+      });
+    }
+  });
+
+  test('does not cache a Hermes source map after graph deletion', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+    const IncrementalBundler = require('../../IncrementalBundler').default;
+    jest
+      .spyOn(IncrementalBundler.prototype, 'getRevisionByGraphId')
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(null);
+
+    await makeRequest('mybundle.bundle');
+
+    const sourceUrl = 'http://localhost:8081/mybundle.bundle';
+    const response = await makeRequest('/symbolicate', {
+      headers: {'content-type': 'application/json'},
+      data: JSON.stringify({
+        stack: [{file: sourceUrl, lineNumber: 10, column: 0}],
+      }),
+    });
+    expect(response._getJSON().stack[0]).toMatchObject({
+      file: sourceUrl,
+      lineNumber: 10,
+      column: 0,
     });
   });
 

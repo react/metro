@@ -152,7 +152,11 @@ type FetchTiming = {
 
 type HermesBytecodeSourceMap = {
   readonly consumer: IConsumer,
+  readonly explodedSourceMap: ExplodedSourceMap,
+  readonly graphId: GraphId,
   readonly map: MixedSourceMap,
+  readonly metroSourceMap: MixedSourceMap,
+  readonly sourceMapUrl: ?string,
   readonly sourceUrl: ?string,
 };
 
@@ -1098,6 +1102,7 @@ export default class Server {
       graphId,
       graphOptions,
       onProgress,
+      req,
       resolverOptions,
       serializerOptions,
       transformOptions,
@@ -1199,25 +1204,59 @@ export default class Server {
       if (
         transformOptions.dev &&
         !serializerOptions.modulesOnly &&
-        hermesCompilerPath != null
+        hermesCompilerPath != null &&
+        req.headers['if-modified-since'] !== revision.date.toUTCString()
       ) {
+        const modules = [
+          ...revision.prepend,
+          ...this._getSortedModules(revision.graph),
+        ];
+        const metroSourceMap = JSON.parse(
+          await sourceMapStringNonBlocking(modules, {
+            excludeSource: serializerOptions.excludeSource,
+            processModuleFilter: this._config.serializer.processModuleFilter,
+            shouldAddToIgnoreList: (module: Module<>) =>
+              this._shouldAddModuleToIgnoreList(module),
+            getSourceUrl: (module: Module<>) =>
+              this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
+          }),
+        );
         bundlePerfLogger.point('compilingHermesBytecode_start');
         const compiledBundle = await compileHermesBytecode(
           hermesCompilerPath,
           bundleCode,
         );
         const sourceUrl = serializerOptions.sourceUrl;
+        const sourceMapUrl = serializerOptions.sourceMapUrl;
         const sourceMap: HermesBytecodeSourceMap = {
           consumer: new Consumer(compiledBundle.sourceMap),
+          explodedSourceMap: getExplodedSourceMap(modules, {
+            processModuleFilter: this._config.serializer.processModuleFilter,
+          }),
+          graphId,
           map: compiledBundle.sourceMap,
+          metroSourceMap,
+          sourceMapUrl,
           sourceUrl,
         };
-        this._hermesBytecodeSourceMapsByGraphId.set(graphId, sourceMap);
-        if (sourceUrl != null) {
-          this._hermesBytecodeSourceMapsBySourceUrl.set(
-            this._rewriteAndNormalizeUrl(sourceUrl),
-            sourceMap,
-          );
+        const currentRevisionPromise =
+          this._bundler.getRevisionByGraphId(graphId);
+        const currentRevision =
+          currentRevisionPromise == null ? null : await currentRevisionPromise;
+        if (currentRevision?.id === revision.id) {
+          this._hermesBytecodeSourceMapsByGraphId.set(graphId, sourceMap);
+          if (sourceUrl != null) {
+            this._hermesBytecodeSourceMapsBySourceUrl.set(
+              this._rewriteAndNormalizeUrl(sourceUrl),
+              sourceMap,
+            );
+          }
+          if (sourceMapUrl != null) {
+            this._hermesBytecodeSourceMapsBySourceUrl.set(
+              this._rewriteAndNormalizeUrl(sourceMapUrl),
+              sourceMap,
+            );
+          }
         }
         responseBundle = compiledBundle.bytecode;
         bundlePerfLogger.point('compilingHermesBytecode_end');
@@ -1283,11 +1322,11 @@ export default class Server {
     },
     delete: async ({graphId, res}) => {
       await this._bundler.endGraph(graphId);
-      const sourceMap = this._hermesBytecodeSourceMapsByGraphId.get(graphId);
-      if (sourceMap?.sourceUrl != null) {
-        this._hermesBytecodeSourceMapsBySourceUrl.delete(
-          this._rewriteAndNormalizeUrl(sourceMap.sourceUrl),
-        );
+      for (const [sourceUrl, sourceMap] of this
+        ._hermesBytecodeSourceMapsBySourceUrl) {
+        if (sourceMap.graphId === graphId) {
+          this._hermesBytecodeSourceMapsBySourceUrl.delete(sourceUrl);
+        }
       }
       this._hermesBytecodeSourceMapsByGraphId.delete(graphId);
       res.statusCode = 204;
@@ -1342,6 +1381,26 @@ export default class Server {
       serializerOptions,
       transformOptions,
     }) => {
+      const sourceUrl = serializerOptions.sourceUrl;
+      const hermesSourceMap =
+        sourceUrl == null
+          ? this._hermesBytecodeSourceMapsByGraphId.get(graphId)
+          : this._hermesBytecodeSourceMapsBySourceUrl.get(
+              this._rewriteAndNormalizeUrl(sourceUrl),
+            );
+      if (
+        transformOptions.dev &&
+        !serializerOptions.modulesOnly &&
+        hermesSourceMap != null
+      ) {
+        return JSON.stringify(
+          composeSourceMaps([
+            hermesSourceMap.metroSourceMap,
+            hermesSourceMap.map,
+          ]),
+        );
+      }
+
       let revision;
       const revPromise = this._bundler.getRevisionByGraphId(graphId);
       if (revPromise == null) {
@@ -1375,13 +1434,6 @@ export default class Server {
             this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
         },
       );
-      const hermesSourceMap =
-        this._hermesBytecodeSourceMapsByGraphId.get(graphId);
-      if (transformOptions.dev && hermesSourceMap != null) {
-        return JSON.stringify(
-          composeSourceMaps([JSON.parse(sourceMap), hermesSourceMap.map]),
-        );
-      }
       return sourceMap;
     },
     finish({mres, result}) {
@@ -1615,10 +1667,13 @@ export default class Server {
 
       debug('Getting source maps for symbolication');
       const sourceMaps = await Promise.all(
-        Array.from(urls.values()).map(normalizedUrl =>
-          this._explodedSourceMapForBundleOptions(
-            this._parseOptions(normalizedUrl),
-          ),
+        Array.from(urls.values()).map(
+          normalizedUrl =>
+            this._hermesBytecodeSourceMapsBySourceUrl.get(normalizedUrl)
+              ?.explodedSourceMap ??
+            this._explodedSourceMapForBundleOptions(
+              this._parseOptions(normalizedUrl),
+            ),
         ),
       );
 
