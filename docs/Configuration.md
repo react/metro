@@ -824,6 +824,8 @@ Type: `?(entryPoint: string, preModules: $ReadOnlyArray<Module>, graph: ReadOnly
 
 Replaces Metro's default bundle serializer. Defaults to `null`.
 
+If it returns `{code, map}`, `map` is the bundle's source map, both in builds and from the dev server's `.map` endpoint. A `.map` request runs the serializer with that request's options and a copy of `preModules`, except for `modulesOnly` bundles, which get Metro's own source map. The dev server's `/symbolicate` endpoint also uses Metro's own source map.
+
 `options.reservedString` is the string [reserved for identifiers that Metro generates](./Bundling.md#modules), e.g. `${options.reservedString}MODULE_ID`. Use this option rather than assuming its value. The default transformer rejects this string in source and JSON files, which prevents accidental collisions.
 
 #### `experimentalSerializerHook`
@@ -1013,7 +1015,7 @@ Whether to periodically check the [filesystem watcher](./Concepts.md#file-watchi
 
 Type: `string`
 
-The name of the temporary file that health checks write into the project. Defaults to `'.metro-health-check'`.
+The name of the temporary file that health checks write into the project. Metro ignores files whose names start with this prefix. Defaults to `'.metro-health-check'`, which is also used if this is an empty string.
 
 :::note
 
