@@ -34,7 +34,6 @@ export default async function compileHermesBytecode(
     await execFileAsync(hermesCompilerPath, [
       '-emit-binary',
       '-O0',
-      '-g',
       '-w',
       '-output-source-map',
       '-out',

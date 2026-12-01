@@ -64,7 +64,6 @@ test('compiles a bundle and returns bytecode with its source map', async () => {
     [
       '-emit-binary',
       '-O0',
-      '-g',
       '-w',
       '-output-source-map',
       '-out',

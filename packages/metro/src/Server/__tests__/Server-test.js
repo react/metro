@@ -409,6 +409,25 @@ describe('processRequest', () => {
     expect(response.getHeader('Content-Length')).toBe('4');
   });
 
+  test('reuses bytecode for an unchanged bundle revision', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+
+    const firstResponse = await makeRequest('mybundle.bundle?runModule=true');
+    const secondResponse = await makeRequest('mybundle.bundle?runModule=true');
+
+    expect(compileHermesBytecode).toHaveBeenCalledTimes(1);
+    expect(Buffer.concat(firstResponse._responseData)).toEqual(
+      Buffer.from([0xc6, 0x1f, 0xbc, 0x03]),
+    );
+    expect(Buffer.concat(secondResponse._responseData)).toEqual(
+      Buffer.from([0xc6, 0x1f, 0xbc, 0x03]),
+    );
+  });
+
   test.each([
     ['production', 'mybundle.bundle?dev=false'],
     ['modules-only', 'mybundle.bundle?modulesOnly=true'],
