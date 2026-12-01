@@ -71,7 +71,7 @@ type JestMockFn<TArguments extends ReadonlyArray<any>, TReturn> = {
   /**
    * Returns the current implementation, or undefined for an unimplemented mock.
    */
-  getMockImplementation(): void | ((...args: TArguments) => TReturn),
+  getMockImplementation(): undefined | ((...args: TArguments) => TReturn),
   /**
    * Accepts a function that should be used as the implementation of the mock.
    * The mock itself will still record all calls that go into and instances
@@ -1001,22 +1001,22 @@ type JestDoneFn = {
 
 /** Runs this function after every test inside this context */
 declare function afterEach(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** Runs this function before every test inside this context */
 declare function beforeEach(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** Runs this function after all tests have finished inside this context */
 declare function afterAll(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** Runs this function before any tests have started inside this context */
 declare function beforeAll(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 
@@ -1148,7 +1148,7 @@ declare var it: {
 
 declare function fit(
   name: JestTestName,
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** An individual test unit */
