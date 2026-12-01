@@ -30,6 +30,7 @@ import type {
   BundleOptions,
   GraphOptions,
   ResolverInputOptions,
+  SerializerOptions,
   SplitBundleOptions,
 } from './shared/types';
 import type {IncomingMessage} from 'connect';
@@ -161,6 +162,18 @@ type HermesBytecodeSourceMap = {
   readonly sourceMapUrl: ?string,
   readonly sourceUrl: ?string,
 };
+
+function shouldCompileHermesBytecode(
+  transformOptions: TransformInputOptions,
+  serializerOptions: SerializerOptions,
+): boolean {
+  return (
+    transformOptions.dev &&
+    (transformOptions.platform === 'android' ||
+      transformOptions.platform === 'ios') &&
+    !serializerOptions.modulesOnly
+  );
+}
 
 export default class Server {
   _bundler: IncrementalBundler;
@@ -1204,8 +1217,7 @@ export default class Server {
       const hermesCompilerPath =
         this._config.serializer.unstable_hermesCompilerPath;
       if (
-        transformOptions.dev &&
-        !serializerOptions.modulesOnly &&
+        shouldCompileHermesBytecode(transformOptions, serializerOptions) &&
         hermesCompilerPath != null &&
         req.headers['if-modified-since'] !== revision.date.toUTCString()
       ) {
@@ -1254,11 +1266,7 @@ export default class Server {
           };
           const currentRevisionPromise =
             this._bundler.getRevisionByGraphId(graphId);
-          const currentRevision =
-            currentRevisionPromise == null
-              ? null
-              : await currentRevisionPromise;
-          if (currentRevision?.id === revision.id) {
+          if (currentRevisionPromise != null) {
             this._hermesBytecodeSourceMapsByGraphId.set(graphId, sourceMap);
             if (sourceUrl != null) {
               this._hermesBytecodeSourceMapsBySourceUrl.set(
@@ -1405,8 +1413,7 @@ export default class Server {
               this._rewriteAndNormalizeUrl(sourceUrl),
             );
       if (
-        transformOptions.dev &&
-        !serializerOptions.modulesOnly &&
+        shouldCompileHermesBytecode(transformOptions, serializerOptions) &&
         hermesSourceMap != null
       ) {
         return JSON.stringify(

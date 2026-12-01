@@ -836,7 +836,7 @@ Called with the [dependency graph](./Concepts.md#dependency-graph) and the chang
 
 Type: `?string`
 
-Absolute path to a Hermes compiler executable. When set, Metro compiles full development bundle responses to Hermes bytecode after serialization. Partial bundles requested with `modulesOnly=true` and Fast Refresh updates remain JavaScript source. Metro composes the Hermes compiler source map with its own source map and uses it when symbolicating errors. Defaults to `null`.
+Absolute path to a Hermes compiler executable. When set, Metro compiles full Android and iOS development bundle responses to Hermes bytecode after serialization. Other platforms, partial bundles requested with `modulesOnly=true`, and Fast Refresh updates remain JavaScript source. Only enable this option for apps that use Hermes, and ensure the compiler matches the Hermes runtime in every connected native app. Metro composes the Hermes compiler source map with its own source map and uses it when symbolicating errors. Defaults to `null`.
 
 The initial bytecode bundle does not contain Hermes debug information. Error symbolication is supported, but source-level debugging of the initial bundle, including breakpoints and stepping in React Native DevTools, is not supported while this option is enabled.
 

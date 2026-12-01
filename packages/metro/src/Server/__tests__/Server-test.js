@@ -394,7 +394,9 @@ describe('processRequest', () => {
       } as InputConfigT),
     );
 
-    const response = await makeRequest('mybundle.bundle?runModule=true');
+    const response = await makeRequest(
+      'mybundle.bundle?platform=android&runModule=true',
+    );
 
     expect(compileHermesBytecode).toHaveBeenCalledWith(
       p('/bin/hermesc'),
@@ -416,8 +418,12 @@ describe('processRequest', () => {
       } as InputConfigT),
     );
 
-    const firstResponse = await makeRequest('mybundle.bundle?runModule=true');
-    const secondResponse = await makeRequest('mybundle.bundle?runModule=true');
+    const firstResponse = await makeRequest(
+      'mybundle.bundle?platform=android&runModule=true',
+    );
+    const secondResponse = await makeRequest(
+      'mybundle.bundle?platform=android&runModule=true',
+    );
 
     expect(compileHermesBytecode).toHaveBeenCalledTimes(1);
     expect(Buffer.concat(firstResponse._responseData)).toEqual(
@@ -429,8 +435,9 @@ describe('processRequest', () => {
   });
 
   test.each([
-    ['production', 'mybundle.bundle?dev=false'],
-    ['modules-only', 'mybundle.bundle?modulesOnly=true'],
+    ['production', 'mybundle.bundle?platform=android&dev=false'],
+    ['modules-only', 'mybundle.bundle?platform=android&modulesOnly=true'],
+    ['web', 'mybundle.bundle?platform=web'],
   ])('does not compile %s bundles', async (_kind, requestUrl) => {
     server = new Server(
       mergeConfig(config, {
@@ -453,9 +460,11 @@ describe('processRequest', () => {
       } as InputConfigT),
     );
 
-    await makeRequest('mybundle.bundle?runModule=true');
+    await makeRequest('mybundle.bundle?platform=android&runModule=true');
     getDelta.mockClear();
-    const response = await makeRequest('mybundle.map?runModule=true');
+    const response = await makeRequest(
+      'mybundle.map?platform=android&runModule=true',
+    );
 
     expect(getDelta).not.toHaveBeenCalled();
     expect(response._getJSON()).toMatchObject({
@@ -471,14 +480,14 @@ describe('processRequest', () => {
       } as InputConfigT),
     );
 
-    await makeRequest('mybundle.bundle?runModule=true');
+    await makeRequest('mybundle.bundle?platform=android&runModule=true');
     getDelta.mockClear();
     const response = await makeRequest('/symbolicate', {
       headers: {'content-type': 'application/json'},
       data: JSON.stringify({
         stack: [
           {
-            file: 'http://localhost:8081/mybundle.bundle?runModule=true',
+            file: 'http://localhost:8081/mybundle.bundle?platform=android&runModule=true',
             lineNumber: 10,
             column: 0,
             methodName: 'clientSideMethodName',
@@ -495,6 +504,34 @@ describe('processRequest', () => {
         column: 0,
       }),
     ]);
+  });
+
+  test('retains the source map when the graph changes during compilation', async () => {
+    server = new Server(
+      mergeConfig(config, {
+        serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
+      } as InputConfigT),
+    );
+    const IncrementalBundler = require('../../IncrementalBundler').default;
+    jest
+      .spyOn(IncrementalBundler.prototype, 'getRevisionByGraphId')
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(Promise.resolve({id: 'newer-revision'}));
+
+    await makeRequest('mybundle.bundle?platform=android');
+
+    const sourceUrl = 'http://localhost:8081/mybundle.bundle?platform=android';
+    const response = await makeRequest('/symbolicate', {
+      headers: {'content-type': 'application/json'},
+      data: JSON.stringify({
+        stack: [{file: sourceUrl, lineNumber: 10, column: 0}],
+      }),
+    });
+    expect(response._getJSON().stack[0]).toMatchObject({
+      file: p('/root/mybundle.js'),
+      lineNumber: 1,
+      column: 0,
+    });
   });
 
   test('returns JS bundle without the initial require() call', async () => {
@@ -558,7 +595,9 @@ describe('processRequest', () => {
         serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
       } as InputConfigT),
     );
-    const response = await makeRequest('mybundle.bundle?runModule=true');
+    const response = await makeRequest(
+      'mybundle.bundle?platform=android&runModule=true',
+    );
     const lastModified = response.getHeader('Last-Modified');
 
     global.Date = class {
@@ -571,7 +610,7 @@ describe('processRequest', () => {
     };
 
     const notModifiedResponse = await makeRequest(
-      'mybundle.bundle?runModule=true',
+      'mybundle.bundle?platform=android&runModule=true',
       {
         headers: {'if-modified-since': lastModified},
       },
@@ -791,8 +830,10 @@ describe('processRequest', () => {
         serializer: {unstable_hermesCompilerPath: p('/bin/hermesc')},
       } as InputConfigT),
     );
-    await makeRequest('mybundle.bundle');
-    const response = await makeRequest('mybundle.map?modulesOnly=true');
+    await makeRequest('mybundle.bundle?platform=android');
+    const response = await makeRequest(
+      'mybundle.map?platform=android&modulesOnly=true',
+    );
 
     expect(response._getJSON()).toEqual({
       version: 3,
@@ -830,15 +871,17 @@ describe('processRequest', () => {
       } as InputConfigT),
     );
 
-    await makeRequest('mybundle.bundle', {host: 'localhost:8081'});
-    await makeRequest('mybundle.bundle', {
+    await makeRequest('mybundle.bundle?platform=android', {
+      host: 'localhost:8081',
+    });
+    await makeRequest('mybundle.bundle?platform=android', {
       host: '127.0.0.1:8081',
     });
 
-    await makeRequest('mybundle.bundle', {method: 'DELETE'});
+    await makeRequest('mybundle.bundle?platform=android', {method: 'DELETE'});
 
     for (const host of ['localhost:8081', '127.0.0.1:8081']) {
-      const sourceUrl = `http://${host}/mybundle.bundle`;
+      const sourceUrl = `http://${host}/mybundle.bundle?platform=android`;
       const response = await makeRequest('/symbolicate', {
         headers: {'content-type': 'application/json'},
         data: JSON.stringify({
@@ -865,9 +908,9 @@ describe('processRequest', () => {
       .mockReturnValueOnce(null)
       .mockReturnValueOnce(null);
 
-    await makeRequest('mybundle.bundle');
+    await makeRequest('mybundle.bundle?platform=android');
 
-    const sourceUrl = 'http://localhost:8081/mybundle.bundle';
+    const sourceUrl = 'http://localhost:8081/mybundle.bundle?platform=android';
     const response = await makeRequest('/symbolicate', {
       headers: {'content-type': 'application/json'},
       data: JSON.stringify({
