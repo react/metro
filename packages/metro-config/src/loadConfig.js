@@ -138,12 +138,14 @@ function mergeConfigObjects<T extends InputConfigT>(
       },
     },
     serializer: {
+      // $FlowFixMe[exponential-spread]
       ...base.serializer,
       // $FlowFixMe[exponential-spread]
       ...overrides.serializer,
     },
     transformer: {
       ...base.transformer,
+      // $FlowFixMe[exponential-spread]
       ...overrides.transformer,
       // $FlowFixMe[exponential-spread]
       ...(overrides.transformer?.babelTransformerPath != null
@@ -174,11 +176,13 @@ function mergeConfigObjects<T extends InputConfigT>(
           : null),
     },
     symbolicator: {
+      // $FlowFixMe[exponential-spread]
       ...base.symbolicator,
       // $FlowFixMe[exponential-spread]
       ...overrides.symbolicator,
     },
     watcher: {
+      // $FlowFixMe[exponential-spread]
       ...base.watcher,
       // $FlowFixMe[exponential-spread]
       ...overrides.watcher,
