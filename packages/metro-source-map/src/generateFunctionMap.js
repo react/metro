@@ -35,6 +35,8 @@ import {
   isAssignmentExpression,
   isClassBody,
   isClassMethod,
+  isClassPrivateMethod,
+  isClassPrivateProperty,
   isClassProperty,
   isExportDefaultDeclaration,
   isIdentifier,
@@ -48,6 +50,7 @@ import {
   isObjectExpression,
   isObjectMethod,
   isObjectProperty,
+  isPrivateName,
   isProgram,
   isRegExpLiteral,
   isTemplateLiteral,
@@ -265,7 +268,11 @@ function getNameForPath(path: NodePath<>): string {
   let kind: ?string;
 
   // Find or construct an AST node that names the current node.
-  if (isObjectMethod(node) || isClassMethod(node)) {
+  if (
+    isObjectMethod(node) ||
+    isClassMethod(node) ||
+    isClassPrivateMethod(node)
+  ) {
     // ({ foo() {} });
     id = node.key;
     if (node.kind !== 'method' && node.kind !== 'constructor') {
@@ -275,7 +282,11 @@ function getNameForPath(path: NodePath<>): string {
     // Also store the path to the property so we can find its context
     // (object/class) later and add _its_ name to the result.
     propertyPath = path;
-  } else if (isObjectProperty(parent) || isClassProperty(parent)) {
+  } else if (
+    isObjectProperty(parent) ||
+    isClassProperty(parent) ||
+    isClassPrivateProperty(parent)
+  ) {
     // ({ foo: function() {} });
     id = parent.key;
     // Also store the path to the property so we can find its context
@@ -460,6 +471,9 @@ function getNamePartsFromId(id: BabelNode): ReadonlyArray<string> {
 
   if (isImport(id)) {
     name = 'import';
+  } else if (isPrivateName(id)) {
+    // class C { #m() {} }
+    name = '#' + id.id.name;
   }
 
   if (name != null) {
