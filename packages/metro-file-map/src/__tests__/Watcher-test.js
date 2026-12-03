@@ -147,6 +147,7 @@ function createWatcher(
 ): Watcher {
   return new Watcher({
     abortSignal: new AbortController().signal,
+    additionalFiles: [],
     computeSha1: false,
     console: global.console,
     crawl,

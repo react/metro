@@ -176,6 +176,8 @@ describe.each(Object.keys(CRAWLERS))(
       ]) {
         fs.writeFileSync(join(rootDir, name), '');
       }
+      fs.mkdirSync(join(rootDir, 'app'));
+      fs.writeFileSync(join(rootDir, 'app', '.envrc'), '');
     });
 
     afterAll(() => {
@@ -215,6 +217,43 @@ describe.each(Object.keys(CRAWLERS))(
           '.env.local',
           'a.js',
           'types.d.ts',
+        ]);
+      },
+    );
+
+    maybeTest.each([[false], [true]])(
+      'includes listed files whatever their extension (includeSymlinks: %s)',
+      async includeSymlinks => {
+        invariant(crawl, 'crawl should not be null within maybeTest');
+        const {changedFiles} = await crawl({
+          additionalFiles: [
+            join(rootDir, 'app', '.envrc'),
+            join(rootDir, 'missing'),
+          ],
+          console: global.console,
+          previousState: {
+            fileSystem: new TreeFS({
+              rootDir,
+              files: new Map(),
+              processFile: () => {
+                throw new Error('Not implemented');
+              },
+            }),
+            clocks: new Map(),
+          },
+          includeSymlinks,
+          extensions: ['js'],
+          ignore: () => false,
+          roots: [rootDir],
+          rootDir,
+          abortSignal: null,
+          computeSha1: false,
+          onStatus: () => {},
+        });
+
+        expect([...changedFiles.keys()].sort()).toEqual([
+          'a.js',
+          join('app', '.envrc'),
         ]);
       },
     );

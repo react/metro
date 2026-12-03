@@ -51,6 +51,9 @@ export type PerfLoggerFactory = (
 // These inputs affect the internal data collected for a given filesystem
 // state, and changes may invalidate a cache.
 export type BuildParameters = Readonly<{
+  // Absolute paths of files to include whatever their extension.
+  // Optional, for parameters built outside `FileMap`.
+  additionalFiles?: ReadonlyArray<string>,
   computeSha1: boolean,
   enableSymlinks: boolean,
   extensions: ReadonlyArray<string>,
@@ -166,6 +169,9 @@ export type Console = typeof global.console;
 
 export type CrawlerOptions = {
   abortSignal?: ?AbortSignal,
+  // Absolute paths of regular files to include whatever their extension, when
+  // they are under one of `roots`.
+  additionalFiles?: ReadonlyArray<string>,
   computeSha1: boolean,
   console: Console,
   extensions: ReadonlyArray<string>,
@@ -776,12 +782,14 @@ export type WatcherBackendOptions = Readonly<{
 
 /**
  * Regular files a watcher reports changes to: those matching any of the
- * extensions (without a leading dot), basenames, or basename prefixes.
+ * extensions (without a leading dot), basenames, basename prefixes, or paths
+ * relative to the watcher's root.
  */
 export type WatcherIncludedFiles = Readonly<{
   extensions: ReadonlySet<string>,
   basenames: ReadonlySet<string>,
   basenamePrefixes: ReadonlyArray<string>,
+  paths: ReadonlySet<string>,
 }>;
 
 export type WatchmanClockSpec =
