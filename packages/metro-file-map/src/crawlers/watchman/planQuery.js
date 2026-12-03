@@ -19,12 +19,16 @@ export function planQuery({
   since,
   directoryFilters,
   extensions,
+  additionalPaths = [],
   includeSha1,
   includeSymlinks,
 }: Readonly<{
   since: ?WatchmanQuerySince,
   directoryFilters: ReadonlyArray<string>,
   extensions: ReadonlyArray<string>,
+  // Posix paths, relative to the watch root, of regular files to include
+  // whatever their extension.
+  additionalPaths?: ReadonlyArray<string>,
   includeSha1: boolean,
   includeSymlinks: boolean,
 }>): {
@@ -63,8 +67,14 @@ export function planQuery({
     fields.push('type');
   }
 
+  // Regular files to include: those with a listed suffix, or a listed path.
+  const includedFileTerm: WatchmanExpression =
+    additionalPaths.length > 0
+      ? ['anyof', ['suffix', suffixes], ['name', additionalPaths, 'wholename']]
+      : ['suffix', suffixes];
+
   const allOfTerms: Array<WatchmanExpression> = includeSymlinks
-    ? [['anyof', ['allof', ['type', 'f'], ['suffix', suffixes]], ['type', 'l']]]
+    ? [['anyof', ['allof', ['type', 'f'], includedFileTerm], ['type', 'l']]]
     : [['type', 'f']];
 
   const query: WatchmanQuery = {fields};
@@ -113,21 +123,21 @@ export function planQuery({
     query.glob = directoryFilters.map(directory => `${directory}/**`);
     query.glob_includedotfiles = true;
     queryGenerator = 'glob';
-  } else if (!includeSymlinks) {
+  } else if (!includeSymlinks && additionalPaths.length === 0) {
     // Use the `suffix` generator with no path/extension filtering, as long
-    // as we don't need (suffixless) directory symlinks.
+    // as we don't need (suffixless) directory symlinks or listed paths.
     query.suffix = suffixes;
     queryGenerator = 'suffix';
   } else {
-    // Fall back to `all` if we need symlinks and don't have a clock or
-    // directory filters.
+    // Fall back to `all` if we need symlinks or listed paths and don't have a
+    // clock or directory filters.
     queryGenerator = 'all';
   }
 
   // `includeSymlinks` implies we need (suffixless) directory links. In the
   // case of the `suffix` generator, a suffix expression would be redundant.
   if (!includeSymlinks && queryGenerator !== 'suffix') {
-    allOfTerms.push(['suffix', suffixes]);
+    allOfTerms.push(includedFileTerm);
   }
 
   // If we only have one "all of" expression we can use it directly, otherwise

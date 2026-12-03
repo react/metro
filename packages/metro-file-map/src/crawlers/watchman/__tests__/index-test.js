@@ -69,6 +69,13 @@ const WATCH_PROJECTS = new Map([
     },
   ],
   [
+    systemPath('/roots/root1/project3'),
+    {
+      watch: watchmanPath('/roots/root1'),
+      relative_path: watchmanPath('project3'),
+    },
+  ],
+  [
     systemPath('/roots/root2/project2'),
     {
       watch: watchmanPath('/roots/root2'),
@@ -207,6 +214,92 @@ describe('Watchman crawler', () => {
         [watchmanPath('root2'), 'c:root2:1234'],
       ]),
     });
+  });
+
+  test('includes listed files under a crawled root, whatever their extension', async () => {
+    const fileResult = (name: string) => ({
+      name,
+      exists: true,
+      type: 'f',
+      mtime_ms: 1,
+      size: 1,
+    });
+    expectedQueries = new Map([
+      [
+        watchmanPath('/roots/root1'),
+        {
+          query: {
+            expression: [
+              'anyof',
+              [
+                'allof',
+                ['type', 'f'],
+                [
+                  'anyof',
+                  ['suffix', ['js']],
+                  ['name', ['project1/.env', 'project3/.env'], 'wholename'],
+                ],
+              ],
+              ['type', 'l'],
+            ],
+            fields: expect.any(Array),
+            glob: ['project1/**', 'project3/**'],
+            glob_includedotfiles: true,
+          },
+          result: {
+            clock: 'c:root1:1234',
+            files: [
+              fileResult('project1/.env'),
+              fileResult('project1/.env.local'),
+              fileResult('project1/index.js'),
+              fileResult('project3/.env'),
+              fileResult('project3/.env.local'),
+            ],
+          },
+        },
+      ],
+      [
+        watchmanPath('/roots/root2'),
+        {
+          query: {
+            expression: [
+              'anyof',
+              ['allof', ['type', 'f'], ['suffix', ['js']]],
+              ['type', 'l'],
+            ],
+            fields: expect.any(Array),
+            glob: ['project2/**'],
+            glob_includedotfiles: true,
+          },
+          result: {
+            clock: 'c:root2:1234',
+            files: [],
+          },
+        },
+      ],
+    ]);
+
+    const {changedFiles} = await watchmanCrawl({
+      ...DEFAULT_OPTIONS,
+      roots: [
+        systemPath('/roots/root1/project1'),
+        systemPath('/roots/root1/project3'),
+        systemPath('/roots/root2/project2'),
+      ],
+      additionalFiles: [
+        systemPath('/roots/root1/project1/.env'),
+        systemPath('/roots/root1/project3/.env'),
+        // Under a watch root, but not under a crawled root
+        systemPath('/roots/root2/other/.env'),
+        systemPath('/elsewhere/.env'),
+      ],
+    });
+
+    expect([...changedFiles.keys()].sort()).toEqual([
+      path.join('root1', 'project1', '.env'),
+      path.join('root1', 'project1', 'index.js'),
+      path.join('root1', 'project3', '.env'),
+    ]);
   });
 
   test('matches and returns posix clock paths', async () => {

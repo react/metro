@@ -21,7 +21,8 @@ export default function rootRelativeCacheKeys(
   rootDirHash: string,
   relativeConfigHash: string,
 } {
-  const {rootDir, plugins, ...otherParameters} = buildParameters;
+  const {rootDir, plugins, additionalFiles, ...otherParameters} =
+    buildParameters;
   const rootDirHash = createHash('md5')
     .update(normalizePathSeparatorsToPosix(rootDir))
     .digest('hex');
@@ -51,6 +52,18 @@ export default function rootRelativeCacheKeys(
 
   for (const plugin of plugins) {
     cacheComponents.push(plugin.getCacheKey());
+  }
+
+  // Only when non-empty, so that the key is the same without additionalFiles
+  // as with none.
+  if (additionalFiles != null && additionalFiles.length > 0) {
+    cacheComponents.push(
+      additionalFiles
+        .map(filePath =>
+          normalizePathSeparatorsToPosix(pathUtils.absoluteToNormal(filePath)),
+        )
+        .sort(),
+    );
   }
 
   // JSON.stringify is stable here because we only deal in (nested) arrays of
