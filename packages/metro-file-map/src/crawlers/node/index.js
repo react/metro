@@ -36,6 +36,7 @@ async function find(
   watchers: ?ReadonlyArray<?CrawlWatcher>,
 ): Promise<FileData> {
   const {
+    additionalFiles = [],
     console,
     extensions,
     ignore,
@@ -52,6 +53,9 @@ async function find(
   const result: FileData = new Map();
   const pathUtils = new RootPathUtils(rootDir);
   const exts = new Set(extensions);
+  const additionalNormalPaths = new Set(
+    additionalFiles.map(filePath => pathUtils.absoluteToNormal(filePath)),
+  );
 
   await new Promise<void>(resolve => {
     let activeCalls = 0;
@@ -116,7 +120,12 @@ async function find(
               continue;
             }
 
-            if (!isSymbolicLink && !hasIncludedExtension(exts, name)) {
+            if (
+              !isSymbolicLink &&
+              !hasIncludedExtension(exts, name) &&
+              (additionalNormalPaths.size === 0 ||
+                !additionalNormalPaths.has(childNormal))
+            ) {
               continue;
             }
 

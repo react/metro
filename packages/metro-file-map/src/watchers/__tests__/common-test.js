@@ -52,6 +52,25 @@ describe('isIncluded', () => {
     },
   );
 
+  test.each([
+    ['.env.development', true],
+    [join('app', '.env.development'), true],
+    [join('other', '.env.development'), false],
+    [join('app', 'nested', '.env.development'), false],
+    [join('app', '.env.production'), false],
+  ])('regular file %s with listed paths -> %s', (relativePath, expected) => {
+    expect(
+      isIncluded(
+        'f',
+        {
+          ...included,
+          paths: new Set(['.env.development', join('app', '.env.development')]),
+        },
+        relativePath,
+      ),
+    ).toBe(expected);
+  });
+
   test('null included files include every regular file', () => {
     expect(isIncluded('f', null, join('src', 'foo.ts'))).toBe(true);
   });

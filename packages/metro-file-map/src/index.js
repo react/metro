@@ -78,6 +78,12 @@ export type {
 };
 
 export type InputOptions = Readonly<{
+  /**
+   * Absolute paths of regular files to include whatever their extension, for
+   * inputs that an extension can't name without matching other files. Files
+   * outside every root are not crawled or watched.
+   */
+  additionalFiles?: ?ReadonlyArray<string>,
   computeSha1?: ?boolean,
   enableSymlinks?: ?boolean,
   extensions: ReadonlyArray<string>,
@@ -357,6 +363,13 @@ export default class FileMap extends EventEmitter {
     this.#plugins = indexedPlugins;
 
     const buildParameters: BuildParameters = {
+      additionalFiles: Array.from(
+        new Set(
+          (options.additionalFiles ?? []).map(filePath =>
+            path.resolve(filePath),
+          ),
+        ),
+      ),
       cacheBreaker: CACHE_BREAKER,
       computeSha1: options.computeSha1 || false,
       enableSymlinks: options.enableSymlinks || false,
@@ -742,6 +755,7 @@ export default class FileMap extends EventEmitter {
 
   async #createWatcher(): Promise<Watcher> {
     const {
+      additionalFiles,
       computeSha1,
       enableSymlinks,
       extensions,
@@ -755,6 +769,7 @@ export default class FileMap extends EventEmitter {
 
     this.#watcher = new Watcher({
       abortSignal: this.#crawlerAbortController.signal,
+      additionalFiles: additionalFiles ?? [],
       computeSha1,
       console: this.#console,
       crawl: this.#crawler,
@@ -1002,6 +1017,12 @@ export default class FileMap extends EventEmitter {
 
     const hasWatchedExtension = (filePath: string) =>
       this.#options.extensions.some(ext => filePath.endsWith(ext));
+    const additionalFiles = new Set(this.#options.additionalFiles);
+    const isAdditionalFile = (root: string, relativePath: string) =>
+      additionalFiles.size > 0 &&
+      additionalFiles.has(
+        path.join(root, normalizePathSeparatorsToSystem(relativePath)),
+      );
 
     let nextEmit: ?{
       events: Array<InternalEnqueuedEvent>,
@@ -1081,9 +1102,10 @@ export default class FileMap extends EventEmitter {
         change.metadata &&
         // Ignore all directory events
         (change.metadata.type === 'd' ||
-          // Ignore regular files with unwatched extensions
+          // Ignore regular files with unwatched extensions, unless listed
           (change.metadata.type === 'f' &&
-            !hasWatchedExtension(change.relativePath)) ||
+            !hasWatchedExtension(change.relativePath) &&
+            !isAdditionalFile(change.root, change.relativePath)) ||
           // Don't emit events relating to symlinks if enableSymlinks: false
           (!this.#options.enableSymlinks && change.metadata?.type === 'l'))
       ) {

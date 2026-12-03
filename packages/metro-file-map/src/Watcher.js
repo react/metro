@@ -27,6 +27,7 @@ import nodeCrawl from './crawlers/node';
 import watchmanCrawl from './crawlers/watchman';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
+import relativePathWithin from './lib/relativePathWithin';
 import {RootPathUtils} from './lib/RootPathUtils';
 import {TOUCH_EVENT} from './watchers/common';
 import FallbackWatcher from './watchers/FallbackWatcher';
@@ -59,6 +60,7 @@ type InternalCrawlOptions = Readonly<{
 
 type WatcherOptions = {
   abortSignal: AbortSignal,
+  additionalFiles: ReadonlyArray<string>,
   computeSha1: boolean,
   console: Console,
   /**
@@ -229,6 +231,7 @@ export class Watcher extends EventEmitter {
 
     const crawlerOptions: CrawlerOptions = {
       abortSignal: options.abortSignal,
+      additionalFiles: options.additionalFiles,
       computeSha1: options.computeSha1,
       console: options.console,
       includeSymlinks: options.enableSymlinks,
@@ -325,7 +328,7 @@ export class Watcher extends EventEmitter {
     clocks: ?WatchmanClocks,
     {crawlFed = false}: {crawlFed?: boolean} = {},
   ): Promise<void> {
-    const {extensions, ignorePatternForWatch} = this.#options;
+    const {additionalFiles, extensions, ignorePatternForWatch} = this.#options;
     const useWatchman = this.#useWatchmanWatcher;
     const WatcherImpl = this.#getBackendClass();
 
@@ -360,6 +363,13 @@ export class Watcher extends EventEmitter {
       rootClocks: ?Map<string, WatchmanClockSpec>,
       {crawlFed = false}: {crawlFed?: boolean} = {},
     ): Promise<WatcherBackend> => {
+      const paths = new Set<string>();
+      for (const filePath of additionalFiles) {
+        const relativePath = relativePathWithin(root, filePath);
+        if (relativePath != null) {
+          paths.add(relativePath);
+        }
+      }
       const watcherOptions: WatcherBackendOptions = {
         crawlFed,
         included: {
@@ -369,6 +379,7 @@ export class Watcher extends EventEmitter {
           basenames: new Set(['package.json']),
           // Ensure we always watch any health check files
           basenamePrefixes: [this.#options.healthCheckFilePrefix],
+          paths,
         },
         ignored: ignorePatternForWatch,
         watchmanDeferStates: this.#options.watchmanDeferStates,

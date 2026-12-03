@@ -545,6 +545,28 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     );
   });
 
+  test('crawls listed files whatever their extension', async () => {
+    nodeCrawl = require('../node').default;
+
+    const {changedFiles} = await nodeCrawl({
+      additionalFiles: [
+        p('/project/dotfiles/.env.local'),
+        p('/project/dotfiles/missing'),
+        p('/project/fruits/apple.env'),
+      ],
+      console: global.console,
+      previousState: {fileSystem: emptyFS},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/dotfiles')],
+    });
+
+    expect([...changedFiles.keys()].sort()).toEqual(
+      ['dotfiles/.env.local', 'dotfiles/.js', 'dotfiles/index.js'].map(p),
+    );
+  });
+
   test('crawls a root that is the parent of rootDir', async () => {
     nodeCrawl = require('../node').default;
 

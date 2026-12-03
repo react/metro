@@ -23,6 +23,7 @@ import type {WatchmanQueryResponse, WatchmanWatchResponse} from 'fb-watchman';
 import hasIncludedExtension from '../../lib/hasIncludedExtension';
 import normalizePathSeparatorsToPosix from '../../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../../lib/normalizePathSeparatorsToSystem';
+import relativePathWithin from '../../lib/relativePathWithin';
 import {RootPathUtils} from '../../lib/RootPathUtils';
 import {planQuery} from './planQuery';
 import watchman from 'fb-watchman';
@@ -49,6 +50,7 @@ function makeWatchmanError(error: Error): Error {
 
 export default async function watchmanCrawl({
   abortSignal,
+  additionalFiles = [],
   computeSha1,
   extensions,
   ignore,
@@ -68,6 +70,30 @@ export default async function watchmanCrawl({
   perfLogger?.point('watchmanCrawl_start');
 
   const newClocks = new Map<Path, WatchmanClockSpec>();
+
+  // Listed files under a crawled root, by watch root, as posix paths relative
+  // to the watch root.
+  const additionalFilesInRoots = additionalFiles.filter(filePath =>
+    roots.some(root => relativePathWithin(root, filePath) != null),
+  );
+  const additionalPathsByWatchRoot = new Map<string, ReadonlyArray<string>>();
+  const getAdditionalPaths = (
+    posixSeparatedRoot: string,
+  ): ReadonlyArray<string> => {
+    let additionalPaths = additionalPathsByWatchRoot.get(posixSeparatedRoot);
+    if (additionalPaths == null) {
+      const fsRoot = normalizePathSeparatorsToSystem(posixSeparatedRoot);
+      additionalPaths = [];
+      for (const filePath of additionalFilesInRoots) {
+        const relativePath = relativePathWithin(fsRoot, filePath);
+        if (relativePath != null) {
+          additionalPaths.push(normalizePathSeparatorsToPosix(relativePath));
+        }
+      }
+      additionalPathsByWatchRoot.set(posixSeparatedRoot, additionalPaths);
+    }
+    return additionalPaths;
+  };
 
   let clientError;
   client.on('error', error => {
@@ -204,6 +230,7 @@ export default async function watchmanCrawl({
           const {query, queryGenerator} = planQuery({
             since,
             extensions,
+            additionalPaths: getAdditionalPaths(posixSeparatedRoot),
             directoryFilters,
             includeSha1: computeSha1,
             includeSymlinks,
@@ -291,6 +318,7 @@ export default async function watchmanCrawl({
   const extensionSet = new Set(extensions);
 
   for (const [watchRoot, response] of results) {
+    const additionalPaths = new Set(getAdditionalPaths(watchRoot));
     const fsRoot = normalizePathSeparatorsToSystem(watchRoot);
     const relativeFsRoot = pathUtils.absoluteToNormal(fsRoot);
     newClocks.set(
@@ -303,14 +331,16 @@ export default async function watchmanCrawl({
 
     for (const fileData of response.files) {
       // The query asks Watchman for regular files by the last segment of each
-      // extension (see planQuery), so keep only those with a listed extension.
+      // extension (see planQuery), so keep only those with a listed extension,
+      // or a listed path.
       if (
         fileData.exists &&
         fileData.type !== 'l' &&
         !hasIncludedExtension(
           extensionSet,
           fileData.name.slice(fileData.name.lastIndexOf('/') + 1),
-        )
+        ) &&
+        !additionalPaths.has(fileData.name)
       ) {
         continue;
       }

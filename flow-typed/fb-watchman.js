@@ -175,7 +175,7 @@ declare module 'fb-watchman' {
     fields: ReadonlyArray<string>,
     glob?: ReadonlyArray<string>,
     glob_includedotfiles?: boolean,
-    path?: ReadonlyArray<string>,
+    path?: ReadonlyArray<string | Readonly<{path: string, depth: number}>>,
     // A repo-root-relative path to a subdirectory within which
     // the query will be constrained.  Returned file names in
     // WatchmanFile will be relative to this location.
