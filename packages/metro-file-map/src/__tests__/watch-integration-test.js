@@ -50,13 +50,16 @@ async function until(label: string, check: () => boolean): Promise<void> {
 const exists = (normalPath: string) => fileSystem.exists(abs(normalPath));
 
 function createFileMap({
+  additionalFiles,
   retainAllFiles,
   roots = [rootDir],
 }: {
+  additionalFiles?: ReadonlyArray<string>,
   retainAllFiles: boolean,
   roots?: ReadonlyArray<string>,
 }) {
   return new FileMap({
+    additionalFiles,
     cacheManagerFactory: () => ({
       read: async () => null,
       write: async () => {},
@@ -203,6 +206,46 @@ describe('FileMap in watch mode', () => {
 
     write('node_modules/pkg/new.js');
     await until('new.js added', () => exists('node_modules/pkg/new.js'));
+  });
+
+  test('crawls and watches listed files whatever their extension', async () => {
+    await fileMap.end();
+    write('app/.env.local', 'A=1');
+    write('other/.env.local', 'B=1');
+    fileMap = createFileMap({
+      additionalFiles: [
+        abs('app/.env.local'),
+        // Unnormalized
+        [rootDir, 'other', '..', 'app', '.env.development.local'].join(
+          path.sep,
+        ),
+      ],
+      retainAllFiles: true,
+    });
+    ({fileSystem} = await fileMap.build());
+    const modified = new Set<string>();
+    fileMap.on('change', ({changes}: ChangeEvent) => {
+      for (const [canonicalPath] of changes.modifiedFiles) {
+        modified.add(canonicalPath);
+      }
+    });
+    expect(exists('app/.env.local')).toBe(true);
+    expect(exists('other/.env.local')).toBe(false);
+
+    write('app/.env.local', 'A=2');
+    await until('.env.local modified', () =>
+      modified.has(path.join('app', '.env.local')),
+    );
+    write('app/.env.development.local');
+    await until('.env.development.local added', () =>
+      exists('app/.env.development.local'),
+    );
+    fs.rmSync(abs('app/.env.local'));
+    await until('.env.local removed', () => !exists('app/.env.local'));
+    write('other/.env.local', 'B=2');
+    write('src/marker.js');
+    await until('marker.js added', () => exists('src/marker.js'));
+    expect(exists('other/.env.local')).toBe(false);
   });
 
   // As Metro passes `watchFolders`, without normalizing them
