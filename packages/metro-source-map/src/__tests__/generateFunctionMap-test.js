@@ -564,6 +564,9 @@ function parent2() {
         static #s() {}
         get #g() {}
         #p = () => {};
+        f() {
+          this.#p.call(function () {});
+        }
       }
     `);
 
@@ -579,7 +582,11 @@ function parent2() {
       C from 5:19
       C##p from 6:13
       C from 6:21
-      <global> from 7:7
+      C#f from 7:8
+      #p.call$argument_0 from 8:23
+      C#f from 8:37
+      C from 9:9
+      <global> from 10:7
       "
     `);
   });
