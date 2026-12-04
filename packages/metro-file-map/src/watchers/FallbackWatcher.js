@@ -68,6 +68,9 @@ export default class FallbackWatcher extends AbstractWatcher {
   #closed: boolean = false;
   #longPathRoot: ?string;
   readonly #crawlFed: boolean;
+  // Whether the root's watch also covers every directory beneath it, rather
+  // than one watch per directory.
+  #watchRecursively: boolean;
   // Directories reported by the crawl that are not to be watched, because
   // they or an ancestor are ignored.
   readonly #crawlSkipped: Set<string> = new Set();
@@ -80,6 +83,10 @@ export default class FallbackWatcher extends AbstractWatcher {
   constructor(dir: string, opts: WatcherOptions) {
     super(dir, opts);
     this.#crawlFed = opts.crawlFed === true;
+    // Windows reports changes for a whole tree through one recursive handle
+    // (ReadDirectoryChangesW). Read when the watcher is created, so that a
+    // test can model it on another platform.
+    this.#watchRecursively = os.platform() === 'win32';
   }
 
   async startWatching(): Promise<void> {
@@ -87,12 +94,19 @@ export default class FallbackWatcher extends AbstractWatcher {
     if (this.#crawlFed) {
       return;
     }
+    if (this.#watchRecursively && this.#watched[this.root] == null) {
+      // The root could not be watched recursively, so watch each directory
+      // separately rather than lose every event in the tree.
+      this.#watchRecursively = false;
+    }
 
     await this.#watchTree(this.root);
   }
 
   /**
-   * Watch every directory under `dir`, and register its symlinks.
+   * Watch every directory under `dir`, and register its symlinks. When the
+   * root is watched recursively, only the root's watch is opened, so its
+   * directories are registered rather than watched individually.
    */
   #watchTree(dir: string): Promise<void> {
     return recReaddir(
@@ -213,7 +227,8 @@ export default class FallbackWatcher extends AbstractWatcher {
   }
 
   /**
-   * Watch a directory.
+   * Watch a directory. When the root is watched recursively, register the
+   * directory instead, and return whether it is new to the watcher.
    */
   #watchdir: (dir: string) => boolean = (dir: string) => {
     if (this.#closed || this.#watched[dir]) {
@@ -222,13 +237,22 @@ export default class FallbackWatcher extends AbstractWatcher {
     if (this.root !== dir) {
       // Known even if it can't be watched, so that its deletion, reported by
       // its parent, still removes what's under it.
-      this.#register(dir, 'd');
+      const isNewDir = this.#register(dir, 'd');
+      if (this.#watchRecursively) {
+        // The root's recursive watch already covers this directory.
+        return isNewDir;
+      }
     }
     let watcher: FSWatcher;
     try {
       watcher = fs.watch(
         this.#watchablePath(dir),
-        {persistent: true},
+        {
+          persistent: true,
+          // Windows reports a change anywhere beneath the root to this one
+          // handle. Elsewhere, every directory is watched separately.
+          recursive: this.#watchRecursively,
+        },
         (event, filename) => {
           // libuv on Windows reports a deleted watched directory to its own
           // handle as a rename naming the directory's absolute path, and before
@@ -418,12 +442,15 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (this.#latestChanges.get(fullPath) !== latest) {
         return;
       }
+      // A recursive watch reports changes against the root, so the changed
+      // entry's parent is not necessarily `dir`.
+      const parent = path.dirname(fullPath);
       if (
-        dir !== this.root &&
-        !this.#knownDirs.has(dir) &&
-        this.#watched[dir] == null
+        parent !== this.root &&
+        !this.#knownDirs.has(parent) &&
+        this.#watched[parent] == null
       ) {
-        // `dir` has since been reported deleted itself, which removes
+        // `parent` has since been reported deleted itself, which removes
         // everything under it.
         return;
       }

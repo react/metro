@@ -39,6 +39,11 @@ describe('FallbackWatcher', () => {
   let calls: Array<string>;
   let watchFailure: ?{code: string, path: string};
   let watchOverride: ?{path: string, watcher: ErroredFSWatcher};
+  // The options each watch was opened with.
+  let watchOptions: Map<string, unknown>;
+  // Whether to stand in a stub for a watch that the platform may not support,
+  // such as a recursive one.
+  let stubWatches: boolean;
   // The listener passed to `fs.watch` for each directory, and the directories
   // whose events are withheld from it.
   let listeners: Map<string, (event: string, filename: ?string) => void>;
@@ -81,9 +86,15 @@ describe('FallbackWatcher', () => {
     });
 
   beforeEach(async () => {
+    // Model the per-directory watches used outside Windows, so that the suite
+    // behaves the same on every platform. The recursive Windows path is tested
+    // below, and end to end by the integration tests.
+    jest.spyOn(os, 'platform').mockReturnValue('linux');
     watchRoot = await createTempWatchRoot('Fallback', false);
     calls = [];
     watchFailure = null;
+    watchOptions = new Map();
+    stubWatches = false;
     watchOverride = null;
     listeners = new Map();
     mutedDirs = new Set();
@@ -92,6 +103,7 @@ describe('FallbackWatcher', () => {
     const {watch} = fs;
     jest.spyOn(fs, 'watch').mockImplementation((dir, options, listener) => {
       calls.push(`watch:${String(dir)}`);
+      watchOptions.set(String(dir), options);
       const override = watchOverride;
       if (override != null && dir === override.path) {
         watchOverride = null;
@@ -105,6 +117,9 @@ describe('FallbackWatcher', () => {
         throw error;
       }
       listeners.set(String(dir), listener);
+      if (stubWatches) {
+        return new StubWatcher();
+      }
       return watch(dir, options, (event, filename) => {
         if (filename != null) {
           reportedPaths.add(join(String(dir), String(filename)));
@@ -755,6 +770,122 @@ describe('FallbackWatcher', () => {
       expect(openDirs()).toEqual(dirsOf(everyDir));
     });
   });
+
+  // Windows reports changes for a directory and everything beneath it through
+  // one recursive handle (ReadDirectoryChangesW), so a watch root costs one
+  // handle rather than one per directory.
+  describe('when the root can be watched recursively', () => {
+    beforeEach(() => {
+      jest.spyOn(os, 'platform').mockReturnValue('win32');
+      stubWatches = true;
+      watcher = new FallbackWatcher(watchRoot, {
+        included: null,
+        ignored: null,
+        watchmanDeferStates: [],
+      });
+    });
+
+    test('opens one watch, on the root', async () => {
+      await mkdir(join(watchRoot, 'a', 'b'), {recursive: true});
+
+      await watcher?.startWatching();
+
+      expect(calls.filter(call => call.startsWith('watch:'))).toEqual([
+        `watch:${watchRoot}`,
+      ]);
+      expect(watchOptions.get(watchRoot)).toEqual({
+        persistent: true,
+        recursive: true,
+      });
+      // The tree is still listed, so that a directory's deletion can be
+      // reported from its parent's watch.
+      expect(
+        indexOfCall('readdir', join(watchRoot, 'a', 'b')),
+      ).toBeGreaterThanOrEqual(0);
+    });
+
+    test('reports a change beneath the root by its path relative to it', async () => {
+      await mkdir(join(watchRoot, 'a', 'b'), {recursive: true});
+      await writeFile(join(watchRoot, 'a', 'b', 'file.js'), '');
+      await watcher?.startWatching();
+      const events: Array<WatcherBackendChangeEvent> = [];
+      watcher?.onFileEvent(event => {
+        events.push(event);
+      });
+
+      // Windows names a change beneath the root relative to it.
+      listeners.get(watchRoot)?.('change', join('a', 'b', 'file.js'));
+
+      await waitFor(() => events.length > 0);
+      expect(events).toContainEqual({
+        event: 'touch',
+        relativePath: join('a', 'b', 'file.js'),
+        root: watchRoot,
+        metadata: expect.objectContaining({type: 'f'}),
+      });
+    });
+
+    // Windows reports a deleted directory's children, whose paths are all
+    // relative to the root.
+    test('reports nothing under a directory once it is reported deleted', async () => {
+      await mkdir(join(watchRoot, 'a', 'b'), {recursive: true});
+      await writeFile(join(watchRoot, 'a', 'b', 'file.js'), '');
+      await watcher?.startWatching();
+      const events: Array<string> = [];
+      watcher?.onFileEvent(event => {
+        events.push(`${event.event}:${event.relativePath}`);
+      });
+
+      await rm(join(watchRoot, 'a'), {recursive: true});
+      listeners.get(watchRoot)?.('rename', 'a');
+      await waitFor(() => events.includes('delete:a'));
+      listeners.get(watchRoot)?.('rename', join('a', 'b'));
+      // Reported after anything from the repeated deletion would be
+      await writeFile(join(watchRoot, 'probe.js'), '');
+      listeners.get(watchRoot)?.('rename', 'probe.js');
+      await waitFor(() => events.includes('touch:probe.js'));
+      await new Promise(resolve => setTimeout(resolve, 250));
+
+      expect(events).toContain('delete:a');
+      expect(events).not.toContain(`delete:${join('a', 'b')}`);
+    });
+
+    test('crawls a new directory instead of watching it', async () => {
+      await watcher?.startWatching();
+      const events: Array<string> = [];
+      watcher?.onFileEvent(event => {
+        events.push(`${event.event}:${event.relativePath}`);
+      });
+
+      await mkdir(join(watchRoot, 'new'));
+      await writeFile(join(watchRoot, 'new', 'file.js'), '');
+      listeners.get(watchRoot)?.('rename', 'new');
+
+      await waitFor(() => events.includes(`touch:${join('new', 'file.js')}`));
+      expect(events).toContain('touch:new');
+      expect(calls.filter(call => call.startsWith('watch:'))).toEqual([
+        `watch:${watchRoot}`,
+      ]);
+    });
+
+    // Losing the root's watch would lose every event in the tree.
+    test('falls back to one watch per directory if the root cannot be watched', async () => {
+      await mkdir(join(watchRoot, 'a'));
+      watchFailure = {code: 'ENOSPC', path: watchRoot};
+      const errors: Array<Error> = [];
+      watcher?.onError(error => {
+        errors.push(error);
+      });
+
+      await watcher?.startWatching();
+
+      expect(errors.length).toBeGreaterThanOrEqual(1);
+      expect(watchOptions.get(join(watchRoot, 'a'))).toEqual({
+        persistent: true,
+        recursive: false,
+      });
+    });
+  });
 });
 
 function fsError(code: string, path: string): Error {
@@ -814,17 +945,15 @@ describe('FallbackWatcher Windows watch path mapping', () => {
     });
   }
 
-  test('expands root and descendant watches while preserving event paths', async () => {
+  test('expands the root watch and preserves event paths', async () => {
     const longRoot = path.join(path.dirname(root), 'expanded-root');
     jest.spyOn(fs.realpathSync, 'native').mockReturnValue(longRoot);
     createWatcher();
     await watcher.startWatching();
-    expect([...listeners.keys()]).toEqual([
-      longRoot,
-      path.join(longRoot, 'nested'),
-    ]);
+    // The root is watched recursively, so it is the only watch.
+    expect([...listeners.keys()]).toEqual([longRoot]);
 
-    listeners.get(path.join(longRoot, 'nested'))?.('change', 'file.js');
+    listeners.get(longRoot)?.('change', path.join('nested', 'file.js'));
     await waitForEvent('touch', path.join('nested', 'file.js'));
     expect(events).toContainEqual({
       event: 'touch',
