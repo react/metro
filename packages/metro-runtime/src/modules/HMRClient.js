@@ -105,7 +105,10 @@ class HMRClient extends EventEmitter {
    * Returns whether a client that notifies module update listeners exists in
    * this bundle. A client created by a copy of `metro-runtime` that predates
    * `addModuleUpdateListener` does not count, so a consumer can check this
-   * before it relies on its listener.
+   * before it relies on its listener. It is `false` until a client is
+   * constructed, i.e. during the whole evaluation of the bundle, so a consumer
+   * that registers at startup should check it later, e.g. when it needs an
+   * update that did not arrive, not right after registering.
    */
   static hasModuleUpdateClient(): boolean {
     return moduleUpdateRegistry.clients > 0;
