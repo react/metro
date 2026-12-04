@@ -523,13 +523,12 @@ describe('addModuleUpdateListener', () => {
   });
 
   test('notifies a listener registered through another copy of the module', () => {
-    let OtherHMRClient;
+    let OtherHMRClient: typeof HMRClient = HMRClient;
     jest.isolateModules(() => {
       OtherHMRClient = require('../HMRClient');
     });
     expect(OtherHMRClient).not.toBe(HMRClient);
     const seen: Array<string> = [];
-    // $FlowFixMe[incompatible-use] Assigned in jest.isolateModules above.
     const subscription = OtherHMRClient.addModuleUpdateListener(
       (code, sourceURL) => {
         seen.push(sourceURL);
@@ -543,8 +542,30 @@ describe('addModuleUpdateListener', () => {
     client.close();
   });
 
+  test('reports a client created through another copy of the module', () => {
+    let FirstCopy: typeof HMRClient = HMRClient;
+    let SecondCopy: typeof HMRClient = HMRClient;
+    global.__METRO_GLOBAL_PREFIX__ = 'client-count';
+    try {
+      jest.isolateModules(() => {
+        FirstCopy = require('../HMRClient');
+      });
+      jest.isolateModules(() => {
+        SecondCopy = require('../HMRClient');
+      });
+    } finally {
+      delete global.__METRO_GLOBAL_PREFIX__;
+    }
+    expect(FirstCopy.hasModuleUpdateClient()).toBe(false);
+    const client = new SecondCopy('wss://banana.com/phone');
+    expect(FirstCopy.hasModuleUpdateClient()).toBe(true);
+    client.close();
+    client.close();
+    expect(FirstCopy.hasModuleUpdateClient()).toBe(false);
+  });
+
   test('keeps listeners of a bundle with another global prefix apart', () => {
-    let OtherBundleHMRClient;
+    let OtherBundleHMRClient: typeof HMRClient = HMRClient;
     global.__METRO_GLOBAL_PREFIX__ = 'other-bundle';
     try {
       jest.isolateModules(() => {
@@ -554,7 +575,6 @@ describe('addModuleUpdateListener', () => {
       delete global.__METRO_GLOBAL_PREFIX__;
     }
     const seen: Array<string> = [];
-    // $FlowFixMe[incompatible-use] Assigned in jest.isolateModules above.
     const subscription = OtherBundleHMRClient.addModuleUpdateListener(
       (code, sourceURL) => {
         seen.push(sourceURL);

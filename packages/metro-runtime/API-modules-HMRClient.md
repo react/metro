@@ -12,6 +12,7 @@ class HMRClient extends EventEmitter {
   close(): void;
   disable(): void;
   enable(): void;
+  static hasModuleUpdateClient(): boolean;
   hasPendingUpdates(): boolean;
   isEnabled(): boolean;
   send(message: string): void;

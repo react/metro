@@ -26,6 +26,7 @@ type SocketState = 'opening' | 'open' | 'closed';
 
 type ModuleUpdateRegistry = {
   readonly listeners: Set<{readonly listener: HmrModuleUpdateListener}>,
+  clients: number,
 };
 
 // Read once, because a later bundle in the same realm (e.g. a Module
@@ -43,7 +44,7 @@ const moduleUpdateRegistry: ModuleUpdateRegistry = (() => {
     `metro-runtime/HMRClient/moduleUpdates/v1/${GLOBAL_PREFIX}`,
   );
   if (global[key] == null) {
-    global[key] = {listeners: new Set()};
+    global[key] = {listeners: new Set(), clients: 0};
   }
   return global[key];
 })();
@@ -100,15 +101,27 @@ class HMRClient extends EventEmitter {
     };
   }
 
+  /**
+   * Returns whether a client that notifies module update listeners exists in
+   * this bundle. A client created by a copy of `metro-runtime` that predates
+   * `addModuleUpdateListener` does not count, so a consumer can check this
+   * before it relies on its listener.
+   */
+  static hasModuleUpdateClient(): boolean {
+    return moduleUpdateRegistry.clients > 0;
+  }
+
   _isEnabled: boolean = false;
   _pendingUpdate: HmrUpdate | null = null;
   _queue: Array<string> = [];
   _state: SocketState = 'opening';
   _ws: WebSocket;
   _heartbeatTimer: ?ReturnType<typeof setInterval> = null;
+  _isCountedInRegistry: boolean = true;
 
   constructor(url: string) {
     super();
+    moduleUpdateRegistry.clients++;
 
     // Access the global WebSocket object only after enabling the client,
     // since some polyfills do the initialization lazily.
@@ -172,6 +185,10 @@ class HMRClient extends EventEmitter {
   }
 
   close(): void {
+    if (this._isCountedInRegistry) {
+      this._isCountedInRegistry = false;
+      moduleUpdateRegistry.clients--;
+    }
     this._ws.close();
   }
 
