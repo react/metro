@@ -557,6 +557,40 @@ function parent2() {
     `);
   });
 
+  test('class private methods and properties', () => {
+    const ast = getAst(`
+      class C {
+        #m() {}
+        static #s() {}
+        get #g() {}
+        #p = () => {};
+        f() {
+          this.#p.call(function () {});
+        }
+      }
+    `);
+
+    expect(generateCompactRawMappings(ast)).toMatchInlineSnapshot(`
+      "
+      <global> from 1:0
+      C from 2:6
+      C##m from 3:8
+      C from 3:15
+      C.#s from 4:8
+      C from 4:22
+      C#get__#g from 5:8
+      C from 5:19
+      C##p from 6:13
+      C from 6:21
+      C#f from 7:8
+      #p.call$argument_0 from 8:23
+      C#f from 8:37
+      C from 9:9
+      <global> from 10:7
+      "
+    `);
+  });
+
   test('method of anonymous class', () => {
     const ast = getAst(`(
       class {
