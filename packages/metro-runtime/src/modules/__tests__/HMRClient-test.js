@@ -521,4 +521,50 @@ describe('addModuleUpdateListener', () => {
     next.remove();
     client.close();
   });
+
+  test('notifies a listener registered through another copy of the module', () => {
+    let OtherHMRClient;
+    jest.isolateModules(() => {
+      OtherHMRClient = require('../HMRClient');
+    });
+    expect(OtherHMRClient).not.toBe(HMRClient);
+    const seen: Array<string> = [];
+    // $FlowFixMe[incompatible-use] Assigned in jest.isolateModules above.
+    const subscription = OtherHMRClient.addModuleUpdateListener(
+      (code, sourceURL) => {
+        seen.push(sourceURL);
+      },
+    );
+    const client = new HMRClient('wss://banana.com/phone');
+    client.enable();
+    sendUpdate(update);
+    expect(seen).toEqual(['1.js', '2.js']);
+    subscription.remove();
+    client.close();
+  });
+
+  test('keeps listeners of a bundle with another global prefix apart', () => {
+    let OtherBundleHMRClient;
+    global.__METRO_GLOBAL_PREFIX__ = 'other-bundle';
+    try {
+      jest.isolateModules(() => {
+        OtherBundleHMRClient = require('../HMRClient');
+      });
+    } finally {
+      delete global.__METRO_GLOBAL_PREFIX__;
+    }
+    const seen: Array<string> = [];
+    // $FlowFixMe[incompatible-use] Assigned in jest.isolateModules above.
+    const subscription = OtherBundleHMRClient.addModuleUpdateListener(
+      (code, sourceURL) => {
+        seen.push(sourceURL);
+      },
+    );
+    const client = new HMRClient('wss://banana.com/phone');
+    client.enable();
+    sendUpdate(update);
+    expect(seen).toEqual([]);
+    subscription.remove();
+    client.close();
+  });
 });

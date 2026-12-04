@@ -24,15 +24,36 @@ const HEARTBEAT_INTERVAL_MS = 20_000;
 
 type SocketState = 'opening' | 'open' | 'closed';
 
-const moduleUpdateListeners: Set<{listener: HmrModuleUpdateListener}> =
-  new Set();
+type ModuleUpdateRegistry = {
+  readonly listeners: Set<{readonly listener: HmrModuleUpdateListener}>,
+};
+
+// Read once, because a later bundle in the same realm (e.g. a Module
+// Federation remote) reassigns it. Outside a Metro bundle, e.g. in Jest, the
+// prelude that declares it does not run.
+const GLOBAL_PREFIX: string = global.__METRO_GLOBAL_PREFIX__ ?? '';
+
+// Every copy of this module in a bundle shares one registry, so a listener
+// registered through one copy of metro-runtime is notified by a client created
+// from another. Each global prefix, i.e. each bundle in the realm, has its own
+// registry. The key is versioned because the registry's shape is a contract
+// between copies.
+const moduleUpdateRegistry: ModuleUpdateRegistry = (() => {
+  const key = Symbol.for(
+    `metro-runtime/HMRClient/moduleUpdates/v1/${GLOBAL_PREFIX}`,
+  );
+  if (global[key] == null) {
+    global[key] = {listeners: new Set()};
+  }
+  return global[key];
+})();
 
 const inject = (hmrModule: HmrModule) => {
   const {
     module: [id, code],
     sourceURL,
   } = hmrModule;
-  Array.from(moduleUpdateListeners).forEach(({listener}) => {
+  Array.from(moduleUpdateRegistry.listeners).forEach(({listener}) => {
     try {
       listener(code, sourceURL);
     } catch (error) {
@@ -63,19 +84,18 @@ class HMRClient extends EventEmitter {
    * the code and source URL of each added or modified module before
    * evaluating that module. Deleted modules are not reported. An error thrown
    * by a listener is logged with `console.error` and does not stop the update.
-   * Listeners are kept per copy of this module: a listener registered through
-   * a different copy of `metro-runtime` than the one that created the client
-   * is never invoked. Returns a subscription whose `remove` unregisters the
-   * listener.
+   * Listeners are shared by every copy of `metro-runtime` in the same bundle,
+   * so a client created from one copy notifies listeners registered through
+   * another. Returns a subscription whose `remove` unregisters the listener.
    */
   static addModuleUpdateListener(
     listener: HmrModuleUpdateListener,
   ): HmrModuleUpdateSubscription {
     const entry = {listener};
-    moduleUpdateListeners.add(entry);
+    moduleUpdateRegistry.listeners.add(entry);
     return {
       remove: () => {
-        moduleUpdateListeners.delete(entry);
+        moduleUpdateRegistry.listeners.delete(entry);
       },
     };
   }
