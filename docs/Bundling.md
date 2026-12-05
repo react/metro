@@ -86,6 +86,8 @@ React Native doesn't use RAM bundles with Hermes, its default engine. See [RAM b
 
 The standard format, for environments that expect a single JS file, such as React Native or a browser: the [scripts](#scripts) and [modules](#modules) described above, concatenated into one file. The development server serves it, and `npx react-native bundle` writes it for release builds.
 
+The development server can compile a full plain bundle to Hermes bytecode before serving it when [`serializer.unstable_hermesCompilerPath`](./Configuration.md#unstable_hermescompilerpath-experimental) is set. Fast Refresh updates remain JavaScript source.
+
 For example, the `index.js` and `Button.js` [above](#modules) become this bundle (simplified, non-dev build):
 
 <!-- prettier-ignore -->
