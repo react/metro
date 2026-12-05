@@ -19,6 +19,7 @@ const getMockPlugin = (cacheKey: string): FileMapPlugin<> => ({
 });
 
 const buildParameters: BuildParameters = {
+  additionalFiles: ['/root/a/.env'],
   computeSha1: false,
   enableSymlinks: false,
   extensions: ['a'],
@@ -81,6 +82,7 @@ test('returns a distinct cache key for any change', () => {
       case 'cacheBreaker':
         return varyDefault(key, 'foo');
       // String arrays
+      case 'additionalFiles':
       case 'extensions':
       case 'roots':
         return varyDefault(key, ['foo']);
@@ -113,6 +115,15 @@ test('returns a distinct cache key for any change', () => {
   }
 });
 
+test('returns the same cache key whatever the order of additionalFiles', () => {
+  const key = (additionalFiles: ReadonlyArray<string>) =>
+    rootRelativeCacheKeys({...buildParameters, additionalFiles})
+      .relativeConfigHash;
+  expect(key(['/root/a/.env', '/root/b/.env'])).toBe(
+    key(['/root/b/.env', '/root/a/.env']),
+  );
+});
+
 describe('cross-platform cache keys', () => {
   afterEach(() => {
     jest.unmock('node:path');
@@ -126,6 +137,7 @@ describe('cross-platform cache keys', () => {
     mockPathModule = jest.requireActual<PathModule>('path').posix;
     const configHashPosix = require('../rootRelativeCacheKeys').default({
       ...buildParameters,
+      additionalFiles: ['/root/a/.env', '/b/c/.env.local'],
       rootDir: '/root',
       roots: ['/root/a', '/b/c'],
     }).relativeConfigHash;
@@ -134,6 +146,7 @@ describe('cross-platform cache keys', () => {
     mockPathModule = jest.requireActual<PathModule>('path').win32;
     const configHashWin32 = require('../rootRelativeCacheKeys').default({
       ...buildParameters,
+      additionalFiles: ['c:\\root\\a\\.env', 'c:\\b\\c\\.env.local'],
       rootDir: 'c:\\root',
       roots: ['c:\\root\\a', 'c:\\b\\c'],
     }).relativeConfigHash;

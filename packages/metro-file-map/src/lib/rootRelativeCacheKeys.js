@@ -31,6 +31,14 @@ export default function rootRelativeCacheKeys(
     .sort()
     .map(key => {
       switch (key) {
+        case 'additionalFiles':
+          return buildParameters[key]
+            .map(filePath =>
+              normalizePathSeparatorsToPosix(
+                pathUtils.absoluteToNormal(filePath),
+              ),
+            )
+            .sort();
         case 'roots':
           return buildParameters[key].map(root =>
             normalizePathSeparatorsToPosix(pathUtils.absoluteToNormal(root)),

@@ -235,3 +235,48 @@ test.each([[false], [true]])(
     );
   },
 );
+
+describe('planQuery with additionalFiles', () => {
+  const additionalFiles = ['app/.env', 'app/.env.local'];
+  const includedFileTerm = [
+    'anyof',
+    ['suffix', ['js']],
+    ['name', additionalFiles, 'wholename'],
+  ];
+
+  test('plans an "all" query, not "suffix", when files are listed', () => {
+    const {query, queryGenerator} = planQuery({
+      since: null,
+      directoryFilters: [],
+      extensions: ['js'],
+      additionalFiles,
+      includeSha1: false,
+      includeSymlinks: false,
+    });
+    expect(queryGenerator).toBe('all');
+    expect(query).toEqual({
+      expression: ['allof', ['type', 'f'], includedFileTerm],
+      fields: ['name', 'exists', 'mtime_ms', 'size'],
+    });
+  });
+
+  test('plans an "all" query that matches listed files and symlinks', () => {
+    const {query, queryGenerator} = planQuery({
+      since: null,
+      directoryFilters: [],
+      extensions: ['js'],
+      additionalFiles,
+      includeSha1: false,
+      includeSymlinks: true,
+    });
+    expect(queryGenerator).toBe('all');
+    expect(query).toEqual({
+      expression: [
+        'anyof',
+        ['allof', ['type', 'f'], includedFileTerm],
+        ['type', 'l'],
+      ],
+      fields: ['name', 'exists', 'mtime_ms', 'size', 'type'],
+    });
+  });
+});

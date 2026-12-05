@@ -73,6 +73,7 @@ describe.each(Object.keys(WATCHERS))(
           extensions: new Set(['js']),
           basenames: new Set(['package.json']),
           basenamePrefixes: ['cookie-'],
+          paths: new Set(),
         },
         // We need to ignore `.watchmanconfig` to keep these tests stable.
         // Even though we write it before initialising watchers, OS-level
