@@ -7,6 +7,7 @@
 import EventEmitter from 'node:events';
 
 export type BuildParameters = Readonly<{
+  additionalFiles: ReadonlyArray<string>;
   computeSha1: boolean;
   enableSymlinks: boolean;
   extensions: ReadonlyArray<string>;
@@ -68,6 +69,7 @@ export type CrawlerFactoryOptions = Readonly<{
 
 export type CrawlerOptions = {
   abortSignal?: null | undefined | AbortSignal;
+  additionalFiles?: ReadonlyArray<string> | undefined;
   computeSha1: boolean;
   console: Console_2;
   extensions: ReadonlyArray<string>;
@@ -299,6 +301,7 @@ export type InputFileMapPlugin = FileMapPlugin<
 >;
 
 export type InputOptions = Readonly<{
+  additionalFiles?: ReadonlyArray<string> | undefined;
   computeSha1?: null | undefined | boolean;
   enableSymlinks?: null | undefined | boolean;
   extensions: ReadonlyArray<string>;
