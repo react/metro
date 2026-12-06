@@ -41,13 +41,15 @@ const isWatchmanOnPath = () => {
 };
 
 // `null` Watchers will be marked as skipped tests.
-export const WATCHERS: Readonly<{
-  [key: 'Watchman' | 'Native' | 'Fallback']:
+export const WATCHERS: Readonly<
+  Record<
+    'Watchman' | 'Native' | 'Fallback',
     | Class<FallbackWatcher>
     | Class<NativeWatcher>
     | Class<WatchmanWatcher>
     | null,
-}> = {
+  >,
+> = {
   Watchman: isWatchmanOnPath() ? WatchmanWatcher : null,
   Native: NativeWatcher.isSupported() ? NativeWatcher : null,
   Fallback: FallbackWatcher,
