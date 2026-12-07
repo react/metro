@@ -63,9 +63,7 @@ declare module 'prettier' {
     | 'typescript'
     | 'vue'
     | 'yaml';
-  declare export type BuiltInParsers = {
-    [name: BuiltInParserName]: BuiltInParser,
-  };
+  declare export type BuiltInParsers = Record<BuiltInParserName, BuiltInParser>;
 
   declare export type CustomParser = (
     text: string,

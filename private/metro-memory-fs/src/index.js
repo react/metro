@@ -87,7 +87,7 @@ const kWritableMustExist = Symbol('kWritableMustExist');
 type InternalOpenFlags = string | typeof kWritableMustExist;
 
 const FLAGS_SPECS: {
-  [key: InternalOpenFlags]: {
+  [key: string | symbol]: {
     exclusive?: true,
     mustExist?: true,
     readable?: true,

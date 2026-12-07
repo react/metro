@@ -14,12 +14,6 @@
 
 'use strict';
 
-try {
-  // A devDependency, so only installed in the monorepo.
-  // eslint-disable-next-line import/no-extraneous-dependencies
-  require('metro-babel-register').unstable_registerForMetroMonorepo();
-} catch {}
-
 const {attachMetroCli} = require('./index');
 const yargs = require('yargs');
 
