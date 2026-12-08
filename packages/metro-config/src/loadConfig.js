@@ -17,8 +17,7 @@ import type {
 } from './types';
 
 import getDefaultConfig from './defaults';
-import validConfig from './defaults/validConfig';
-import {validate} from 'jest-validate';
+import {validateConfig} from './validateConfig';
 import * as MetroCache from 'metro-cache';
 import * as fs from 'node:fs';
 import {homedir} from 'node:os';
@@ -429,11 +428,7 @@ async function loadConfig(
     defaultConfigOverrides,
   );
 
-  validate(configuration, {
-    exampleConfig: await validConfig(),
-    recursiveDenylist: ['reporter', 'resolver', 'transformer'],
-    deprecatedConfig: {},
-  });
+  validateConfig(configuration);
 
   // Override the configuration with cli parameters
   const configWithArgs = overrideConfigWithArguments(configuration, argv);
