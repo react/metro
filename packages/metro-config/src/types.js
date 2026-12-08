@@ -106,12 +106,12 @@ export type PerfLoggerFactory = (
 type ResolverConfigT = {
   assetExts: ReadonlyArray<string>,
   assetResolutions: ReadonlyArray<string>,
-  blockList: RegExp | Array<RegExp>,
+  blockList: RegExp | ReadonlyArray<RegExp>,
   disableHierarchicalLookup: boolean,
   dependencyExtractor: ?string,
   emptyModulePath: string,
   enableGlobalPackages: boolean,
-  extraNodeModules: {[packageName: string]: string, ...},
+  extraNodeModules: Readonly<{[packageName: string]: string}>,
   hasteImplModulePath: ?string,
   nodeModulesPaths: ReadonlyArray<string>,
   platforms: ReadonlyArray<string>,
@@ -128,7 +128,8 @@ type ResolverConfigT = {
   unstable_enablePackageExports: boolean,
   unstable_incrementalResolution: boolean,
   unstable_resolveExportsFromPackageRoot: boolean,
-  useWatchman: boolean,
+  // `null` is the same as `true`.
+  useWatchman: ?boolean,
   requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
   unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>,
 };
@@ -219,12 +220,12 @@ type ServerConfigT = {
   verifyConnections: boolean,
   tls:
     | false
-    | {
+    | Readonly<{
         ca?: string | Buffer,
         cert?: string | Buffer,
         key?: string | Buffer,
         requestCert?: boolean,
-      },
+      }>,
 };
 
 type SymbolicatorConfigT = {

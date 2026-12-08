@@ -1,0 +1,59 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`validateConfig formats a warning for a misspelled option 1`] = `
+Array [
+  "● Validation Warning:
+
+  Unknown option \\"server.prt\\" with value 8081 was found. Did you mean \\"port\\"?
+  This is probably a typing mistake. Fixing it will remove this message.
+",
+]
+`;
+
+exports[`validateConfig formats a warning for a misspelled option in a union 1`] = `
+Array [
+  "● Validation Warning:
+
+  Unknown option \\"server.tls.kye\\" with value 'key' was found. Did you mean \\"key\\"?
+  This is probably a typing mistake. Fixing it will remove this message.
+",
+]
+`;
+
+exports[`validateConfig formats a warning for a mistyped option 1`] = `
+Array [
+  "● Validation Warning:
+
+  Option \\"resolver.blockList\\" must be of type:
+    RegExp | Array<RegExp>
+  but instead received:
+    [ '/x/' ]
+  This will be an error in a future version of Metro.
+",
+]
+`;
+
+exports[`validateConfig formats a warning for an unknown option 1`] = `
+Array [
+  "● Validation Warning:
+
+  Unknown option \\"foo\\" with value 1 was found.
+  This is probably a typing mistake. Fixing it will remove this message.
+",
+]
+`;
+
+exports[`validateConfig formats errors without a stack trace 1`] = `
+"● Validation Error:
+
+  Option \\"projectRoot\\" must be of type:
+    string
+  but instead received:
+    1
+
+  Option \\"server.port\\" must be of type:
+    number
+  but instead received:
+    '8081'
+"
+`;
