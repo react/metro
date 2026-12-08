@@ -70,6 +70,24 @@ function getBuildPath(file /*: string */, buildFolder /*: string */) {
   return path.resolve(pkgBuildPath, relativeToSrcPath);
 }
 
+// `X.js` beside `X.flow.js` only registers Babel and re-exports `X.flow.js`, so
+// that Metro can run from source (see `scripts/__tests__/subpackages-test.js`).
+// A built package needs no registration, so `X.flow.js` is built as `X.js`.
+function getFlowImplementationPath(file /*: string */) /*: ?string */ {
+  if (!file.endsWith('.js') || file.endsWith('.flow.js')) {
+    return null;
+  }
+  const flowFile = file.slice(0, -'.js'.length) + '.flow.js';
+  return fs.existsSync(flowFile) ? flowFile : null;
+}
+
+function isFlowImplementation(file /*: string */) /*: boolean */ {
+  return (
+    file.endsWith('.flow.js') &&
+    fs.existsSync(file.slice(0, -'.flow.js'.length) + '.js')
+  );
+}
+
 function buildPackage(p /*: string */) {
   const srcDir = path.resolve(p, SRC_DIR);
   const typesDir = path.resolve(p, TYPES_DIR);
@@ -96,10 +114,22 @@ function buildPackage(p /*: string */) {
 }
 
 async function buildFile(file /*: string */, silent /*: number | boolean */) {
-  const destPath = getBuildPath(file, BUILD_DIR);
+  const destPath = isFlowImplementation(file)
+    ? getBuildPath(file, BUILD_DIR).slice(0, -'.flow.js'.length) + '.js'
+    : getBuildPath(file, BUILD_DIR);
+  const flowImplementationPath = getFlowImplementationPath(file);
 
   fs.mkdirSync(path.dirname(destPath), {recursive: true});
-  if (IGNORE_PATTERNS.some(pattern => path.matchesGlob(file, pattern))) {
+  if (flowImplementationPath != null) {
+    silent ||
+      process.stdout.write(
+        styleText('dim', '  \u2022 ') +
+          path.relative(PACKAGES_DIR, file) +
+          ' (replaced by ' +
+          path.basename(flowImplementationPath) +
+          ')\n',
+      );
+  } else if (IGNORE_PATTERNS.some(pattern => path.matchesGlob(file, pattern))) {
     silent ||
       process.stdout.write(
         styleText('dim', '  \u2022 ') +
@@ -124,6 +154,12 @@ async function buildFile(file /*: string */, silent /*: number | boolean */) {
         parser: 'babel',
       },
     );
+    if (/require\(["']metro-babel-register["']\)/.test(transformed)) {
+      throw new Error(
+        `${path.relative(PACKAGES_DIR, file)}: Built files must not register ` +
+          'Babel. Move the implementation to an adjacent .flow.js file.',
+      );
+    }
     fs.writeFileSync(destPath, transformed);
     const source = fs.readFileSync(file).toString('utf-8');
     if (/\@flow/.test(source)) {
