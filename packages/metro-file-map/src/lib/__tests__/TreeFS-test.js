@@ -1128,6 +1128,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
               [p('a/b/c/d/link-to-C'), [0, 0, 0, null, '', null]],
               [p('a/b/c/d/link-to-B'), [0, 0, 0, null, '..', null]],
               [p('a/b/c/d/link-to-A'), [0, 0, 0, null, '../..', null]],
+              [p('a/b/c/d/link-to-fs-root'), [0, 0, 0, null, '../../..', null]],
               [p('link-to-B'), [0, 0, 0, null, '..', null]],
               [
                 p('a/b/link-to-missing-n_m'),
@@ -1140,6 +1141,29 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
               [
                 p('n_m/workspace/link-to-pkg'),
                 [0, 0, 0, null, '../workspace-pkg', null],
+              ],
+              // A package linked into a store, through a link to the store
+              // (as by Bun's isolated linker with a global store)
+              [
+                p('n_m/linked-pkg'),
+                [0, 0, 0, null, 'n_m/.store/linked-pkg@1/n_m/linked-pkg', null],
+              ],
+              [
+                p('n_m/.store/linked-pkg@1'),
+                [0, 0, 0, null, '../store/linked-pkg@1', null],
+              ],
+              // Links through link-to-C, link-to-A and link-to-fs-root
+              [
+                p('link-via-link-to-C'),
+                [0, 0, 0, null, 'a/b/c/d/link-to-C/a/b', null],
+              ],
+              [
+                p('link-via-link-to-A-to-a'),
+                [0, 0, 0, null, 'a/b/c/d/link-to-A/B/C/a', null],
+              ],
+              [
+                p('link-via-link-to-fs-root'),
+                [0, 0, 0, null, 'a/b/c/d/link-to-fs-root/A', null],
               ],
             ] as Array<[CanonicalPath, FileMetadata]>
           ).concat(
@@ -1160,6 +1184,8 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
               '../../package.json',
               '../../../a/b/package.json',
               '../workspace-pkg/package.json',
+              '../store/linked-pkg@1/n_m/linked-pkg/package.json',
+              '../store/linked-pkg@1/n_m/linked-pkg/dom/global.js',
             ].map(posixPath => [p(posixPath), [0, 0, 0, null, 0, null]]),
           ),
         ),
@@ -1458,6 +1484,43 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
         'subpath',
         ['/A/B/workspace-pkg/subpath'],
         ['/A/B/C/n_m/workspace/link-to-pkg'],
+      ],
+      // Through a link passed through on the way to another link's target
+      [
+        '/A/B/C/n_m/linked-pkg/dom/global',
+        '/A/B/store/linked-pkg@1/n_m/linked-pkg/package.json',
+        'dom/global',
+        [
+          '/A/B/store/linked-pkg@1/n_m/linked-pkg/dom/global',
+          '/A/B/store/linked-pkg@1/n_m/linked-pkg/dom/package.json',
+        ],
+        ['/A/B/C/n_m/linked-pkg', '/A/B/C/n_m/.store/linked-pkg@1'],
+      ],
+      [
+        '/A/B/C/link-via-link-to-C/bar.js',
+        '/A/package.json',
+        'B/C/link-via-link-to-C/bar.js',
+        [
+          '/A/B/C/a/b/bar.js',
+          '/A/B/C/a/b/package.json',
+          '/A/B/C/package.json',
+          '/A/B/package.json',
+        ],
+        ['/A/B/C/link-via-link-to-C', '/A/B/C/a/b/c/d/link-to-C'],
+      ],
+      [
+        '/A/B/C/link-via-link-to-A-to-a/b/c/d/foo.js',
+        '/A/B/C/a/b/c/package.json',
+        'd/foo.js',
+        ['/A/B/C/a/b/c/d/foo.js', '/A/B/C/a/b/c/d/package.json'],
+        ['/A/B/C/link-via-link-to-A-to-a', '/A/B/C/a/b/c/d/link-to-A'],
+      ],
+      [
+        '/A/B/C/link-via-link-to-fs-root/B/foo/bar.js',
+        '/A/package.json',
+        'B/foo/bar.js',
+        ['/A/B/foo', '/A/B/package.json'],
+        ['/A/B/C/link-via-link-to-fs-root', '/A/B/C/a/b/c/d/link-to-fs-root'],
       ],
     ])(
       '%s => %s (relative %s, existence %s, content %s)',
