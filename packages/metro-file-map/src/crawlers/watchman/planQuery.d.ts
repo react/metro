@@ -16,6 +16,7 @@ export declare function planQuery(
     directoryFilters: ReadonlyArray<string>;
     extensions: ReadonlyArray<string>;
     additionalFiles?: ReadonlyArray<string>;
+    additionalBasenames?: ReadonlyArray<string>;
     includeSha1: boolean;
     includeSymlinks: boolean;
   }>,

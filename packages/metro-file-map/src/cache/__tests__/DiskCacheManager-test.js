@@ -41,6 +41,7 @@ jest.mock('node:timers', () => ({
 }));
 
 const buildParameters: BuildParameters = {
+  additionalBasenames: [],
   additionalFiles: [],
   cacheBreaker: '',
   computeSha1: true,

@@ -43,6 +43,7 @@ export default function rootRelativeCacheKeys(
           return buildParameters[key].map(root =>
             normalizePathSeparatorsToPosix(pathUtils.absoluteToNormal(root)),
           );
+        case 'additionalBasenames':
         case 'cacheBreaker':
         case 'extensions':
         case 'computeSha1':

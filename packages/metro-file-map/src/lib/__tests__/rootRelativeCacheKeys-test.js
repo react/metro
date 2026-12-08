@@ -19,6 +19,7 @@ const getMockPlugin = (cacheKey: string): FileMapPlugin<> => ({
 });
 
 const buildParameters: BuildParameters = {
+  additionalBasenames: ['A'],
   additionalFiles: ['/root/a/.env'],
   computeSha1: false,
   enableSymlinks: false,
@@ -82,6 +83,7 @@ test('returns a distinct cache key for any change', () => {
       case 'cacheBreaker':
         return varyDefault(key, 'foo');
       // String arrays
+      case 'additionalBasenames':
       case 'additionalFiles':
       case 'extensions':
       case 'roots':

@@ -129,6 +129,19 @@ jest.mock('node:fs', () => {
             ),
           0,
         );
+      } else if (dir === mockP('/project/named')) {
+        setTimeout(
+          () =>
+            callback(
+              null,
+              ['a.js', 'BUCK', 'NOTBUCK', 'README'].map(name => ({
+                isDirectory: () => false,
+                isSymbolicLink: () => false,
+                name,
+              })),
+            ),
+          0,
+        );
       } else if (dir === mockP('/project')) {
         setTimeout(
           () =>
@@ -542,6 +555,24 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
         'dotfiles/index.js',
         'dotfiles/types.d.ts',
       ].map(p),
+    );
+  });
+
+  test('also crawls files with a listed basename', async () => {
+    nodeCrawl = require('../node').default;
+
+    const {changedFiles} = await nodeCrawl({
+      additionalBasenames: ['BUCK'],
+      console: global.console,
+      previousState: {fileSystem: emptyFS},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/named')],
+    });
+
+    expect(new Set(changedFiles.keys())).toEqual(
+      new Set([p('named/a.js'), p('named/BUCK')]),
     );
   });
 

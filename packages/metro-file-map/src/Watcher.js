@@ -60,6 +60,8 @@ type InternalCrawlOptions = Readonly<{
 
 type WatcherOptions = {
   abortSignal: AbortSignal,
+  // Basenames of regular files to include regardless of extension.
+  additionalBasenames: ReadonlyArray<string>,
   additionalFiles: ReadonlyArray<string>,
   computeSha1: boolean,
   console: Console,
@@ -231,6 +233,7 @@ export class Watcher extends EventEmitter {
 
     const crawlerOptions: CrawlerOptions = {
       abortSignal: options.abortSignal,
+      additionalBasenames: options.additionalBasenames,
       additionalFiles: options.additionalFiles,
       computeSha1: options.computeSha1,
       console: options.console,
@@ -367,9 +370,7 @@ export class Watcher extends EventEmitter {
         crawlFed,
         included: {
           extensions: new Set(extensions),
-          // Ensure we always include package.json files, which are crucial for
-          // module resolution.
-          basenames: new Set(['package.json']),
+          basenames: new Set(this.#options.additionalBasenames),
           // Ensure we always watch any health check files
           basenamePrefixes: [this.#options.healthCheckFilePrefix],
           paths: new Set(

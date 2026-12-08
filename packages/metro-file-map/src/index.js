@@ -79,6 +79,11 @@ export type {
 
 export type InputOptions = Readonly<{
   /**
+   * Basenames of regular files to include regardless of extension, such as
+   * `BUCK`.
+   */
+  additionalBasenames?: ReadonlyArray<string>,
+  /**
    * Absolute paths of regular files to include whatever their extension, for
    * inputs that an extension can't name without matching other files. Each
    * must be spelled as a root is (with the same case, and through the same
@@ -365,6 +370,9 @@ export default class FileMap extends EventEmitter {
     this.#plugins = indexedPlugins;
 
     const buildParameters: BuildParameters = {
+      additionalBasenames: Array.from(
+        new Set(options.additionalBasenames),
+      ).sort(),
       additionalFiles: Array.from(
         new Set(
           (options.additionalFiles ?? []).map(filePath =>
@@ -757,6 +765,7 @@ export default class FileMap extends EventEmitter {
 
   async #createWatcher(): Promise<Watcher> {
     const {
+      additionalBasenames,
       additionalFiles,
       computeSha1,
       enableSymlinks,
@@ -771,6 +780,7 @@ export default class FileMap extends EventEmitter {
 
     this.#watcher = new Watcher({
       abortSignal: this.#crawlerAbortController.signal,
+      additionalBasenames,
       additionalFiles,
       computeSha1,
       console: this.#console,
@@ -1017,8 +1027,10 @@ export default class FileMap extends EventEmitter {
       return;
     }
 
-    const hasWatchedExtension = (filePath: string) =>
-      this.#options.extensions.some(ext => filePath.endsWith(ext));
+    const additionalBasenameSet = new Set(this.#options.additionalBasenames);
+    const isIncludedFile = (filePath: string) =>
+      this.#options.extensions.some(ext => filePath.endsWith(ext)) ||
+      additionalBasenameSet.has(path.basename(filePath));
     const additionalFileSet = new Set(this.#options.additionalFiles);
 
     let nextEmit: ?{
@@ -1104,9 +1116,9 @@ export default class FileMap extends EventEmitter {
         change.metadata &&
         // Ignore all directory events
         (change.metadata.type === 'd' ||
-          // Ignore regular files with unwatched extensions, unless listed
+          // Ignore regular files the map does not include
           (change.metadata.type === 'f' &&
-            !hasWatchedExtension(change.relativePath) &&
+            !isIncludedFile(change.relativePath) &&
             !additionalFileSet.has(absoluteFilePath)) ||
           // Don't emit events relating to symlinks if enableSymlinks: false
           (!this.#options.enableSymlinks && change.metadata?.type === 'l'))
