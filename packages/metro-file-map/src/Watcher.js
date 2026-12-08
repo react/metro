@@ -58,7 +58,7 @@ type InternalCrawlOptions = Readonly<{
   useWatchman: boolean,
 }>;
 
-type WatcherOptions = {
+export type WatcherOptions = {
   abortSignal: AbortSignal,
   additionalFiles: ReadonlyArray<string>,
   computeSha1: boolean,
@@ -108,6 +108,7 @@ export class Watcher extends EventEmitter {
   #nextHealthCheckId: number = 0;
   #onChange: ?(change: WatcherBackendChangeEvent) => void;
   readonly #options: WatcherOptions;
+  readonly #pathUtils: RootPathUtils;
   #prepared: ?Promise<?ReadonlyArray<?CrawlWatcher>>;
   readonly #pendingHealthChecks: Map<
     /* basename */ string,
@@ -120,6 +121,7 @@ export class Watcher extends EventEmitter {
   constructor(options: WatcherOptions) {
     super();
     this.#options = options;
+    this.#pathUtils = new RootPathUtils(options.rootDir);
     this.#instanceId = nextInstanceId++;
     this.#useWatchmanWatcher = options.useWatchman;
   }
@@ -206,7 +208,7 @@ export class Watcher extends EventEmitter {
         clocks: new Map(),
         fileSystem: currentFileSystem,
       },
-      roots: [path.join(this.#options.rootDir, subpath)],
+      roots: [this.#pathUtils.normalToAbsolute(subpath)],
       subpath,
       useWatchman: false,
     });
@@ -347,11 +349,12 @@ export class Watcher extends EventEmitter {
     // hand each the whole map keyed by absolute watch root to look up.
     let watchmanClocks: ?Map<string, WatchmanClockSpec>;
     if (useWatchman && clocks != null) {
-      const pathUtils = new RootPathUtils(this.#options.rootDir);
       watchmanClocks = new Map(
         [...clocks].map(([root, clockSpec]) => [
           normalizePathSeparatorsToPosix(
-            pathUtils.normalToAbsolute(normalizePathSeparatorsToSystem(root)),
+            this.#pathUtils.normalToAbsolute(
+              normalizePathSeparatorsToSystem(root),
+            ),
           ),
           clockSpec,
         ]),
