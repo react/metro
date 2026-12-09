@@ -231,6 +231,18 @@ export default class HmrServer<TClient extends Client> {
     send([sendFn], {type: 'bundle-registered'});
   }
 
+  /**
+   * Report a failed registration to the reporter and to the client, which
+   * will not receive updates for that entry point.
+   */
+  _sendRegistrationError(error: Error, sendFn: (data: string) => void): void {
+    const formattedError = formatBundlingError(error);
+
+    this._config.reporter.update({type: 'bundling_error', error});
+
+    send([sendFn], {type: 'error', body: formattedError});
+  }
+
   onClientMessage: (
     client: TClient,
     message: string | Buffer | ArrayBuffer | Array<Buffer>,
@@ -248,12 +260,31 @@ export default class HmrServer<TClient extends Client> {
     }
     if (data && data.type) {
       switch (data.type) {
-        case 'register-entrypoints':
-          return Promise.all(
-            data.entryPoints.map(entryPoint =>
-              this._registerEntryPoint(client, entryPoint, sendFn),
-            ),
+        case 'register-entrypoints': {
+          // The message is client input, and may not match its Flow type.
+          const {entryPoints} = data;
+          if (!Array.isArray(entryPoints)) {
+            this._sendRegistrationError(
+              new Error(
+                'Expected `entryPoints` to be an array of bundle URLs.',
+              ),
+              sendFn,
+            );
+            break;
+          }
+          // Handle each failure here: one entry point that fails must not
+          // stop the others from registering.
+          await Promise.all(
+            entryPoints.map(async entryPoint => {
+              try {
+                await this._registerEntryPoint(client, entryPoint, sendFn);
+              } catch (error) {
+                this._sendRegistrationError(error, sendFn);
+              }
+            }),
           );
+          break;
+        }
         case 'log':
           if (this._config.server.forwardClientLogs) {
             this._config.reporter.update({
@@ -291,13 +322,15 @@ export default class HmrServer<TClient extends Client> {
   onClientDisconnect: (client: TClient) => void = client => {
     client.revisionIds.forEach(revisionId => {
       const group = this._clientGroups.get(revisionId);
-      if (group != null) {
-        if (group.clients.size === 1) {
-          this._clientGroups.delete(revisionId);
-          group.unlisten();
-        } else {
-          group.clients.delete(client);
-        }
+      // `onClientError` disconnects a client whose socket may close later, so
+      // a client that has already left the group must not end it for others.
+      if (
+        group != null &&
+        group.clients.delete(client) &&
+        group.clients.size === 0
+      ) {
+        this._clientGroups.delete(revisionId);
+        group.unlisten();
       }
     });
   };
