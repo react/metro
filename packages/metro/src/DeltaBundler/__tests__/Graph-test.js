@@ -696,6 +696,24 @@ test('removes a dependency on an entry point from a shallow graph', async () => 
   });
 });
 
+test.each([null, 'weak', 'async'] as const)(
+  'deleting the target of a dependency with asyncType %s retraverses the entry point of a shallow graph',
+  async asyncType => {
+    const shallowOptions = {...options, lazy: true, shallow: true};
+    Actions.removeDependency('/bundle', '/foo');
+    Actions.addDependency('/bundle', '/foo', {data: {asyncType}});
+    await graph.initialTraverseDependencies(shallowOptions);
+    files.clear();
+
+    Actions.deleteFile('/foo', graph);
+
+    expect([...files]).toEqual(['/bundle']);
+    await expect(
+      graph.traverseDependencies([...files], shallowOptions),
+    ).rejects.toThrow('Dependency not found: /bundle -> /foo');
+  },
+);
+
 describe('Progress updates', () => {
   test('calls back for each finished module', async () => {
     const onProgress = jest.fn();
