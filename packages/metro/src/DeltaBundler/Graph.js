@@ -594,20 +594,22 @@ export class Graph<T = MixedOutput> {
           }
           throw error;
         }
+
+        // The edge that adds a module to the graph supplies its source. A
+        // change to the source of an existing module is stored once the
+        // commit succeeds.
+        if (virtualSource) {
+          this.#virtualSources.set(path, virtualSource);
+        } else {
+          // This dependency may have existed previously as a require.context or
+          // virtual module - clean it up.
+          this.#virtualSources.delete(path);
+        }
       }
 
       // We either added a new node to the graph, or we're updating an existing one.
       module.inverseDependencies.add(parentModule.path);
       this._markModuleInUse(module);
-
-      // Only an edge that holds the module in the graph supplies its source.
-      if (virtualSource) {
-        this.#virtualSources.set(path, virtualSource);
-      } else {
-        // This dependency may have existed previously as a require.context or
-        // virtual module - clean it up.
-        this.#virtualSources.delete(path);
-      }
     }
 
     // Update the parent's dependency map unless we failed to add a dependency.
