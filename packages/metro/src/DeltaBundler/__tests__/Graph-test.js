@@ -4474,6 +4474,66 @@ describe('recovery from transform and resolution errors', () => {
       deleted: new Set([]),
     });
   });
+
+  test('rolling back does not double count the dependencies of a module released while it is being restored', async () => {
+    class QuxError extends Error {}
+
+    Actions.createFile('/qux');
+    Actions.removeDependency('/foo', '/baz');
+    Actions.addDependency('/bar', '/baz');
+    Actions.addDependency('/bar', '/qux');
+    Actions.addDependency('/baz', '/foo');
+    files.clear();
+
+    /*
+                      ┌─────────────────────────┐
+                      ▼                         │
+    ┌─────────┐     ┌──────┐     ┌──────┐     ┌──────┐
+    │ /bundle │ ──▶ │ /foo │ ──▶ │ /bar │ ──▶ │ /baz │
+    └─────────┘     └──────┘     └──────┘     └──────┘
+                                   │
+                                   │
+                                   ▼
+                                 ┌──────┐
+                                 │ /qux │
+                                 └──────┘
+    */
+    await graph.initialTraverseDependencies(options);
+
+    Actions.removeDependency('/baz', '/foo');
+    Actions.addDependency('/baz', '/bar');
+    Actions.removeDependency('/foo', '/bar');
+    Actions.removeDependency('/bundle', '/foo');
+    Actions.addDependency('/bundle', '/bar');
+    Actions.modifyFile('/qux');
+    transformOverrides.set('/qux', () => {
+      throw new QuxError();
+    });
+
+    /*
+      ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+      ┃                            ▼
+    ┌─────────┐   / ┌──────┐     ┌──────┐ ━━▶ ┌──────┐
+    │ /bundle │ ┈/▷ │ /foo │     │ /bar │     │ /baz │
+    └─────────┘ /   └──────┘     └──────┘ ◀━━ └──────┘
+                                   │
+                                   │
+                                   ▼
+                                 ┏━━━━━━┓
+                                 ┃ /qux ┃ ⚠ QuxError
+                                 ┗━━━━━━┛
+    */
+    await expect(
+      graph.traverseDependencies([...files], options),
+    ).rejects.toThrow(QuxError);
+
+    // /baz depends on /foo once, as it did before the failed commit.
+    expect(
+      nullthrows(graph.dependencies.get('/foo')).inverseDependencies.count(
+        '/baz',
+      ),
+    ).toBe(1);
+  });
 });
 
 test('when only the order of transformer dependencies changes, the resolved dependencies should be reordered too', async () => {
