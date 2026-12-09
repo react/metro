@@ -373,7 +373,13 @@ export class Graph<T = MixedOutput> {
         virtualSource: ?VirtualSource,
       ) => {
         if (isUnheldDependency(dependency, options)) {
-          return false;
+          // The dependency doesn't add its target to the graph, but it may
+          // resolve new content for a virtual module that is already there.
+          return (
+            moduleFilter != null &&
+            this.dependencies.has(dependency.absolutePath) &&
+            moduleFilter(dependency.absolutePath, virtualSource)
+          );
         }
         return (
           moduleFilter == null ||
@@ -607,7 +613,7 @@ export class Graph<T = MixedOutput> {
       module.inverseDependencies.add(parentModule.path);
       this._markModuleInUse(module);
 
-      // Only an edge that holds the module in the graph supplies its source.
+      // An edge that holds the module in the graph stores its source.
       if (virtualSource) {
         this.#virtualSources.set(path, virtualSource);
       } else {
