@@ -606,10 +606,8 @@ export class Graph<T = MixedOutput> {
       // We either added a new node to the graph, or we're updating an existing one.
       module.inverseDependencies.add(parentModule.path);
       this._markModuleInUse(module);
-    }
 
-    if (isResolvedDependency(dependency)) {
-      const path = dependency.absolutePath;
+      // Only an edge that holds the module in the graph supplies its source.
       if (virtualSource) {
         this.#virtualSources.set(path, virtualSource);
       } else {
