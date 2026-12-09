@@ -239,6 +239,33 @@ describe('HmrServer', () => {
     }
   });
 
+  test('attributes logs sent before registration completes', async () => {
+    const client = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      jest.fn(),
+    );
+
+    // React Native sends buffered logs straight after `register-entrypoints`,
+    // without waiting for `bundle-registered`.
+    const registration = message(client, {
+      type: 'register-entrypoints',
+      entryPoints: [
+        'ws://localhost/hot?bundleEntry=EntryPoint.js&platform=ios&app=dev.example.ios',
+      ],
+    });
+    await message(client, {type: 'log', level: 'error', data: ['Early']});
+
+    expect(report).toHaveBeenLastCalledWith({
+      type: 'client_log',
+      level: 'error',
+      data: ['Early'],
+      mode: undefined,
+      app: 'dev.example.ios',
+      platform: 'ios',
+    });
+    await registration;
+  });
+
   test('should retrieve the correct graph from the incremental bundler (graphId)', async () => {
     await connect('/hot?bundleEntry=EntryPoint.js&platform=ios');
 

@@ -126,7 +126,11 @@ export default class HmrServer<TClient extends Client> {
     const {entryFile, resolverOptions, transformOptions, graphOptions} =
       splitBundleOptions(options);
 
-    // The initial entry point identifies the app. Later registrations may be split bundles.
+    // The first registered entry point identifies the client. Later
+    // registrations may be split bundles, and one that fails below still came
+    // from the same client. This must run before the first `await`, because
+    // React Native flushes buffered logs as soon as it has sent
+    // `register-entrypoints`, without waiting for a response.
     if (client.logSource == null) {
       client.logSource = {
         app: new URL(requestUrl, 'resolve://').searchParams.get('app') || null,
