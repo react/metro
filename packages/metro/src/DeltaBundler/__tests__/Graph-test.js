@@ -313,6 +313,27 @@ function computeInverseDependencies(
   return allInverseDependencies;
 }
 
+// The edges of the graph, and how many times each inverse dependency is counted.
+function getEdges(graph: ReadOnlyGraph<>) {
+  return new Map(
+    [...graph.dependencies].map(([path, module]) => [
+      path,
+      {
+        dependencies: [...module.dependencies.values()].map(
+          dependency => dependency.absolutePath,
+        ),
+        // A Map, because the order of inverse dependencies is not significant.
+        inverseDependencies: new Map(
+          [...module.inverseDependencies].map(parent => [
+            parent,
+            module.inverseDependencies.count(parent),
+          ]),
+        ),
+      },
+    ]),
+  );
+}
+
 class TestGraph extends Graph<> {
   async traverseDependencies(
     paths: ReadonlyArray<string>,
@@ -320,6 +341,7 @@ class TestGraph extends Graph<> {
   ): Promise<Result<MixedOutput>> {
     // Get a snapshot of the graph before the traversal.
     const dependenciesBefore = new Set(this.dependencies.keys());
+    const edgesBefore = getEdges(this);
     const modifiedPaths = new Set(files);
     // The mocks don't model file contents, but they do model virtual module
     // contents: a virtual module whose transform output key changes is
@@ -331,7 +353,14 @@ class TestGraph extends Graph<> {
     );
 
     // Mutate the graph and calculate a delta.
-    const delta = await super.traverseDependencies(paths, options);
+    let delta;
+    try {
+      delta = await super.traverseDependencies(paths, options);
+    } catch (error) {
+      // A failed traversal leaves the graph as it was.
+      expect(getEdges(this)).toEqual(edgesBefore);
+      throw error;
+    }
 
     for (const [path, keyBefore] of virtualKeysBefore) {
       const module = this.dependencies.get(path);
@@ -2543,6 +2572,114 @@ describe('edge cases', () => {
       deleted: new Set([]),
     });
   });
+
+  describe('re-adding modules collected as part of an unreachable cycle', () => {
+    beforeEach(async () => {
+      Actions.addDependency('/bar', '/foo');
+      files.clear();
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐     ┌──────┐     ┌──────┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ /bar │
+      └─────────┘     └──────┘     └──────┘
+                        │
+                        │
+                        ▼
+                      ┌──────┐
+                      │ /baz │
+                      └──────┘
+      */
+      await graph.initialTraverseDependencies(options);
+    });
+
+    test('a new module depends on a module only the cycle kept alive', async () => {
+      Actions.createFile('/qux');
+      Actions.removeDependency('/bundle', '/foo');
+      Actions.addDependency('/bundle', '/qux');
+      Actions.addDependency('/qux', '/baz');
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐   / ┌──────┐     ┌──────┐
+      │ /bundle │ ┈/▷ │ /foo │ ──▶ │ /bar │
+      └─────────┘ /   └──────┘     └──────┘
+        ┃               │
+        ┃               │
+        ▼               ▼
+      ┏━━━━━━┓        ┌──────┐
+      ┃ /qux ┃ ━━━━━▶ │ /baz │
+      ┗━━━━━━┛        └──────┘
+      */
+      expect(
+        getPaths(await graph.traverseDependencies([...files], options)),
+      ).toEqual({
+        added: new Set(['/qux']),
+        modified: new Set(['/bundle']),
+        deleted: new Set(['/foo', '/bar']),
+      });
+    });
+
+    test('a failed commit that collected the cycle is rolled back', async () => {
+      class BadError extends Error {}
+
+      Actions.removeDependency('/bundle', '/foo');
+      Actions.addDependency('/bundle', '/bad');
+      transformOverrides.set('/bad', () => {
+        throw new BadError();
+      });
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐   / ┌──────┐     ┌──────┐
+      │ /bundle │ ┈/▷ │ /foo │ ──▶ │ /bar │
+      └─────────┘ /   └──────┘     └──────┘
+        ┃               │
+        ┃               │
+        ▼               ▼
+      ┏━━━━━━┓        ┌──────┐
+      ┃ /bad ┃        │ /baz │
+      ┗━━━━━━┛        └──────┘
+      ⚠ BadError
+      */
+      await expect(
+        graph.traverseDependencies([...files], options),
+      ).rejects.toThrow(BadError);
+    });
+
+    test('a failed commit that partially readded the cycle is rolled back', async () => {
+      class BazError extends Error {}
+
+      // Replace the edge to /foo with one under a different name, so that the
+      // cycle is unreachable until the new edge is added.
+      Actions.removeDependency('/bundle', '/foo');
+      Actions.addDependency('/bundle', '/foo', {name: 'foo-renamed'});
+      Actions.modifyFile('/baz');
+      transformOverrides.set('/baz', () => {
+        throw new BazError();
+      });
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐   / ┌──────┐     ┌──────┐
+      │ /bundle │ ┈/▷ │ /foo │ ──▶ │ /bar │
+      └─────────┘ /   └──────┘     └──────┘
+        ┃               ▲ │
+        ┗━━━━━━━━━━━━━━━┛ │
+                          ▼
+                      ┏━━━━━━┓
+                      ┃ /baz ┃ ⚠ BazError
+                      ┗━━━━━━┛
+      */
+      await expect(
+        graph.traverseDependencies([...files], options),
+      ).rejects.toThrow(BazError);
+    });
+  });
 });
 
 describe('only reachable errors are reported', () => {
@@ -3733,6 +3870,80 @@ describe('require.context', () => {
     // We can no longer match paths against the context because it has been deleted
     expect(getMatchingContextModules(graph, p('/ctx/matched-file'))).toEqual(
       new Set(),
+    );
+  });
+
+  test('a context module collected with an unreachable cycle and re-added in the same commit keeps its context', async () => {
+    // Create a cycle between /foo and /bar, and a context module that only
+    // /foo depends on.
+    Actions.addDependency(p('/bar'), p('/foo'));
+    Actions.addDependency(p('/foo'), p('/ctx'), {
+      data: {
+        contextParams: ctxParams,
+      },
+    });
+
+    // Compute the initial graph
+    files.clear();
+    await graph.initialTraverseDependencies(localOptions);
+
+    // Move the entry point's edge from /foo to /bar. The cycle is unreachable
+    // until the new edge is added.
+    Actions.removeDependency(p('/bundle'), p('/foo'));
+    Actions.addDependency(p('/bundle'), p('/bar'));
+
+    expect(
+      getPaths(await graph.traverseDependencies([...files], localOptions)),
+    ).toEqual({
+      added: new Set([]),
+      deleted: new Set([]),
+      modified: new Set([p('/bundle')]),
+    });
+
+    // We can still match paths against the context
+    expect(getMatchingContextModules(graph, p('/ctx/matched-file'))).toEqual(
+      new Set([ctxPath]),
+    );
+  });
+
+  test('a context module shared by two unreachable cycles, one of which is re-added in the same commit, keeps its context', async () => {
+    // Create two cycles, /foo <-> /bar and /qux <-> /quux, with a context
+    // module that /foo and /qux both depend on.
+    Actions.createFile(p('/qux'));
+    Actions.createFile(p('/quux'));
+    Actions.addDependency(p('/bundle'), p('/qux'));
+    Actions.addDependency(p('/bar'), p('/foo'));
+    Actions.addDependency(p('/qux'), p('/quux'));
+    Actions.addDependency(p('/quux'), p('/qux'));
+    for (const path of [p('/foo'), p('/qux')]) {
+      Actions.addDependency(path, p('/ctx'), {
+        data: {
+          contextParams: ctxParams,
+        },
+      });
+    }
+
+    // Compute the initial graph
+    files.clear();
+    await graph.initialTraverseDependencies(localOptions);
+
+    // Replace both of the entry point's edges with an edge to /quux. Both
+    // cycles are unreachable until the new edge is added.
+    Actions.removeDependency(p('/bundle'), p('/foo'));
+    Actions.removeDependency(p('/bundle'), p('/qux'));
+    Actions.addDependency(p('/bundle'), p('/quux'));
+
+    expect(
+      getPaths(await graph.traverseDependencies([...files], localOptions)),
+    ).toEqual({
+      added: new Set([]),
+      deleted: new Set([p('/foo'), p('/bar'), p('/baz')]),
+      modified: new Set([p('/bundle')]),
+    });
+
+    // We can still match paths against the context
+    expect(getMatchingContextModules(graph, p('/ctx/matched-file'))).toEqual(
+      new Set([ctxPath]),
     );
   });
 });
