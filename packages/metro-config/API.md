@@ -139,12 +139,12 @@ export function resolveConfig(filePath?: string, cwd?: string): Promise<ResolveC
 export type ResolverConfigT = {
   assetExts: ReadonlyArray<string>;
   assetResolutions: ReadonlyArray<string>;
-  blockList: RegExp | Array<RegExp>;
+  blockList: RegExp | ReadonlyArray<RegExp>;
   disableHierarchicalLookup: boolean;
   dependencyExtractor: null | undefined | string;
   emptyModulePath: string;
   enableGlobalPackages: boolean;
-  extraNodeModules: {[packageName: string]: string};
+  extraNodeModules: Readonly<{[packageName: string]: string}>;
   hasteImplModulePath: null | undefined | string;
   nodeModulesPaths: ReadonlyArray<string>;
   platforms: ReadonlyArray<string>;
@@ -161,7 +161,7 @@ export type ResolverConfigT = {
   unstable_enablePackageExports: boolean;
   unstable_incrementalResolution: boolean;
   unstable_resolveExportsFromPackageRoot: boolean;
-  useWatchman: boolean;
+  useWatchman: null | undefined | boolean;
   requireCycleIgnorePatterns: ReadonlyArray<RegExp>;
   unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>;
 };
@@ -198,12 +198,12 @@ export type ServerConfigT = {
   verifyConnections: boolean;
   tls:
     | false
-    | {
+    | Readonly<{
         ca?: string | Buffer | undefined;
         cert?: string | Buffer | undefined;
         key?: string | Buffer | undefined;
         requestCert?: boolean | undefined;
-      };
+      }>;
 };
 
 export type ServerMiddleware = Middleware | Readonly<[path: string, handler: Middleware]>;

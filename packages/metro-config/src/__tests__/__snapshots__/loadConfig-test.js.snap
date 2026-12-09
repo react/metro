@@ -6,12 +6,7 @@ exports[`loadConfig validates config for projectRoot 1`] = `
   Option \\"projectRoot\\" must be of type:
     string
   but instead received:
-    array
-
-  Example:
-  {
-    \\"projectRoot\\": \\"/path/to/project\\"
-  }
+    [ 'array' ]
 "
 `;
 
@@ -21,11 +16,6 @@ exports[`loadConfig validates config for server 1`] = `
   Option \\"server.useGlobalHotkey\\" must be of type:
     boolean
   but instead received:
-    string
-
-  Example:
-  {
-    \\"useGlobalHotkey\\": true
-  }
+    'test'
 "
 `;
