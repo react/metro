@@ -691,8 +691,23 @@ export class Graph<T = MixedOutput> {
    * traverseDependencies. Note that the list may contain duplicates.
    */
   *getModifiedModulesForDeletedPath(filePath: string): Iterable<string> {
-    yield* this.dependencies.get(filePath)?.inverseDependencies ?? [];
-    yield* this.#importBundleNodes.get(filePath)?.inverseDependencies ?? [];
+    const modifiedPaths = new Set([
+      ...(this.dependencies.get(filePath)?.inverseDependencies ?? []),
+      ...(this.#importBundleNodes.get(filePath)?.inverseDependencies ?? []),
+    ]);
+    // Paths added to the set during the iteration are visited too.
+    for (const path of modifiedPaths) {
+      yield path;
+      // A virtual module's source comes from the resolution of its importers,
+      // and may have been generated from the deleted file. Revisit them, so
+      // that they can supply a new source.
+      if (this.#virtualSources.get(path)?.type === 'buffer') {
+        for (const importer of nullthrows(this.dependencies.get(path))
+          .inverseDependencies) {
+          modifiedPaths.add(importer);
+        }
+      }
+    }
   }
 
   /**
