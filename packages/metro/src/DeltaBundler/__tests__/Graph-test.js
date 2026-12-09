@@ -298,9 +298,10 @@ function computeInverseDependencies(
     for (const dependency of module.dependencies.values()) {
       if (
         dependency.absolutePath == null ||
+        dependency.data.data.asyncType === 'weak' ||
         (options.lazy && dependency.data.data.asyncType != null)
       ) {
-        // Async deps aren't tracked in inverseDependencies
+        // Weak and lazy async deps aren't tracked in inverseDependencies
         continue;
       }
       const inverseDependencies =
@@ -3232,6 +3233,92 @@ describe('virtual modules', () => {
       type: 'buffer',
       source: Buffer.from('v2'),
       sha1: sha1(Buffer.from('v2')),
+    });
+  });
+
+  describe.each([
+    ['weak', 'weak', false],
+    ['lazy', 'async', true],
+  ])('a %s dependency on a virtual module', (_, asyncType, lazy) => {
+    beforeEach(() => {
+      localOptions = {...localOptions, lazy};
+    });
+
+    test('does not discard its source', async () => {
+      // /foo depends on the virtual module and then on /baz, which depends on
+      // the virtual module weakly or lazily.
+      Actions.removeDependency('/foo', '/baz');
+      Actions.addDependency('/foo', '/baz');
+      Actions.addDependency('/baz', virtualPath, {
+        name: 'test:x',
+        data: {asyncType},
+      });
+      files.clear();
+      await graph.initialTraverseDependencies(localOptions);
+
+      // Move both dependencies to a new module, so that the virtual module and
+      // then /baz are released and readded.
+      Actions.createFile('/new');
+      Actions.removeDependency('/foo', virtualPath);
+      Actions.removeDependency('/foo', '/baz');
+      Actions.addDependency('/foo', '/new');
+      Actions.addDependency('/new', virtualPath, {name: 'test:x'});
+      Actions.addDependency('/new', '/baz');
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(['/new']),
+        modified: new Set(['/foo']),
+        deleted: new Set(),
+      });
+
+      files.clear();
+      virtualSource = Buffer.from('v2');
+      Actions.modifyFile('/new');
+
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/new', modulePath()]),
+        deleted: new Set(),
+      });
+      expect(
+        nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
+      ).toBe('v2');
+    });
+
+    test('does not hide a content change', async () => {
+      await graph.initialTraverseDependencies(localOptions);
+
+      // /baz resolves the new content, but doesn't hold the virtual module in
+      // the graph, so the module is not transformed again.
+      virtualSource = Buffer.from('v2');
+      Actions.addDependency('/baz', virtualPath, {
+        name: 'test:x',
+        data: {asyncType},
+      });
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/baz']),
+        deleted: new Set(),
+      });
+
+      files.clear();
+      Actions.modifyFile('/foo');
+
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo', modulePath()]),
+        deleted: new Set(),
+      });
+      expect(
+        nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
+      ).toBe('v2');
     });
   });
 
