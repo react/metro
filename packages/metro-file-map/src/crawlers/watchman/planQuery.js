@@ -20,6 +20,7 @@ export function planQuery({
   directoryFilters,
   extensions,
   additionalFiles = [],
+  additionalBasenames = [],
   includeSha1,
   includeSymlinks,
 }: Readonly<{
@@ -29,6 +30,8 @@ export function planQuery({
   // Posix paths, relative to the watch root, of regular files to include
   // whatever their extension.
   additionalFiles?: ReadonlyArray<string>,
+  // Basenames of regular files to include regardless of extension.
+  additionalBasenames?: ReadonlyArray<string>,
   includeSha1: boolean,
   includeSymlinks: boolean,
 }>): {
@@ -44,6 +47,14 @@ export function planQuery({
   const suffixes = [
     ...new Set(extensions.map(ext => ext.slice(ext.lastIndexOf('.') + 1))),
   ];
+
+  // A basename that a suffix already matches, such as `package.json`, needs no
+  // term of its own, and so doesn't rule out the `suffix` generator.
+  const suffixSet = new Set(suffixes.map(suffix => suffix.toLowerCase()));
+  const basenames = additionalBasenames.filter(basename => {
+    const dot = basename.lastIndexOf('.');
+    return dot === -1 || !suffixSet.has(basename.slice(dot + 1).toLowerCase());
+  });
 
   const fields = ['name', 'exists', 'mtime_ms', 'size'];
   if (includeSha1) {
@@ -67,10 +78,17 @@ export function planQuery({
     fields.push('type');
   }
 
-  // Regular files to include: those with a listed suffix, and listed files.
+  // Include regular files that match a suffix, a path, or a basename.
+  const includedFileTerms: Array<WatchmanExpression> = [['suffix', suffixes]];
+  if (additionalFiles.length > 0) {
+    includedFileTerms.push(['name', additionalFiles, 'wholename']);
+  }
+  if (basenames.length > 0) {
+    includedFileTerms.push(['name', basenames, 'basename']);
+  }
   const includedFileTerm: WatchmanExpression =
-    additionalFiles.length > 0
-      ? ['anyof', ['suffix', suffixes], ['name', additionalFiles, 'wholename']]
+    includedFileTerms.length > 1
+      ? ['anyof', ...includedFileTerms]
       : ['suffix', suffixes];
 
   const allOfTerms: Array<WatchmanExpression> = includeSymlinks
@@ -123,14 +141,19 @@ export function planQuery({
     query.glob = directoryFilters.map(directory => `${directory}/**`);
     query.glob_includedotfiles = true;
     queryGenerator = 'glob';
-  } else if (!includeSymlinks && additionalFiles.length === 0) {
+  } else if (
+    !includeSymlinks &&
+    additionalFiles.length === 0 &&
+    basenames.length === 0
+  ) {
     // Use the `suffix` generator with no path/extension filtering, as long
-    // as we don't need (suffixless) directory symlinks or listed files.
+    // as we don't need (suffixless) directory symlinks, listed files or files
+    // included by basename.
     query.suffix = suffixes;
     queryGenerator = 'suffix';
   } else {
-    // Fall back to `all` if we need symlinks or listed files and don't have a
-    // clock or directory filters.
+    // Fall back to `all` if we need symlinks or matches by path or basename
+    // and don't have a clock or directory filters.
     queryGenerator = 'all';
   }
 

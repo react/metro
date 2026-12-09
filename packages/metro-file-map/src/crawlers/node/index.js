@@ -36,6 +36,7 @@ async function find(
   watchers: ?ReadonlyArray<?CrawlWatcher>,
 ): Promise<FileData> {
   const {
+    additionalBasenames = [],
     additionalFiles = [],
     console,
     extensions,
@@ -54,6 +55,7 @@ async function find(
   const pathUtils = new RootPathUtils(rootDir);
   const exts = new Set(extensions);
   const additionalFileSet = new Set(additionalFiles);
+  const additionalBasenameSet = new Set(additionalBasenames);
 
   await new Promise<void>(resolve => {
     let activeCalls = 0;
@@ -121,6 +123,8 @@ async function find(
             if (
               !isSymbolicLink &&
               !hasIncludedExtension(exts, name) &&
+              (additionalBasenameSet.size === 0 ||
+                !additionalBasenameSet.has(name)) &&
               // Checking the size first avoids hashing every excluded path.
               (additionalFileSet.size === 0 || !additionalFileSet.has(file))
             ) {

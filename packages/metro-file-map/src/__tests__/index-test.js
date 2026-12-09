@@ -1808,6 +1808,34 @@ describe('FileMap', () => {
       },
     );
 
+    fm_it(
+      'emits changes to files included by basename',
+      async ({fileMap}) => {
+        const fruitsRoot = p('/project/fruits');
+        const e = mockEmitters[fruitsRoot];
+        expect(e.opts.included?.basenames.has('BUCK')).toBe(true);
+        mockFs[path.join(fruitsRoot, 'README')] = 'Fruits';
+        mockFs[path.join(fruitsRoot, 'BUCK')] = 'oncall("fruits")';
+        e.emitFileEvent({
+          event: 'touch',
+          relativePath: 'README',
+          metadata: MOCK_CHANGE_FILE,
+        });
+        e.emitFileEvent({
+          event: 'touch',
+          relativePath: 'BUCK',
+          metadata: MOCK_CHANGE_FILE,
+        });
+        const {changes} = await waitForItToChange(fileMap);
+        expectChanges(changes, {
+          addedFiles: [
+            [path.join('fruits', 'BUCK'), {isSymlink: false, modifiedTime: 45}],
+          ],
+        });
+      },
+      {config: {additionalBasenames: ['BUCK']}},
+    );
+
     function mockDeleteFile(root: string, relativePath: string) {
       const e = mockEmitters[root];
       e.emitFileEvent({event: 'delete', relativePath});

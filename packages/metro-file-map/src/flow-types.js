@@ -51,6 +51,7 @@ export type PerfLoggerFactory = (
 // These inputs affect the internal data collected for a given filesystem
 // state, and changes may invalidate a cache.
 export type BuildParameters = Readonly<{
+  additionalBasenames: ReadonlyArray<string>,
   additionalFiles: ReadonlyArray<string>,
   computeSha1: boolean,
   enableSymlinks: boolean,
@@ -167,6 +168,8 @@ export type Console = typeof global.console;
 
 export type CrawlerOptions = {
   abortSignal?: ?AbortSignal,
+  // Basenames of regular files to include regardless of extension.
+  additionalBasenames?: ReadonlyArray<string>,
   // Absolute paths of regular files to include whatever their extension, when
   // they are under one of `roots`.
   additionalFiles?: ReadonlyArray<string>,
