@@ -233,24 +233,7 @@ export class Graph<T = MixedOutput> {
     // ensures that any errors encountered on the additive pass would also be
     // encountered on a fresh build (implying legitimate errors in the graph,
     // rather than an error in a module that's no longer reachable).
-    for (const modified of modifiedPathsInBaseGraph) {
-      // Skip this module if it has errors. Hopefully it will be removed -
-      // if not, we'll throw during the additive pass.
-      if (delta.errors.has(modified)) {
-        continue;
-      }
-      const module = this.dependencies.get(modified);
-      // The module may have already been released from the graph - we'll readd
-      // it if necessary later.
-      if (module == null) {
-        continue;
-      }
-      // Process the transform result and dependency removals. This should
-      // never encounter an error.
-      this._recursivelyCommitModule(modified, delta, internalOptions, {
-        onlyRemove: true,
-      });
-    }
+    this._commitRemovals(modifiedPathsInBaseGraph, delta, internalOptions);
 
     // Ensure we have released any unreachable modules before the additive
     // pass.
@@ -259,16 +242,7 @@ export class Graph<T = MixedOutput> {
     // Additive pass - any errors we encounter here should be thrown after
     // rolling back the commit.
     try {
-      for (const modified of modifiedPathsInBaseGraph) {
-        const module = this.dependencies.get(modified);
-        // The module may have already been released from the graph (it may yet
-        // be readded via another dependency).
-        if (module == null) {
-          continue;
-        }
-
-        this._recursivelyCommitModule(modified, delta, internalOptions);
-      }
+      this._commitAdditions(modifiedPathsInBaseGraph, delta, internalOptions);
     } catch (error) {
       // Roll back to base before re-throwing.
       const rollbackDelta: Delta<T> = {
@@ -279,19 +253,14 @@ export class Graph<T = MixedOutput> {
         touched: new Set(),
         updatedModuleData: delta.baseModuleData,
       };
-      // Restore every module we have a base snapshot of: modified modules,
-      // and unmodified modules that were freed, which may since have been
-      // partially readded.
-      for (const path of delta.baseModuleData.keys()) {
-        const module = this.dependencies.get(path);
-        // The module may have already been released from the graph (it may yet
-        // be readded via another dependency).
-        if (module == null) {
-          continue;
-        }
-        // Set the module and descendants back to base state.
-        this._recursivelyCommitModule(path, rollbackDelta, internalOptions);
-      }
+      // Set every module we have a base snapshot of back to base state:
+      // modified modules, and unmodified modules that were freed, which may
+      // since have been partially readded. As in the commit, remove before
+      // adding, so that removing an edge can't release a module whose edges
+      // are being added.
+      const snapshotted = [...delta.baseModuleData.keys()];
+      this._commitRemovals(snapshotted, rollbackDelta, internalOptions);
+      this._commitAdditions(snapshotted, rollbackDelta, internalOptions);
       // Collect cycles again after rolling back. There's no need if we're
       // not rolling back, because we have not removed any edges.
       this._collectCycles(delta, internalOptions);
@@ -416,6 +385,39 @@ export class Graph<T = MixedOutput> {
       touched: new Set(),
       updatedModuleData: subGraph.moduleData,
     };
+  }
+
+  // Process the transform results and dependency removals of the given
+  // modules. This should never encounter an error.
+  _commitRemovals(
+    paths: Iterable<string>,
+    delta: Delta<T>,
+    options: InternalOptions<T>,
+  ) {
+    for (const path of paths) {
+      // Skip a module if it has errors. Hopefully it will be removed - if not,
+      // we'll throw when adding. It may also have already been released from
+      // the graph - we'll readd it if necessary later.
+      if (!delta.errors.has(path) && this.dependencies.has(path)) {
+        this._recursivelyCommitModule(path, delta, options, {onlyRemove: true});
+      }
+    }
+  }
+
+  // Process the transform results and dependency additions of the given
+  // modules.
+  _commitAdditions(
+    paths: Iterable<string>,
+    delta: Delta<T>,
+    options: InternalOptions<T>,
+  ) {
+    for (const path of paths) {
+      // The module may have already been released from the graph (it may yet
+      // be readded via another dependency).
+      if (this.dependencies.has(path)) {
+        this._recursivelyCommitModule(path, delta, options);
+      }
+    }
   }
 
   _recursivelyCommitModule(
