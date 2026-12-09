@@ -133,6 +133,8 @@ export class Graph<T = MixedOutput> {
   readonly entryPoints: ReadonlySet<string>;
   readonly transformOptions: TransformInputOptions;
   readonly dependencies: Dependencies<T> = new Map();
+  // The targets of weak and lazy dependencies, which aren't held in the graph
+  // by those dependencies, and the modules that depend on them.
   readonly #importBundleNodes: Map<
     string,
     Readonly<{
@@ -568,10 +570,9 @@ export class Graph<T = MixedOutput> {
     } else if (!isResolvedDependency(dependency)) {
       // If the dependency is a missing optional dependency, it has no node of
       // its own. We just need to add it to the parent's dependency map.
-    } else if (dependency.data.data.asyncType === 'weak') {
-      // Exclude weak dependencies from the bundle.
-    } else if (options.lazy && dependency.data.data.asyncType != null) {
-      // Don't add a node for the module if we are traversing async dependencies
+    } else if (isWeakOrLazy(dependency, options)) {
+      // Don't add a node for the module if this is a weak dependency, which is
+      // excluded from the bundle, or if we are traversing async dependencies
       // lazily (and this is an async dependency). Instead, record it in
       // importBundleNodes.
       this._incrementImportBundleReference(dependency, parentModule);
@@ -616,7 +617,7 @@ export class Graph<T = MixedOutput> {
 
     // Update the parent's dependency map unless we failed to add a dependency.
     // This means the parent's dependencies can get desynced from
-    // inverseDependencies and the other fields in the case of lazy edges.
+    // inverseDependencies and the other fields in the case of weak and lazy edges.
     // Not an optimal representation :(
     parentModule.dependencies.set(key, dependency);
   }
@@ -630,16 +631,13 @@ export class Graph<T = MixedOutput> {
   ): void {
     parentModule.dependencies.delete(key);
 
-    if (
-      !isResolvedDependency(dependency) ||
-      dependency.data.data.asyncType === 'weak'
-    ) {
-      // Weak and unresolved dependencies are excluded from the bundle.
+    if (options.shallow || !isResolvedDependency(dependency)) {
+      // As in _addDependency, the dependency has no node of its own.
       return;
     }
 
-    if (options.lazy && dependency.data.data.asyncType != null) {
-      // As in _addDependency, a lazy dependency is counted in
+    if (isWeakOrLazy(dependency, options)) {
+      // As in _addDependency, a weak or lazy dependency is counted in
       // importBundleNodes and doesn't hold its target in the graph.
       this._decrementImportBundleReference(dependency, parentModule);
       return;
@@ -934,7 +932,7 @@ export class Graph<T = MixedOutput> {
     }
     for (const module of unreachableModules) {
       // The mark phase removed the edges to this module's children. Remove
-      // the rest, so that its lazy edges give back their references.
+      // the rest, so that its weak and lazy edges give back their references.
       for (const [key, dependency] of module.dependencies) {
         if (
           isResolvedDependency(dependency) &&
