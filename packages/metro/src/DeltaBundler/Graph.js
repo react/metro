@@ -183,8 +183,6 @@ export class Graph<T = MixedOutput> {
       paths.filter(path => this.dependencies.has(path)),
     );
 
-    const allModifiedPaths = new Set(paths);
-
     // Virtual modules already in the graph whose edge now supplies different
     // content. Their identity is unchanged, so they are revisited and committed
     // like modified files.
@@ -193,12 +191,10 @@ export class Graph<T = MixedOutput> {
     const delta = await this._buildDelta(
       modifiedPathsInBaseGraph,
       internalOptions,
-      // Traverse new or modified paths, and virtual modules with new content.
+      // Traverse new paths, and virtual modules with new content. Modified
+      // paths in the graph are entry paths of the traversal already.
       (absolutePath, virtualSource) => {
-        if (
-          !this.dependencies.has(absolutePath) ||
-          allModifiedPaths.has(absolutePath)
-        ) {
+        if (!this.dependencies.has(absolutePath)) {
           return true;
         }
         const current = this.#virtualSources.get(absolutePath);
