@@ -195,10 +195,7 @@ export class Graph<T = MixedOutput> {
       internalOptions,
       // Traverse new or modified paths, and virtual modules with new content.
       (absolutePath, virtualSource) => {
-        if (
-          !this.dependencies.has(absolutePath) ||
-          allModifiedPaths.has(absolutePath)
-        ) {
+        if (!this.dependencies.has(absolutePath)) {
           return true;
         }
         const current = this.#virtualSources.get(absolutePath);
@@ -210,7 +207,7 @@ export class Graph<T = MixedOutput> {
           changedVirtualSources.set(absolutePath, virtualSource);
           return true;
         }
-        return false;
+        return allModifiedPaths.has(absolutePath);
       },
     );
 

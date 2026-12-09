@@ -3386,22 +3386,106 @@ describe('virtual modules', () => {
     expect(mockTransform).not.toHaveBeenCalledWith(expect.anything());
   });
 
-  test('after a content change, revisiting the virtual module directly uses the new content', async () => {
-    await graph.initialTraverseDependencies(localOptions);
-    virtualSource = Buffer.from('v2');
-    Actions.modifyFile('/foo');
-    await graph.traverseDependencies([...files], localOptions);
+  test.each([
+    ['its importer', (): Array<string> => ['/foo']],
+    ['its importer and itself', (): Array<string> => ['/foo', modulePath()]],
+  ])(
+    'after a content change found by revisiting %s, revisiting the virtual module directly uses the new content',
+    async (_, getChangedPaths) => {
+      await graph.initialTraverseDependencies(localOptions);
+      virtualSource = Buffer.from('v2');
+      Actions.modifyFile('/foo');
+      await graph.traverseDependencies(getChangedPaths(), localOptions);
 
-    // As getModifiedModulesForDeletedPath does for an inverse dependency of a
-    // deleted file.
-    files.clear();
-    mockTransform.mockClear();
-    await graph.traverseDependencies([modulePath()], localOptions);
+      // As getModifiedModulesForDeletedPath does for an inverse dependency of a
+      // deleted file.
+      files.clear();
+      mockTransform.mockClear();
+      await graph.traverseDependencies([modulePath()], localOptions);
 
-    expect(mockTransform).toHaveBeenCalledWith(virtualPath, {
-      type: 'buffer',
-      source: Buffer.from('v2'),
-      sha1: sha1(Buffer.from('v2')),
+      expect(mockTransform).toHaveBeenCalledWith(virtualPath, {
+        type: 'buffer',
+        source: Buffer.from('v2'),
+        sha1: sha1(Buffer.from('v2')),
+      });
+    },
+  );
+
+  describe('when the virtual module and its importer are revisited together', () => {
+    const getVirtualSource = () =>
+      nullthrows(graph.dependencies.get(modulePath())).getSource().toString();
+
+    test.each([
+      ['both', (): Array<string> => ['/foo', modulePath()]],
+      // As a reset does, which marks every module in the graph modified.
+      ['every module', (): Array<string> => [...graph.dependencies.keys()]],
+    ])(
+      'the content the importer resolves replaces the content the graph holds (%s)',
+      async (_, getEntryPaths) => {
+        await graph.initialTraverseDependencies(localOptions);
+
+        virtualSource = Buffer.from('v2');
+        Actions.modifyFile('/foo');
+
+        expect(
+          getPaths(
+            await graph.traverseDependencies(getEntryPaths(), localOptions),
+          ),
+        ).toEqual({
+          added: new Set(),
+          modified: new Set(['/foo', modulePath()]),
+          deleted: new Set(),
+        });
+        expect(getVirtualSource()).toBe('v2');
+      },
+    );
+
+    test('a failed build keeps the content the graph held, and a retry takes the new content', async () => {
+      class BarError extends Error {}
+      await graph.initialTraverseDependencies(localOptions);
+
+      virtualSource = Buffer.from('v2');
+      Actions.modifyFile('/foo');
+      Actions.modifyFile('/bar');
+      transformOverrides.set('/bar', () => {
+        throw new BarError();
+      });
+
+      await expect(
+        graph.traverseDependencies(
+          ['/foo', '/bar', modulePath()],
+          localOptions,
+        ),
+      ).rejects.toBeInstanceOf(BarError);
+      expect(getVirtualSource()).toBe('v1');
+
+      // Without its importer, the virtual module is still revisited with the
+      // content of the last successful build.
+      files.clear();
+      mockTransform.mockClear();
+      await graph.traverseDependencies([modulePath()], localOptions);
+      expect(mockTransform).toHaveBeenCalledWith(virtualPath, {
+        type: 'buffer',
+        source: Buffer.from('v1'),
+        sha1: sha1(Buffer.from('v1')),
+      });
+
+      transformOverrides.delete('/bar');
+      Actions.modifyFile('/foo');
+      Actions.modifyFile('/bar');
+      expect(
+        getPaths(
+          await graph.traverseDependencies(
+            ['/foo', '/bar', modulePath()],
+            localOptions,
+          ),
+        ),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo', '/bar', modulePath()]),
+        deleted: new Set(),
+      });
+      expect(getVirtualSource()).toBe('v2');
     });
   });
 
