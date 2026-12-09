@@ -21,7 +21,7 @@ import type {
   TransformInputOptions,
   TransformResult,
 } from './DeltaBundler/types';
-import type {RevisionId} from './IncrementalBundler';
+import type {GraphRevision, RevisionId} from './IncrementalBundler';
 import type {GraphId} from './lib/getGraphId';
 import type {JsonData} from './lib/parseJsonBody';
 import type {Reporter} from './lib/reporting';
@@ -48,7 +48,10 @@ import {getAsset} from './Assets';
 import baseJSBundle from './DeltaBundler/Serializers/baseJSBundle';
 import getAllFiles from './DeltaBundler/Serializers/getAllFiles';
 import getAssets from './DeltaBundler/Serializers/getAssets';
-import {getExplodedSourceMap} from './DeltaBundler/Serializers/getExplodedSourceMap';
+import {
+  getExplodedSourceMap,
+  getExplodedSourceMapFromIndexMap,
+} from './DeltaBundler/Serializers/getExplodedSourceMap';
 import getRamBundleInfo from './DeltaBundler/Serializers/getRamBundleInfo';
 import {sourceMapStringNonBlocking} from './DeltaBundler/Serializers/sourceMapString';
 import IncrementalBundler from './IncrementalBundler';
@@ -161,6 +164,12 @@ export default class Server {
   _rootUrlMap: RootUrlMap;
   _fetchTimings: Array<FetchTiming>;
   _activeFetchCount: number;
+  // Custom serializer maps for `/symbolicate`, by graph revision and bundle
+  // URL. A graph change replaces the revision, which releases its maps.
+  _serializerSourceMaps: WeakMap<
+    GraphRevision,
+    Map<string, Promise<?ExplodedSourceMap>>,
+  > = new WeakMap();
 
   constructor(config: ConfigT, options?: ServerOptions) {
     this._config = config;
@@ -221,6 +230,7 @@ export default class Server {
 
   async _getSerializerOptions(
     splitOptions: SplitBundleOptions,
+    {returnSourceMap}: Readonly<{returnSourceMap: boolean}>,
   ): Promise<GraphSerializerOptions> {
     const {
       entryFile,
@@ -251,6 +261,7 @@ export default class Server {
       projectRoot: this._config.projectRoot,
       modulesOnly: serializerOptions.modulesOnly,
       reservedString: RESERVED_STRING,
+      returnSourceMap,
       runBeforeMainModule:
         this._config.serializer.getModulesRunBeforeMainModule(
           path.relative(this._config.projectRoot, entryPoint),
@@ -284,7 +295,9 @@ export default class Server {
 
     const entryPoint = this._getEntryPointAbsolutePath(entryFile);
 
-    const bundleOptions = await this._getSerializerOptions(splitOptions);
+    const bundleOptions = await this._getSerializerOptions(splitOptions, {
+      returnSourceMap: true,
+    });
     let bundleCode = null;
     let bundleMap = null;
     if (this._config.serializer.customSerializer) {
@@ -321,6 +334,37 @@ export default class Server {
       code: bundleCode,
       map: bundleMap,
     };
+  }
+
+  // Runs the custom serializer, if there is one, and returns its source map, if
+  // it returns one.
+  async _getCustomSerializerSourceMap({
+    splitOptions,
+    prepend,
+    graph,
+  }: Readonly<{
+    splitOptions: SplitBundleOptions,
+    prepend: ReadonlyArray<Module<>>,
+    graph: ReadOnlyGraph<>,
+  }>): Promise<?string> {
+    const {customSerializer} = this._config.serializer;
+    // Lazy chunks and HMR updates (`modulesOnly`) leave out pre-modules, and a
+    // serializer's map may not, so they keep Metro's own map.
+    if (
+      customSerializer == null ||
+      splitOptions.serializerOptions.modulesOnly
+    ) {
+      return null;
+    }
+    const bundle = await customSerializer(
+      this._getEntryPointAbsolutePath(splitOptions.entryFile),
+      // `prepend` belongs to the graph revision and outlives this request, so a
+      // serializer that adds to it in place must not see the original.
+      [...prepend],
+      graph,
+      await this._getSerializerOptions(splitOptions, {returnSourceMap: true}),
+    );
+    return typeof bundle === 'string' || !bundle.map ? null : bundle.map;
   }
 
   async build(
@@ -399,7 +443,9 @@ export default class Server {
     );
 
     return await getRamBundleInfo(entryPoint, prepend, graph, {
-      ...(await this._getSerializerOptions(splitOptions)),
+      ...(await this._getSerializerOptions(splitOptions, {
+        returnSourceMap: false,
+      })),
       // Same value, but typed `boolean`, which RAM bundle source maps need,
       // where the shared options type has `?boolean`.
       excludeSource: serializerOptions.excludeSource,
@@ -1127,14 +1173,17 @@ export default class Server {
         entryFile,
         revision.prepend,
         revision.graph,
-        await this._getSerializerOptions({
-          entryFile,
-          graphOptions,
-          onProgress,
-          resolverOptions,
-          serializerOptions,
-          transformOptions,
-        }),
+        await this._getSerializerOptions(
+          {
+            entryFile,
+            graphOptions,
+            onProgress,
+            resolverOptions,
+            serializerOptions,
+            transformOptions,
+          },
+          {returnSourceMap: false},
+        ),
       );
       bundlePerfLogger.point('serializingBundle_end');
 
@@ -1274,30 +1323,20 @@ export default class Server {
         prepend = [];
       }
 
-      // Lazy chunks and HMR updates (`modulesOnly`) leave out pre-modules, and
-      // a serializer's map may not, so they keep Metro's own map.
-      if (
-        this._config.serializer.customSerializer &&
-        !serializerOptions.modulesOnly
-      ) {
-        const bundle = await this._config.serializer.customSerializer(
+      const serializerMap = await this._getCustomSerializerSourceMap({
+        splitOptions: {
           entryFile,
-          // `prepend` belongs to the graph revision and outlives this request,
-          // so a serializer that adds to it in place must not see the original.
-          [...prepend],
-          graph,
-          await this._getSerializerOptions({
-            entryFile,
-            graphOptions,
-            onProgress,
-            resolverOptions,
-            serializerOptions,
-            transformOptions,
-          }),
-        );
-        if (typeof bundle !== 'string' && bundle.map) {
-          return bundle.map;
-        }
+          graphOptions,
+          onProgress,
+          resolverOptions,
+          serializerOptions,
+          transformOptions,
+        },
+        prepend,
+        graph,
+      });
+      if (serializerMap != null) {
+        return serializerMap;
       }
 
       return await sourceMapStringNonBlocking(
@@ -1576,6 +1615,7 @@ export default class Server {
   async _explodedSourceMapForBundleOptions(
     bundleOptions: BundleOptions,
   ): Promise<ExplodedSourceMap> {
+    const splitOptions = splitBundleOptions(bundleOptions);
     const {
       entryFile,
       graphOptions,
@@ -1583,7 +1623,7 @@ export default class Server {
       resolverOptions,
       serializerOptions,
       transformOptions,
-    } = splitBundleOptions(bundleOptions);
+    } = splitOptions;
 
     /**
      * `entryFile` is relative to projectRoot, we need to use resolution function
@@ -1617,6 +1657,38 @@ export default class Server {
       ));
     } else {
       ({revision} = await this._bundler.updateGraph(await revPromise, false));
+    }
+
+    // A custom serializer can take as long as a bundle request, so ask it for a
+    // map once per revision rather than for every stack.
+    const maps = this._serializerSourceMaps.get(revision) ?? new Map();
+    this._serializerSourceMaps.set(revision, maps);
+    const key = serializerOptions.sourceUrl ?? '';
+    let serializerMap = maps.get(key);
+    if (serializerMap == null) {
+      serializerMap = this._getCustomSerializerSourceMap({
+        splitOptions: {
+          ...splitOptions,
+          entryFile: resolvedEntryFilePath,
+          // Symbolication reads only mappings and function maps, and
+          // symbolicated frames carry absolute paths.
+          serializerOptions: {
+            ...serializerOptions,
+            excludeSource: true,
+            sourcePaths: SourcePathsMode.Absolute,
+          },
+        },
+        prepend: revision.prepend,
+        graph: revision.graph,
+      }).then(map =>
+        map != null ? getExplodedSourceMapFromIndexMap(map) : null,
+      );
+      maps.set(key, serializerMap);
+      serializerMap.catch(() => maps.delete(key));
+    }
+    const fromSerializer = await serializerMap;
+    if (fromSerializer != null) {
+      return fromSerializer;
     }
 
     let {prepend, graph} = revision;
