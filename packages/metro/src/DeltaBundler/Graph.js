@@ -634,21 +634,22 @@ export class Graph<T = MixedOutput> {
       return;
     }
 
+    if (options.lazy && dependency.data.data.asyncType != null) {
+      // As in _addDependency, a lazy dependency is counted in
+      // importBundleNodes and doesn't hold its target in the graph.
+      this._decrementImportBundleReference(dependency, parentModule);
+      return;
+    }
+
     const {absolutePath} = dependency;
 
     const module = this.dependencies.get(absolutePath);
 
-    if (options.lazy && dependency.data.data.asyncType != null) {
-      this._decrementImportBundleReference(dependency, parentModule);
-    } else if (module) {
-      // Decrement inverseDependencies only if the dependency is not async,
-      // mirroring the increment conditions in _addDependency.
-      module.inverseDependencies.delete(parentModule.path);
-    }
-
     if (!module) {
       return;
     }
+
+    module.inverseDependencies.delete(parentModule.path);
     if (
       module.inverseDependencies.size > 0 ||
       this.entryPoints.has(absolutePath)
@@ -928,18 +929,14 @@ export class Graph<T = MixedOutput> {
       this._snapshotBeforeFree(module, delta);
     }
     for (const module of unreachableModules) {
-      // The mark phase removed the edges to this module's children. That
-      // leaves its lazy edges, which are counted in importBundleNodes.
-      if (options.lazy) {
-        for (const dependency of module.dependencies.values()) {
-          const asyncType = dependency.data.data.asyncType;
-          if (
-            isResolvedDependency(dependency) &&
-            asyncType != null &&
-            asyncType !== 'weak'
-          ) {
-            this._decrementImportBundleReference(dependency, module);
-          }
+      // The mark phase removed the edges to this module's children. Remove
+      // the rest, so that its lazy edges give back their references.
+      for (const [key, dependency] of module.dependencies) {
+        if (
+          isResolvedDependency(dependency) &&
+          isWeakOrLazy(dependency, options)
+        ) {
+          this._removeDependency(module, key, dependency, delta, options);
         }
       }
       this._freeModule(module, delta);
