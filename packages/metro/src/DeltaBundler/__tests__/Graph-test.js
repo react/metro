@@ -2281,6 +2281,40 @@ describe('edge cases', () => {
       expect([...graph.getModifiedModulesForDeletedPath('/baz')]).toEqual([]);
     });
 
+    test('a failed commit that added a module with an async dependency on itself is rolled back', async () => {
+      class BarError extends Error {}
+
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+
+      Actions.createFile('/new');
+      Actions.addDependency('/foo', '/new');
+      Actions.addDependency('/new', '/new', {
+        data: {
+          asyncType: 'async',
+        },
+      });
+      Actions.modifyFile('/bar');
+      transformOverrides.set('/bar', () => {
+        throw new BarError();
+      });
+
+      /*
+      ┌─────────┐     ┌──────┐     ┏━━━━━━┓
+      │ /bundle │ ──▶ │ /foo │ ──▶ ┃ /bar ┃ ⚠ BarError
+      └─────────┘     └──────┘     ┗━━━━━━┛
+                        │  ┃
+                        │  ┃        async
+                        ▼  ┃       ┏·····┓
+                 ┌──────┐  ┃   ┏━━━━━━┓  :
+                 │ /baz │  ┗━▶ ┃ /new ┃ ◀┛
+                 └──────┘      ┗━━━━━━┛
+      */
+      await expect(
+        graph.traverseDependencies([...files], localOptions),
+      ).rejects.toThrow(BarError);
+    });
+
     test('deleting the target of an async dependency retraverses its parent', async () => {
       Actions.removeDependency('/bundle', '/foo');
       Actions.addDependency('/bundle', '/foo', {
