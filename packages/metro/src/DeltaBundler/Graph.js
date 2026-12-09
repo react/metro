@@ -193,10 +193,7 @@ export class Graph<T = MixedOutput> {
       internalOptions,
       // Traverse new or modified paths, and virtual modules with new content.
       (absolutePath, virtualSource) => {
-        if (
-          !this.dependencies.has(absolutePath) ||
-          allModifiedPaths.has(absolutePath)
-        ) {
+        if (!this.dependencies.has(absolutePath)) {
           return true;
         }
         const current = this.#virtualSources.get(absolutePath);
@@ -208,7 +205,7 @@ export class Graph<T = MixedOutput> {
           changedVirtualSources.set(absolutePath, virtualSource);
           return true;
         }
-        return false;
+        return allModifiedPaths.has(absolutePath);
       },
     );
 
@@ -564,10 +561,9 @@ export class Graph<T = MixedOutput> {
     } else if (!isResolvedDependency(dependency)) {
       // If the dependency is a missing optional dependency, it has no node of
       // its own. We just need to add it to the parent's dependency map.
-    } else if (dependency.data.data.asyncType === 'weak') {
-      // Exclude weak dependencies from the bundle.
-    } else if (options.lazy && dependency.data.data.asyncType != null) {
-      // Don't add a node for the module if we are traversing async dependencies
+    } else if (isWeakOrLazy(dependency, options)) {
+      // Don't add a node for the module if this is a weak dependency, which is
+      // excluded from the bundle, or if we are traversing async dependencies
       // lazily (and this is an async dependency). Instead, record it in
       // importBundleNodes.
       this._incrementImportBundleReference(dependency, parentModule);
@@ -628,16 +624,13 @@ export class Graph<T = MixedOutput> {
   ): void {
     parentModule.dependencies.delete(key);
 
-    if (
-      !isResolvedDependency(dependency) ||
-      dependency.data.data.asyncType === 'weak'
-    ) {
-      // Weak and unresolved dependencies are excluded from the bundle.
+    if (!isResolvedDependency(dependency)) {
+      // An unresolved dependency has no node of its own.
       return;
     }
 
-    if (options.lazy && dependency.data.data.asyncType != null) {
-      // As in _addDependency, a lazy dependency is counted in
+    if (isWeakOrLazy(dependency, options)) {
+      // As in _addDependency, a weak or lazy dependency is counted in
       // importBundleNodes and doesn't hold its target in the graph.
       this._decrementImportBundleReference(dependency, parentModule);
       return;
