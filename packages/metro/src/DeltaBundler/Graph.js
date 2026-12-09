@@ -372,8 +372,18 @@ export class Graph<T = MixedOutput> {
         dependency: ResolvedDependency,
         virtualSource: ?VirtualSource,
       ) => {
-        if (isUnheldDependency(dependency, options)) {
+        if (options.shallow) {
           return false;
+        }
+        if (isUnheldDependency(dependency, options)) {
+          // The dependency doesn't add its target to the graph, but it may
+          // resolve new content for a virtual module that is already there.
+          return (
+            moduleFilter != null &&
+            virtualSource?.type === 'buffer' &&
+            this.dependencies.has(dependency.absolutePath) &&
+            moduleFilter(dependency.absolutePath, virtualSource)
+          );
         }
         return (
           moduleFilter == null ||
