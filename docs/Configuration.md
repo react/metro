@@ -941,6 +941,9 @@ Type: `boolean`
 
 Forwards `client_log` events (when client logs are [configured](https://github.com/react/metro/blob/614ad14a85b22958129ee94e04376b096f03ccb1/packages/metro/src/lib/createWebsocketServer.js#L20)) to the [reporter](#reporter). Defaults to `true`.
 
+For logs forwarded from an HMR connection, `app` and `platform` describe the client's initial bundle
+registration. Each field is `null` when unavailable.
+
 #### `tls`
 
 Type: `false | object`

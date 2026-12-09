@@ -48,6 +48,7 @@ describe('HmrServer', () => {
   let message;
   let id;
   const updateGraphMock = jest.fn();
+  const report = jest.fn();
 
   const hiModule = {
     dependencies: new Map<$FlowFixMe, $FlowFixMe>(),
@@ -125,9 +126,10 @@ describe('HmrServer', () => {
       },
     });
 
+    report.mockClear();
     const config = mergeConfig(getDefaultValues(p('/root')), {
       serializer: {experimentalSerializerHook: () => {}},
-      reporter: {update: jest.fn()},
+      reporter: {update: report},
       transformer: {
         unstable_allowRequireContext: false,
       },
@@ -200,6 +202,41 @@ describe('HmrServer', () => {
         sendFn || jest.fn(),
       );
     };
+  });
+
+  test('attributes logs to the entry point of each connected client', async () => {
+    const ios = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=ios&app=dev.example.ios',
+    );
+    const android = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=android&app=dev.example.android',
+    );
+
+    const unidentified = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      jest.fn(),
+    );
+
+    await message(ios, {
+      type: 'register-entrypoints',
+      entryPoints: ['http://localhost/split.bundle?platform=ios'],
+    });
+
+    for (const [client, app, platform] of [
+      [ios, 'dev.example.ios', 'ios'],
+      [android, 'dev.example.android', 'android'],
+      [unidentified, null, null],
+    ]) {
+      await message(client, {type: 'log', level: 'error', data: ['Oops']});
+      expect(report).toHaveBeenLastCalledWith({
+        type: 'client_log',
+        level: 'error',
+        data: ['Oops'],
+        mode: undefined,
+        app,
+        platform,
+      });
+    }
   });
 
   test('should retrieve the correct graph from the incremental bundler (graphId)', async () => {

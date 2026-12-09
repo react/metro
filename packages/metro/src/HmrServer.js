@@ -39,7 +39,13 @@ const debug = debugModule('Metro:HMR');
 
 const {createActionStartEntry, createActionEndEntry, log} = Logger;
 
+type LogSource = {
+  readonly app: string | null,
+  readonly platform: string | null,
+};
+
 export type Client = {
+  logSource?: LogSource,
   optedIntoHMR: boolean,
   revisionIds: Array<RevisionId>,
   readonly sendFn: (message: string) => void,
@@ -119,6 +125,14 @@ export default class HmrServer<TClient extends Client> {
       );
     const {entryFile, resolverOptions, transformOptions, graphOptions} =
       splitBundleOptions(options);
+
+    // The initial entry point identifies the app. Later registrations may be split bundles.
+    if (client.logSource == null) {
+      client.logSource = {
+        app: new URL(requestUrl, 'resolve://').searchParams.get('app') || null,
+        platform: transformOptions.platform ?? null,
+      };
+    }
 
     /**
      * `entryFile` is relative to projectRoot, we need to use resolution function
@@ -243,6 +257,8 @@ export default class HmrServer<TClient extends Client> {
               level: data.level,
               data: data.data,
               mode: data.mode,
+              app: client.logSource?.app ?? null,
+              platform: client.logSource?.platform ?? null,
             });
           }
           break;

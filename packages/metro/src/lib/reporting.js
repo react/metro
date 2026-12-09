@@ -124,12 +124,15 @@ export type ReportableEvent =
         | 'trace'
         | 'info'
         | 'warn'
+        | 'error'
         | 'log'
         | 'group'
         | 'groupCollapsed'
         | 'groupEnd'
         | 'debug',
       data: Array<unknown>,
+      app?: string | null,
+      platform?: string | null,
       ...
     }
   | {
