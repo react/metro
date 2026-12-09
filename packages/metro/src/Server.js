@@ -221,6 +221,7 @@ export default class Server {
 
   async _getSerializerOptions(
     splitOptions: SplitBundleOptions,
+    {returnSourceMap}: Readonly<{returnSourceMap: boolean}>,
   ): Promise<GraphSerializerOptions> {
     const {
       entryFile,
@@ -251,6 +252,7 @@ export default class Server {
       projectRoot: this._config.projectRoot,
       modulesOnly: serializerOptions.modulesOnly,
       reservedString: RESERVED_STRING,
+      returnSourceMap,
       runBeforeMainModule:
         this._config.serializer.getModulesRunBeforeMainModule(
           path.relative(this._config.projectRoot, entryPoint),
@@ -284,7 +286,9 @@ export default class Server {
 
     const entryPoint = this._getEntryPointAbsolutePath(entryFile);
 
-    const bundleOptions = await this._getSerializerOptions(splitOptions);
+    const bundleOptions = await this._getSerializerOptions(splitOptions, {
+      returnSourceMap: true,
+    });
     let bundleCode = null;
     let bundleMap = null;
     if (this._config.serializer.customSerializer) {
@@ -399,7 +403,9 @@ export default class Server {
     );
 
     return await getRamBundleInfo(entryPoint, prepend, graph, {
-      ...(await this._getSerializerOptions(splitOptions)),
+      ...(await this._getSerializerOptions(splitOptions, {
+        returnSourceMap: false,
+      })),
       // Same value, but typed `boolean`, which RAM bundle source maps need,
       // where the shared options type has `?boolean`.
       excludeSource: serializerOptions.excludeSource,
@@ -1127,14 +1133,17 @@ export default class Server {
         entryFile,
         revision.prepend,
         revision.graph,
-        await this._getSerializerOptions({
-          entryFile,
-          graphOptions,
-          onProgress,
-          resolverOptions,
-          serializerOptions,
-          transformOptions,
-        }),
+        await this._getSerializerOptions(
+          {
+            entryFile,
+            graphOptions,
+            onProgress,
+            resolverOptions,
+            serializerOptions,
+            transformOptions,
+          },
+          {returnSourceMap: false},
+        ),
       );
       bundlePerfLogger.point('serializingBundle_end');
 
@@ -1286,14 +1295,17 @@ export default class Server {
           // so a serializer that adds to it in place must not see the original.
           [...prepend],
           graph,
-          await this._getSerializerOptions({
-            entryFile,
-            graphOptions,
-            onProgress,
-            resolverOptions,
-            serializerOptions,
-            transformOptions,
-          }),
+          await this._getSerializerOptions(
+            {
+              entryFile,
+              graphOptions,
+              onProgress,
+              resolverOptions,
+              serializerOptions,
+              transformOptions,
+            },
+            {returnSourceMap: true},
+          ),
         );
         if (typeof bundle !== 'string' && bundle.map) {
           return bundle.map;

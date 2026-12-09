@@ -334,7 +334,9 @@ describe('Metro development server with a custom serializer', () => {
   const QUERY = '?platform=ios&dev=true&minify=false';
   let httpServer;
   let serverClosedPromise;
+  let config;
   let preModuleCounts;
+  let returnSourceMaps;
   let mutatePreModules;
 
   const url = (pathname: string) =>
@@ -358,6 +360,7 @@ describe('Metro development server with a custom serializer', () => {
   // module into its input, which the code and map it returns don't include.
   async function serializer(entryPoint, preModules, graph, options) {
     preModuleCounts.push(preModules.length);
+    returnSourceMaps.push(options.returnSourceMap);
     const pre = [
       ...preModules.slice(0, 1),
       virtualModule('__injected__', 'var a = 1;\nvar b = 2;\nvar c = 3;'),
@@ -384,8 +387,9 @@ describe('Metro development server with a custom serializer', () => {
 
   beforeEach(async () => {
     preModuleCounts = [];
+    returnSourceMaps = [];
     mutatePreModules = false;
-    const config = MetroConfig.mergeConfig(
+    config = MetroConfig.mergeConfig(
       await Metro.loadConfig({config: require.resolve('../metro.config.js')}),
       {serializer: {customSerializer: serializer}},
     );
@@ -439,5 +443,12 @@ describe('Metro development server with a custom serializer', () => {
     expect(response.ok).toBe(true);
     await response.text();
     expect(preModuleCounts).toEqual([]);
+  });
+
+  test('asks the serializer for a source map only where Metro uses it', async () => {
+    await (await fetchAndClose(url('/TestBundle.bundle' + QUERY))).text();
+    await (await fetchAndClose(url('/TestBundle.map' + QUERY))).text();
+    await Metro.runBuild(config, {entry: 'TestBundle.js'});
+    expect(returnSourceMaps).toEqual([false, true, true]);
   });
 });

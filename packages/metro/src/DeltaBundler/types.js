@@ -255,6 +255,10 @@ export type SerializerOptions = Readonly<{
   // transformer rejects it in source and JSON files, which prevents accidental
   // collisions.
   reservedString: string,
+  // Whether Metro uses the `map` that a custom serializer returns. A serializer
+  // that changes the bundle's layout should return a `map` when this is true,
+  // or the source map Metro falls back to won't match the code.
+  returnSourceMap?: ?boolean,
   runBeforeMainModule: ReadonlyArray<string>,
   runModule: boolean,
   serverRoot: string,
