@@ -227,8 +227,10 @@ export type ReportableEvent =
   | {type: 'hmr_client_error'; error: Error}
   | {
       type: 'client_log';
-      level: 'trace' | 'info' | 'warn' | 'log' | 'group' | 'groupCollapsed' | 'groupEnd' | 'debug';
+      level: 'trace' | 'info' | 'warn' | 'error' | 'log' | 'group' | 'groupCollapsed' | 'groupEnd' | 'debug';
       data: Array<unknown>;
+      app?: string | null | undefined;
+      platform?: string | null | undefined;
     }
   | {type: 'resolver_warning'; message: string}
   | {type: 'server_listening'; port: number; address: string; family: string}
