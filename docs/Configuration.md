@@ -943,6 +943,8 @@ Type: `boolean`
 
 Forwards `client_log` events (when client logs are [configured](https://github.com/react/metro/blob/614ad14a85b22958129ee94e04376b096f03ccb1/packages/metro/src/lib/createWebsocketServer.js#L20)) to the [reporter](#reporter). Defaults to `true`.
 
+For logs forwarded from an HMR connection, `app` and `platform` come from the first bundle URL the client registers. `app` is the URL's `app` query parameter, which React Native sets to the iOS bundle ID or Android package name, and `platform` is the bundle's platform. Each is `null` when the URL doesn't provide it.
+
 #### `tls`
 
 Type: `false | object`

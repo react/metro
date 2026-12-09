@@ -1,5 +1,9 @@
 # Metro
 
+## Commits
+
+When creating a commit, use `git commit -s` to add your own `Signed-off-by` trailer and comply with the Developer Certificate of Origin (DCO).
+
 ## Docs
 
 Docs are in `docs/`. Read them to understand Metro's intended behavior. If a change affects behavior they describe, update them in the same change; when reviewing, flag changes that make them inaccurate.

@@ -86,6 +86,7 @@ export type HmrClientMessage =
         | 'trace'
         | 'info'
         | 'warn'
+        | 'error'
         | 'log'
         | 'group'
         | 'groupCollapsed'
