@@ -969,6 +969,9 @@ describe('edge cases', () => {
                     └──────┘
     */
     await graph.initialTraverseDependencies(options);
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([
+      '/baz',
+    ]);
 
     /*
     Remove /bundle -> /foo to cause the cycle to be collected.
@@ -994,6 +997,7 @@ describe('edge cases', () => {
       modified: new Set(['/bundle']),
       deleted: new Set(['/foo', '/bar', '/baz']),
     });
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([]);
   });
 
   test.each([true, false])(
