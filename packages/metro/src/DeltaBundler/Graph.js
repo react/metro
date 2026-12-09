@@ -281,7 +281,16 @@ export class Graph<T = MixedOutput> {
       };
       // Restore every module we have a base snapshot of: modified modules,
       // and unmodified modules that were freed, which may since have been
-      // partially readded.
+      // partially readded. As in the commit, remove edges before adding any,
+      // so that removing an edge can't release a module whose edges are being
+      // added.
+      for (const path of delta.baseModuleData.keys()) {
+        if (this.dependencies.has(path)) {
+          this._recursivelyCommitModule(path, rollbackDelta, internalOptions, {
+            onlyRemove: true,
+          });
+        }
+      }
       for (const path of delta.baseModuleData.keys()) {
         const module = this.dependencies.get(path);
         // The module may have already been released from the graph (it may yet
