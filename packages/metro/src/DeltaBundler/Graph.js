@@ -470,7 +470,9 @@ export class Graph<T = MixedOutput> {
 
     // Diff dependencies (1/3): remove dependencies that have changed or been removed.
     let dependenciesRemoved = false;
-    for (const [key, prevDependency] of previousDependencies) {
+    // Iterate the module's own copy, because removing a dependency may release
+    // this module, through a cycle, and with it the rest of its dependencies.
+    for (const [key, prevDependency] of nextModule.dependencies) {
       const curDependency = currentDependencies.get(key);
       if (
         !curDependency ||

@@ -2241,6 +2241,60 @@ describe('edge cases', () => {
       expect([...graph.getModifiedModulesForDeletedPath('/async')]).toEqual([]);
     });
 
+    test('removing the dependencies of a module that is released as they are removed', async () => {
+      Actions.addDependency('/bar', '/foo');
+      Actions.removeDependency('/foo', '/baz');
+      Actions.addDependency('/foo', '/baz', {
+        data: {
+          asyncType: 'async',
+        },
+      });
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐     ┌──────┐     ┌──────┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ /bar │
+      └─────────┘     └──────┘     └──────┘
+                        :
+                        : async
+                        ▼
+                      ┌──────┐
+                      │ /baz │
+                      └──────┘
+      */
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+
+      // Removing /foo's edge to /bar releases /bar, which was all that held
+      // /foo once /bundle no longer depends on it.
+      Actions.removeDependency('/bundle', '/foo');
+      Actions.removeDependency('/foo', '/bar');
+      Actions.removeDependency('/foo', '/baz');
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐   / ┌──────┐   / ┌──────┐
+      │ /bundle │ ┈/▷ │ /foo │ ┈/▷ │ /bar │
+      └─────────┘ /   └──────┘ /   └──────┘
+                        :
+                       ─:─ async
+                        ▽
+                      ┌──────┐
+                      │ /baz │
+                      └──────┘
+      */
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set([]),
+        deleted: new Set(['/foo', '/bar']),
+        modified: new Set(['/bundle']),
+      });
+      expect([...graph.getModifiedModulesForDeletedPath('/baz')]).toEqual([]);
+    });
+
     test('deleting the target of an async dependency retraverses its parent', async () => {
       Actions.removeDependency('/bundle', '/foo');
       Actions.addDependency('/bundle', '/foo', {
