@@ -2268,6 +2268,58 @@ describe('edge cases', () => {
         '/bundle',
       ]);
     });
+    test('collecting a cycle releases its async dependencies', async () => {
+      Actions.addDependency('/bar', '/foo');
+      Actions.addDependency('/foo', '/async', {
+        data: {
+          asyncType: 'async',
+        },
+      });
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐     ┌──────┐     ┌──────┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ /bar │
+      └─────────┘     └──────┘     └──────┘
+                        │   :
+                        │   : async
+                        ▼   ▼
+                 ┌──────┐   ┌────────┐
+                 │ /baz │   │ /async │
+                 └──────┘   └────────┘
+      */
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+      expect([...graph.getModifiedModulesForDeletedPath('/async')]).toEqual([
+        '/foo',
+      ]);
+
+      Actions.removeDependency('/bundle', '/foo');
+
+      /*
+                        ┌────────────┐
+                        ▼            │
+      ┌─────────┐   / ┌──────┐     ┌──────┐
+      │ /bundle │ ┈/▷ │ /foo │ ──▶ │ /bar │
+      └─────────┘ /   └──────┘     └──────┘
+                        │   :
+                        │   : async
+                        ▼   ▼
+                 ┌──────┐   ┌────────┐
+                 │ /baz │   │ /async │
+                 └──────┘   └────────┘
+      */
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set([]),
+        deleted: new Set(['/foo', '/bar', '/baz']),
+        modified: new Set(['/bundle']),
+      });
+      expect([...graph.getModifiedModulesForDeletedPath('/async')]).toEqual([]);
+    });
+
     test('deleting the target of an async dependency retraverses its parent', async () => {
       Actions.removeDependency('/bundle', '/foo');
       Actions.addDependency('/bundle', '/foo', {
