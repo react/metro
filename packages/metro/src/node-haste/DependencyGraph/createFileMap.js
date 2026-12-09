@@ -122,6 +122,9 @@ export default function createFileMap(
     perfLoggerFactory: config.unstable_perfLoggerFactory,
     computeSha1: !config.watcher.unstable_lazySha1,
     enableSymlinks: true,
+    // Ensure we always include package.json files, which are crucial for
+    // module resolution.
+    additionalBasenames: ['package.json'],
     extensions: Array.from(
       new Set([
         ...config.resolver.sourceExts,

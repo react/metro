@@ -375,6 +375,7 @@ export default class Server {
   }
 
   async getRamBundleInfo(options: BundleOptions): Promise<RamBundleInfo> {
+    const splitOptions = splitBundleOptions(options);
     const {
       entryFile,
       graphOptions,
@@ -382,7 +383,7 @@ export default class Server {
       resolverOptions,
       serializerOptions,
       transformOptions,
-    } = splitBundleOptions(options);
+    } = splitOptions;
 
     const entryPoint = this._getEntryPointAbsolutePath(entryFile);
 
@@ -398,43 +399,10 @@ export default class Server {
     );
 
     return await getRamBundleInfo(entryPoint, prepend, graph, {
-      asyncRequireModulePath: await this._resolveRelativePath(
-        this._config.transformer.asyncRequireModulePath,
-        {
-          relativeTo: 'project',
-          resolverOptions,
-          transformOptions,
-        },
-      ),
-      processModuleFilter: this._config.serializer.processModuleFilter,
-      createModuleId: this._createModuleId,
-      dev: transformOptions.dev,
+      ...(await this._getSerializerOptions(splitOptions)),
       excludeSource: serializerOptions.excludeSource,
-      getRunModuleStatement: this._config.serializer.getRunModuleStatement,
       getTransformOptions: this._config.transformer.getTransformOptions,
-      globalPrefix: this._config.transformer.globalPrefix,
-      includeAsyncPaths: graphOptions.lazy,
       platform: transformOptions.platform,
-      projectRoot: this._config.projectRoot,
-      modulesOnly: serializerOptions.modulesOnly,
-      reservedString: RESERVED_STRING,
-      runBeforeMainModule:
-        this._config.serializer.getModulesRunBeforeMainModule(
-          path.relative(this._config.projectRoot, entryPoint),
-        ),
-      runModule: serializerOptions.runModule,
-      sourceMapUrl: serializerOptions.sourceMapUrl,
-      sourceUrl: serializerOptions.sourceUrl,
-      inlineSourceMap: serializerOptions.inlineSourceMap,
-      serverRoot: this._rootUrlMap.serverRootDir,
-      shouldAddToIgnoreList: (module: Module<>) =>
-        this._shouldAddModuleToIgnoreList(module),
-      getSourceUrl: (module: Module<>) =>
-        this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-      dependencyMapReservedName:
-        this._config.transformer.unstable_dependencyMapReservedName,
-      unstable_inlineDependencyMap:
-        this._config.serializer.unstable_inlineDependencyMap,
     });
   }
 
@@ -512,18 +480,29 @@ export default class Server {
     data: string | Buffer,
     assetPath: string,
   ): Buffer | string {
-    if (req.headers && req.headers.range) {
-      const [rangeStart, rangeEnd] = req.headers.range
-        .replace(/bytes=/, '')
-        .split('-');
-      const dataStart = parseInt(rangeStart, 10);
-      const dataEnd = rangeEnd ? parseInt(rangeEnd, 10) : data.length - 1;
-      const chunksize = dataEnd - dataStart + 1;
+    // A single byte range: `first-last`, `first-` or the suffix `-length`.
+    // Any other Range header is ignored and the whole asset is sent.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers?.range ?? '');
+    const first = range?.[1] ? parseInt(range[1], 10) : null;
+    const last = range?.[2] ? parseInt(range[2], 10) : null;
+    if (
+      (first != null || last != null) &&
+      (first == null || last == null || first <= last)
+    ) {
+      const size = data.length;
+      const dataStart = first ?? Math.max(size - (last ?? 0), 0);
+      const dataEnd =
+        first == null || last == null ? size - 1 : Math.min(last, size - 1);
+
+      if (dataStart >= size) {
+        res.writeHead(416, {'Content-Range': `bytes */${size}`});
+        return '';
+      }
 
       res.writeHead(206, {
         'Accept-Ranges': 'bytes',
-        'Content-Length': chunksize.toString(),
-        'Content-Range': `bytes ${dataStart}-${dataEnd}/${data.length}`,
+        'Content-Length': String(dataEnd - dataStart + 1),
+        'Content-Range': `bytes ${dataStart}-${dataEnd}/${size}`,
       });
 
       return data.slice(dataStart, dataEnd + 1);
@@ -1146,43 +1125,14 @@ export default class Server {
         entryFile,
         revision.prepend,
         revision.graph,
-        {
-          asyncRequireModulePath: await this._resolveRelativePath(
-            this._config.transformer.asyncRequireModulePath,
-            {
-              relativeTo: 'project',
-              resolverOptions,
-              transformOptions,
-            },
-          ),
-          processModuleFilter: this._config.serializer.processModuleFilter,
-          createModuleId: this._createModuleId,
-          getRunModuleStatement: this._config.serializer.getRunModuleStatement,
-          globalPrefix: this._config.transformer.globalPrefix,
-          includeAsyncPaths: graphOptions.lazy,
-          dev: transformOptions.dev,
-          excludeSource: serializerOptions.excludeSource,
-          projectRoot: this._config.projectRoot,
-          modulesOnly: serializerOptions.modulesOnly,
-          reservedString: RESERVED_STRING,
-          runBeforeMainModule:
-            this._config.serializer.getModulesRunBeforeMainModule(
-              path.relative(this._config.projectRoot, entryFile),
-            ),
-          runModule: serializerOptions.runModule,
-          sourceMapUrl: serializerOptions.sourceMapUrl,
-          sourceUrl: serializerOptions.sourceUrl,
-          inlineSourceMap: serializerOptions.inlineSourceMap,
-          serverRoot: this._rootUrlMap.serverRootDir,
-          shouldAddToIgnoreList: (module: Module<>) =>
-            this._shouldAddModuleToIgnoreList(module),
-          getSourceUrl: (module: Module<>) =>
-            this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-          dependencyMapReservedName:
-            this._config.transformer.unstable_dependencyMapReservedName,
-          unstable_inlineDependencyMap:
-            this._config.serializer.unstable_inlineDependencyMap,
-        },
+        await this._getSerializerOptions({
+          entryFile,
+          graphOptions,
+          onProgress,
+          resolverOptions,
+          serializerOptions,
+          transformOptions,
+        }),
       );
       bundlePerfLogger.point('serializingBundle_end');
 

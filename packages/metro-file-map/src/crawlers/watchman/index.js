@@ -50,6 +50,7 @@ function makeWatchmanError(error: Error): Error {
 
 export default async function watchmanCrawl({
   abortSignal,
+  additionalBasenames = [],
   additionalFiles = [],
   computeSha1,
   extensions,
@@ -224,6 +225,7 @@ export default async function watchmanCrawl({
           const {query, queryGenerator} = planQuery({
             since,
             extensions,
+            additionalBasenames,
             additionalFiles: [
               ...(additionalFilesByWatchRoot.get(posixSeparatedRoot) ?? []),
             ],
@@ -312,6 +314,7 @@ export default async function watchmanCrawl({
 
   const freshFileData: FileData = new Map();
   const extensionSet = new Set(extensions);
+  const additionalBasenameSet = new Set(additionalBasenames);
 
   for (const [watchRoot, response] of results) {
     const watchRootFiles = additionalFilesByWatchRoot.get(watchRoot);
@@ -328,14 +331,13 @@ export default async function watchmanCrawl({
     for (const fileData of response.files) {
       // The query asks Watchman for regular files by the last segment of each
       // extension (see planQuery), so keep only listed files and those with a
-      // listed extension.
+      // listed extension or basename.
+      const basename = fileData.name.slice(fileData.name.lastIndexOf('/') + 1);
       if (
         fileData.exists &&
         fileData.type !== 'l' &&
-        !hasIncludedExtension(
-          extensionSet,
-          fileData.name.slice(fileData.name.lastIndexOf('/') + 1),
-        ) &&
+        !hasIncludedExtension(extensionSet, basename) &&
+        !additionalBasenameSet.has(basename) &&
         watchRootFiles?.has(fileData.name) !== true
       ) {
         continue;

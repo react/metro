@@ -297,6 +297,55 @@ describe('Watchman crawler', () => {
     );
   });
 
+  test('includes files by basename regardless of extension', async () => {
+    mockClient.command.mockClear();
+    const fileResult = (name: string) => ({
+      name,
+      exists: true,
+      type: 'f',
+      mtime_ms: 1,
+      size: 1,
+    });
+    expectedQueries = new Map([
+      [
+        watchmanPath('/roots/root1'),
+        {
+          query: {
+            expression: expect.any(Array),
+            fields: expect.any(Array),
+            glob: ['project1/**'],
+            glob_includedotfiles: true,
+          },
+          result: {
+            clock: 'c:root1:1234',
+            files: [
+              fileResult('project1/BUCK'),
+              fileResult('project1/BUCK.v2'),
+              fileResult('project1/index.js'),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const {changedFiles} = await watchmanCrawl({
+      ...DEFAULT_OPTIONS,
+      roots: [systemPath('/roots/root1/project1')],
+      additionalBasenames: ['BUCK'],
+    });
+
+    expect([...changedFiles.keys()].sort()).toEqual([
+      path.join('root1', 'project1', 'BUCK'),
+      path.join('root1', 'project1', 'index.js'),
+    ]);
+    const queries = mockClient.command.mock.calls
+      .filter(([[command]]) => command === 'query')
+      .map(([[, , query]]) => JSON.stringify(query.expression));
+    expect(queries).toEqual([
+      expect.stringContaining(JSON.stringify(['name', ['BUCK'], 'basename'])),
+    ]);
+  });
+
   test('matches and returns posix clock paths', async () => {
     expectedQueries = new Map([
       [
