@@ -297,11 +297,13 @@ function computeInverseDependencies(
   for (const module of graph.dependencies.values()) {
     for (const dependency of module.dependencies.values()) {
       if (
+        options.shallow ||
         dependency.absolutePath == null ||
         dependency.data.data.asyncType === 'weak' ||
         (options.lazy && dependency.data.data.asyncType != null)
       ) {
-        // Weak and lazy async deps aren't tracked in inverseDependencies
+        // Weak and lazy async deps aren't tracked in inverseDependencies, and
+        // a shallow graph tracks none.
         continue;
       }
       const inverseDependencies =
@@ -654,6 +656,46 @@ test('should not traverse past the initial module if `shallow` is passed', async
   expect(graph).toMatchSnapshot();
 });
 
+test.each([
+  ['weak', false],
+  ['async', true],
+] as const)(
+  'removes a dependency with asyncType %s from a shallow graph',
+  async (asyncType, lazy) => {
+    const shallowOptions = {...options, lazy, shallow: true};
+    Actions.addDependency('/bundle', '/bar', {data: {asyncType}});
+    await graph.initialTraverseDependencies(shallowOptions);
+    files.clear();
+
+    Actions.removeDependency('/bundle', '/bar');
+
+    expect(
+      getPaths(await graph.traverseDependencies([...files], shallowOptions)),
+    ).toEqual({
+      added: new Set(),
+      modified: new Set(['/bundle']),
+      deleted: new Set(),
+    });
+  },
+);
+
+test('removes a dependency on an entry point from a shallow graph', async () => {
+  const shallowOptions = {...options, shallow: true};
+  Actions.addDependency('/bundle', '/bundle');
+  await graph.initialTraverseDependencies(shallowOptions);
+  files.clear();
+
+  Actions.removeDependency('/bundle', '/bundle');
+
+  expect(
+    getPaths(await graph.traverseDependencies([...files], shallowOptions)),
+  ).toEqual({
+    added: new Set(),
+    modified: new Set(['/bundle']),
+    deleted: new Set(),
+  });
+});
+
 describe('Progress updates', () => {
   test('calls back for each finished module', async () => {
     const onProgress = jest.fn();
@@ -972,6 +1014,9 @@ describe('edge cases', () => {
                     └──────┘
     */
     await graph.initialTraverseDependencies(options);
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([
+      '/baz',
+    ]);
 
     /*
     Remove /bundle -> /foo to cause the cycle to be collected.
@@ -997,8 +1042,64 @@ describe('edge cases', () => {
       modified: new Set(['/bundle']),
       deleted: new Set(['/foo', '/bar', '/baz']),
     });
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([]);
   });
 
+  test('removing a weak dependency stops the deletion of its target revisiting the module', async () => {
+    Actions.addDependency('/bundle', '/weak', {data: {asyncType: 'weak'}});
+    await graph.initialTraverseDependencies(options);
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([
+      '/bundle',
+    ]);
+    files.clear();
+
+    Actions.removeDependency('/bundle', '/weak');
+    await graph.traverseDependencies([...files], options);
+
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([]);
+  });
+
+  test('releasing a module with a weak dependency stops the deletion of its target revisiting the module', async () => {
+    Actions.addDependency('/baz', '/weak', {data: {asyncType: 'weak'}});
+    await graph.initialTraverseDependencies(options);
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([
+      '/baz',
+    ]);
+    files.clear();
+
+    Actions.removeDependency('/foo', '/baz');
+    await graph.traverseDependencies([...files], options);
+
+    expect([...graph.getModifiedModulesForDeletedPath('/weak')]).toEqual([]);
+  });
+
+  test.each([
+    [null, 'weak'],
+    ['weak', null],
+  ] as const)(
+    'a dependency that changes asyncType from %s to %s under the same key is replaced',
+    async (from, to) => {
+      Actions.createFile('/qux');
+      Actions.addDependency('/foo', '/qux', {
+        data: {asyncType: from, key: 'qux'},
+      });
+      await graph.initialTraverseDependencies(options);
+      files.clear();
+
+      Actions.removeDependency('/foo', '/qux');
+      Actions.addDependency('/foo', '/qux', {
+        data: {asyncType: to, key: 'qux'},
+      });
+      await graph.traverseDependencies([...files], options);
+      expect(graph.dependencies.has('/qux')).toBe(to == null);
+
+      files.clear();
+      Actions.removeDependency('/foo', '/qux');
+      await graph.traverseDependencies([...files], options);
+      expect(graph.dependencies.has('/qux')).toBe(false);
+      expect([...graph.getModifiedModulesForDeletedPath('/qux')]).toEqual([]);
+    },
+  );
   test.each([true, false])(
     'removes a cycle with an async dependency when lazy: %s',
     async lazy => {
@@ -2407,15 +2508,22 @@ describe('edge cases', () => {
         '/new2',
       ]);
     });
-    test('deleting the target of an async dependency retraverses its parent', async () => {
-      Actions.removeDependency('/bundle', '/foo');
-      Actions.addDependency('/bundle', '/foo', {
-        data: {
-          asyncType: 'async',
-        },
-      });
+    test.each([
+      ['async', true],
+      ['weak', true],
+      ['weak', false],
+    ] as const)(
+      'deleting the target of a dependency with asyncType %s (lazy: %s) retraverses its parent',
+      async (asyncType, lazy) => {
+        const testOptions = {...options, lazy};
+        Actions.removeDependency('/bundle', '/foo');
+        Actions.addDependency('/bundle', '/foo', {
+          data: {
+            asyncType,
+          },
+        });
 
-      /*
+        /*
       ┌─────────┐  async   ┌──────┐     ┌──────┐
       │ /bundle │ ·······▶ │ /foo │ ──▶ │ /bar │
       └─────────┘          └──────┘     └──────┘
@@ -2426,12 +2534,12 @@ describe('edge cases', () => {
                           │ /baz │
                           └──────┘
       */
-      await graph.initialTraverseDependencies(localOptions);
-      files.clear();
+        await graph.initialTraverseDependencies(testOptions);
+        files.clear();
 
-      Actions.deleteFile('/foo', graph);
+        Actions.deleteFile('/foo', graph);
 
-      /*
+        /*
       ┌─────────┐  async   ┌┄┄╲┄╱┄┐     ┌──────┐
       │ /bundle │ ·······▶ ┆ /foo ┆ ──▶ │ /bar │
       └─────────┘          └┄┄╱┄╲┄┘     └──────┘
@@ -2442,15 +2550,15 @@ describe('edge cases', () => {
                           │ /baz │
                           └──────┘
       */
-      await expect(
-        graph.traverseDependencies([...files], localOptions),
-      ).rejects.toThrowError('Dependency not found: /bundle -> /foo');
+        await expect(
+          graph.traverseDependencies([...files], testOptions),
+        ).rejects.toThrowError('Dependency not found: /bundle -> /foo');
 
-      // NOTE: not clearing `files`, to mimic DeltaCalculator's error behaviour.
+        // NOTE: not clearing `files`, to mimic DeltaCalculator's error behaviour.
 
-      Actions.createFile('/foo');
+        Actions.createFile('/foo');
 
-      /*
+        /*
       ┌─────────┐  async   ┏━━━━━━┓     ┌──────┐
       │ /bundle │ ·······▶ ┃ /foo ┃ ──▶ │ /bar │
       └─────────┘          ┗━━━━━━┛     └──────┘
@@ -2461,16 +2569,17 @@ describe('edge cases', () => {
                           │ /baz │
                           └──────┘
       */
-      mockTransform.mockClear();
-      expect(
-        getPaths(await graph.traverseDependencies([...files], localOptions)),
-      ).toEqual({
-        added: new Set([]),
-        modified: new Set(['/bundle']),
-        deleted: new Set([]),
-      });
-      expect(mockTransform).toHaveBeenCalledWith('/bundle', undefined);
-    });
+        mockTransform.mockClear();
+        expect(
+          getPaths(await graph.traverseDependencies([...files], testOptions)),
+        ).toEqual({
+          added: new Set([]),
+          modified: new Set(['/bundle']),
+          deleted: new Set([]),
+        });
+        expect(mockTransform).toHaveBeenCalledWith('/bundle', undefined);
+      },
+    );
   });
 
   test('should try to transform every file only once', async () => {
