@@ -375,6 +375,7 @@ export default class Server {
   }
 
   async getRamBundleInfo(options: BundleOptions): Promise<RamBundleInfo> {
+    const splitOptions = splitBundleOptions(options);
     const {
       entryFile,
       graphOptions,
@@ -382,7 +383,7 @@ export default class Server {
       resolverOptions,
       serializerOptions,
       transformOptions,
-    } = splitBundleOptions(options);
+    } = splitOptions;
 
     const entryPoint = this._getEntryPointAbsolutePath(entryFile);
 
@@ -398,43 +399,10 @@ export default class Server {
     );
 
     return await getRamBundleInfo(entryPoint, prepend, graph, {
-      asyncRequireModulePath: await this._resolveRelativePath(
-        this._config.transformer.asyncRequireModulePath,
-        {
-          relativeTo: 'project',
-          resolverOptions,
-          transformOptions,
-        },
-      ),
-      processModuleFilter: this._config.serializer.processModuleFilter,
-      createModuleId: this._createModuleId,
-      dev: transformOptions.dev,
+      ...(await this._getSerializerOptions(splitOptions)),
       excludeSource: serializerOptions.excludeSource,
-      getRunModuleStatement: this._config.serializer.getRunModuleStatement,
       getTransformOptions: this._config.transformer.getTransformOptions,
-      globalPrefix: this._config.transformer.globalPrefix,
-      includeAsyncPaths: graphOptions.lazy,
       platform: transformOptions.platform,
-      projectRoot: this._config.projectRoot,
-      modulesOnly: serializerOptions.modulesOnly,
-      reservedString: RESERVED_STRING,
-      runBeforeMainModule:
-        this._config.serializer.getModulesRunBeforeMainModule(
-          path.relative(this._config.projectRoot, entryPoint),
-        ),
-      runModule: serializerOptions.runModule,
-      sourceMapUrl: serializerOptions.sourceMapUrl,
-      sourceUrl: serializerOptions.sourceUrl,
-      inlineSourceMap: serializerOptions.inlineSourceMap,
-      serverRoot: this._rootUrlMap.serverRootDir,
-      shouldAddToIgnoreList: (module: Module<>) =>
-        this._shouldAddModuleToIgnoreList(module),
-      getSourceUrl: (module: Module<>) =>
-        this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-      dependencyMapReservedName:
-        this._config.transformer.unstable_dependencyMapReservedName,
-      unstable_inlineDependencyMap:
-        this._config.serializer.unstable_inlineDependencyMap,
     });
   }
 
@@ -1157,43 +1125,14 @@ export default class Server {
         entryFile,
         revision.prepend,
         revision.graph,
-        {
-          asyncRequireModulePath: await this._resolveRelativePath(
-            this._config.transformer.asyncRequireModulePath,
-            {
-              relativeTo: 'project',
-              resolverOptions,
-              transformOptions,
-            },
-          ),
-          processModuleFilter: this._config.serializer.processModuleFilter,
-          createModuleId: this._createModuleId,
-          getRunModuleStatement: this._config.serializer.getRunModuleStatement,
-          globalPrefix: this._config.transformer.globalPrefix,
-          includeAsyncPaths: graphOptions.lazy,
-          dev: transformOptions.dev,
-          excludeSource: serializerOptions.excludeSource,
-          projectRoot: this._config.projectRoot,
-          modulesOnly: serializerOptions.modulesOnly,
-          reservedString: RESERVED_STRING,
-          runBeforeMainModule:
-            this._config.serializer.getModulesRunBeforeMainModule(
-              path.relative(this._config.projectRoot, entryFile),
-            ),
-          runModule: serializerOptions.runModule,
-          sourceMapUrl: serializerOptions.sourceMapUrl,
-          sourceUrl: serializerOptions.sourceUrl,
-          inlineSourceMap: serializerOptions.inlineSourceMap,
-          serverRoot: this._rootUrlMap.serverRootDir,
-          shouldAddToIgnoreList: (module: Module<>) =>
-            this._shouldAddModuleToIgnoreList(module),
-          getSourceUrl: (module: Module<>) =>
-            this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-          dependencyMapReservedName:
-            this._config.transformer.unstable_dependencyMapReservedName,
-          unstable_inlineDependencyMap:
-            this._config.serializer.unstable_inlineDependencyMap,
-        },
+        await this._getSerializerOptions({
+          entryFile,
+          graphOptions,
+          onProgress,
+          resolverOptions,
+          serializerOptions,
+          transformOptions,
+        }),
       );
       bundlePerfLogger.point('serializingBundle_end');
 
