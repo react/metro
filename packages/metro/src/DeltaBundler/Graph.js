@@ -644,21 +644,21 @@ export class Graph<T = MixedOutput> {
       return;
     }
 
+    if (options.lazy && dependency.data.data.asyncType != null) {
+      // A lazy dependency doesn't hold its target in the graph, mirroring
+      // _addDependency.
+      this._decrementImportBundleReference(dependency, parentModule);
+      return;
+    }
+
     const {absolutePath} = dependency;
 
     const module = this.dependencies.get(absolutePath);
 
-    if (options.lazy && dependency.data.data.asyncType != null) {
-      this._decrementImportBundleReference(dependency, parentModule);
-    } else if (module) {
-      // Decrement inverseDependencies only if the dependency is not async,
-      // mirroring the increment conditions in _addDependency.
-      module.inverseDependencies.delete(parentModule.path);
-    }
-
     if (!module) {
       return;
     }
+    module.inverseDependencies.delete(parentModule.path);
     if (
       module.inverseDependencies.size > 0 ||
       this.entryPoints.has(absolutePath)
