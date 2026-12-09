@@ -696,6 +696,24 @@ test('removes a dependency on an entry point from a shallow graph', async () => 
   });
 });
 
+test.each([null, 'weak', 'async'] as const)(
+  'deleting the target of a dependency with asyncType %s retraverses the entry point of a shallow graph',
+  async asyncType => {
+    const shallowOptions = {...options, lazy: true, shallow: true};
+    Actions.removeDependency('/bundle', '/foo');
+    Actions.addDependency('/bundle', '/foo', {data: {asyncType}});
+    await graph.initialTraverseDependencies(shallowOptions);
+    files.clear();
+
+    Actions.deleteFile('/foo', graph);
+
+    expect([...files]).toEqual(['/bundle']);
+    await expect(
+      graph.traverseDependencies([...files], shallowOptions),
+    ).rejects.toThrow('Dependency not found: /bundle -> /foo');
+  },
+);
+
 describe('Progress updates', () => {
   test('calls back for each finished module', async () => {
     const onProgress = jest.fn();
@@ -3666,8 +3684,8 @@ describe('virtual modules', () => {
       expect(getVirtualSource()).toBe('v2');
     });
 
-    test('a stored source that no longer resolves is replaced, along with its dependencies', async () => {
-      // The virtual module's source is the list of files it requires.
+    // Make the virtual module's source the list of files it requires.
+    const useListOfFilesAsSource = () => {
       transformOverrides.set(virtualPath, async (path, context) => {
         if (context?.type !== 'buffer') {
           throw new Error('expected the virtual module source');
@@ -3700,6 +3718,10 @@ describe('virtual modules', () => {
           return {type: 'sourceFile', filePath};
         },
       };
+    };
+
+    test('a stored source that no longer resolves is replaced, along with its dependencies', async () => {
+      useListOfFilesAsSource();
       Actions.createFile('/listed');
       virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
       await graph.initialTraverseDependencies(localOptions);
@@ -3719,7 +3741,7 @@ describe('virtual modules', () => {
         ),
       ).toEqual({
         added: new Set(['/added']),
-        modified: new Set([modulePath()]),
+        modified: new Set(['/foo', modulePath()]),
         deleted: new Set(['/listed']),
       });
       expect(getVirtualSource()).toBe('["added","bar"]');
@@ -3727,6 +3749,30 @@ describe('virtual modules', () => {
         dependencies: ['/added', '/bar'],
         inverseDependencies: new Map([['/foo', 1]]),
       });
+    });
+
+    test('deleting a file the source lists revisits the importer, which resolves a new source', async () => {
+      useListOfFilesAsSource();
+      Actions.createFile('/listed');
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+
+      const modifiedPaths = [
+        ...graph.getModifiedModulesForDeletedPath('/listed'),
+      ];
+      expect(modifiedPaths).toEqual([modulePath(), '/foo']);
+      Actions.deleteFile('/listed', graph);
+      virtualSource = Buffer.from(JSON.stringify(['bar']));
+
+      expect(
+        getPaths(await graph.traverseDependencies(modifiedPaths, localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo', modulePath()]),
+        deleted: new Set(['/listed']),
+      });
+      expect(getVirtualSource()).toBe('["bar"]');
     });
   });
 
@@ -3782,11 +3828,11 @@ describe('virtual modules', () => {
       ).toBe('v2');
     });
 
-    test('does not hide a content change', async () => {
+    test('picks up a content change it resolves', async () => {
       await graph.initialTraverseDependencies(localOptions);
 
-      // /baz resolves the new content, but doesn't hold the virtual module in
-      // the graph, so the module is not transformed again.
+      // /baz doesn't hold the virtual module in the graph, but resolves its
+      // new content.
       virtualSource = Buffer.from('v2');
       Actions.addDependency('/baz', virtualPath, {
         name: 'test:x',
@@ -3796,23 +3842,23 @@ describe('virtual modules', () => {
         getPaths(await graph.traverseDependencies([...files], localOptions)),
       ).toEqual({
         added: new Set(),
-        modified: new Set(['/baz']),
-        deleted: new Set(),
-      });
-
-      files.clear();
-      Actions.modifyFile('/foo');
-
-      expect(
-        getPaths(await graph.traverseDependencies([...files], localOptions)),
-      ).toEqual({
-        added: new Set(),
-        modified: new Set(['/foo', modulePath()]),
+        modified: new Set(['/baz', modulePath()]),
         deleted: new Set(),
       });
       expect(
         nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
       ).toBe('v2');
+
+      // The importer that holds the module finds nothing more to update.
+      files.clear();
+      Actions.modifyFile('/foo');
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo']),
+        deleted: new Set(),
+      });
     });
   });
 
