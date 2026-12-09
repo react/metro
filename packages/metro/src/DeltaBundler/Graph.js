@@ -225,7 +225,9 @@ export class Graph<T = MixedOutput> {
     // snapshots of all modified modules at the base state. We'll also snapshot
     // unmodified modules that become unreachable as they are released, so that
     // we have everything we need to restore the graph to base.
+    let baseVirtualSources: ?Map<string, VirtualSource>;
     if (delta.errors.size > 0) {
+      baseVirtualSources = new Map(this.#virtualSources);
       for (const modified of modifiedPathsInBaseGraph) {
         delta.baseModuleData.set(
           modified,
@@ -269,6 +271,10 @@ export class Graph<T = MixedOutput> {
       // Collect cycles again after rolling back. There's no need if we're
       // not rolling back, because we have not removed any edges.
       this._collectCycles(delta, internalOptions);
+      // Edges added by the failed commit may have stored new virtual sources.
+      if (baseVirtualSources) {
+        this.#virtualSources = baseVirtualSources;
+      }
 
       // Cheap check to validate the rollback.
       invariant(
