@@ -338,6 +338,7 @@ export type SerializerOptions = Readonly<{
   processModuleFilter: (module: Module) => boolean;
   projectRoot: string;
   reservedString: string;
+  returnSourceMap?: null | undefined | boolean;
   runBeforeMainModule: ReadonlyArray<string>;
   runModule: boolean;
   serverRoot: string;
