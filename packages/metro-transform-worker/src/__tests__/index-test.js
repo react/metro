@@ -489,6 +489,21 @@ test('minifies the code correctly', async () => {
   ).toBe([HEADER_PROD, '  minified(code);', '});'].join('\n'));
 });
 
+test.each(['{"unterminated": ', '{"value": 1,}', '{"__proto__": '])(
+  'rejects invalid JSON: %s',
+  async source => {
+    await expect(
+      Transformer.transform(
+        baseConfig,
+        '/root',
+        'local/file.json',
+        Buffer.from(source, 'utf8'),
+        baseTransformOptions,
+      ),
+    ).rejects.toThrow(SyntaxError);
+  },
+);
+
 test('minifies a JSON file', async () => {
   expect(
     (
@@ -496,14 +511,14 @@ test('minifies a JSON file', async () => {
         baseConfig,
         '/root',
         'local/file.json',
-        Buffer.from('arbitrary(code);', 'utf8'),
+        Buffer.from('"arbitrary(code)"', 'utf8'),
         {...baseTransformOptions, minify: true},
       )
     ).output[0].data.code,
   ).toBe(
     [
       '__d(function(global, require, _importDefaultUnused, _importAllUnused, module, exports, _dependencyMapUnused) {',
-      '  module.exports = minified(code);;',
+      '  module.exports = "minified(code)";',
       '});',
     ].join('\n'),
   );
@@ -519,11 +534,11 @@ test('does not wrap a JSON file when disableModuleWrapping is enabled', async ()
         },
         '/root',
         'local/file.json',
-        Buffer.from('arbitrary(code);', 'utf8'),
+        Buffer.from('{"value": 42}', 'utf8'),
         baseTransformOptions,
       )
     ).output[0].data.code,
-  ).toBe('module.exports = arbitrary(code);;');
+  ).toBe('module.exports = {"value": 42};');
 });
 
 test('uses a reserved dependency map name and prevents it from being minified', async () => {

@@ -16,6 +16,8 @@ const jsonData = require('./path/data.json');
 const {View} = require('react-native');
 ```
 
+The default transformer requires `.json` modules to contain valid JSON. Invalid JSON fails the build with a transform error that names the file.
+
 The argument to `require()` must be a compile-time constant, such as a string literal, so that Metro knows at build time which modules to include. A non-constant argument, e.g. `require('./images/' + name + '.png')`, fails at build time, except in files inside `node_modules`, where the [`dynamicDepsInPackages`](./Configuration.md#dynamicdepsinpackages) config option controls whether it fails at build time or at runtime.
 
 ### Advanced usage: `require` at runtime

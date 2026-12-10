@@ -78,8 +78,9 @@ function wrapPolyfill(fileAst: BabelNodeFile): BabelNodeFile {
 // In an object literal, a non-computed `"__proto__": value` property sets the
 // prototype instead of defining an own property, unlike `JSON.parse`. Escaped
 // keys like `"__proto\u005f_"` behave the same, so check the parsed keys.
-function hasProtoKey(source: string): boolean {
+function validateJsonAndCheckForProtoKey(source: string): boolean {
   if (!source.includes('__proto') && !source.includes('\\u')) {
+    JSON.parse(source);
     return false;
   }
   let found = false;
@@ -90,7 +91,13 @@ function hasProtoKey(source: string): boolean {
       }
       return value;
     });
-  } catch {
+  } catch (error: unknown) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    // Deeply nested JSON can overflow the reviver's stack. Validate it
+    // without the reviver and keep the existing literal output in this case.
+    JSON.parse(source);
     return false;
   }
   return found;
@@ -99,7 +106,7 @@ function hasProtoKey(source: string): boolean {
 function jsonToCommonJS(source: string): string {
   // Like Node, ignore a leading BOM, which `JSON.parse` would reject.
   const json = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
-  if (hasProtoKey(json)) {
+  if (validateJsonAndCheckForProtoKey(json)) {
     return `module.exports = JSON.parse(${JSON.stringify(json)});`;
   }
   return `module.exports = ${source};`;
