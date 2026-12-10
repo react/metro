@@ -929,6 +929,20 @@ export class Graph<T = MixedOutput> {
       this._snapshotBeforeFree(module, delta);
     }
     for (const module of unreachableModules) {
+      // The mark phase removed the edges to this module's children. That
+      // leaves its lazy edges, which are counted in importBundleNodes.
+      if (options.lazy) {
+        for (const dependency of module.dependencies.values()) {
+          const asyncType = dependency.data.data.asyncType;
+          if (
+            isResolvedDependency(dependency) &&
+            asyncType != null &&
+            asyncType !== 'weak'
+          ) {
+            this._decrementImportBundleReference(dependency, module);
+          }
+        }
+      }
       this._freeModule(module, delta);
     }
   }
