@@ -279,15 +279,18 @@ export class Graph<T = MixedOutput> {
         touched: new Set(),
         updatedModuleData: delta.baseModuleData,
       };
-      for (const modified of modifiedPathsInBaseGraph) {
-        const module = this.dependencies.get(modified);
+      // Restore every module we have a base snapshot of: modified modules,
+      // and unmodified modules that were freed, which may since have been
+      // partially readded.
+      for (const path of delta.baseModuleData.keys()) {
+        const module = this.dependencies.get(path);
         // The module may have already been released from the graph (it may yet
         // be readded via another dependency).
         if (module == null) {
           continue;
         }
         // Set the module and descendants back to base state.
-        this._recursivelyCommitModule(modified, rollbackDelta, internalOptions);
+        this._recursivelyCommitModule(path, rollbackDelta, internalOptions);
       }
       // Collect cycles again after rolling back. There's no need if we're
       // not rolling back, because we have not removed any edges.
@@ -825,6 +828,20 @@ export class Graph<T = MixedOutput> {
     };
   }
 
+  // Before freeing a module, take a snapshot of the data we might need to
+  // reintroduce it to the graph later in this commit, or to roll back.
+  _snapshotBeforeFree(module: Module<T>, delta: Delta<T>) {
+    if (
+      !delta.updatedModuleData.has(module.path) &&
+      !delta.baseModuleData.has(module.path)
+    ) {
+      // As it is not already present in updatedModuleData we can infer the
+      // module has not been modified, so the transform output and dependencies
+      // we copy here are current.
+      delta.baseModuleData.set(module.path, this._moduleSnapshot(module));
+    }
+  }
+
   // Delete an unreachable module (and its outbound edges) from the graph
   // immediately.
   // Called when the reference count of a module has reached 0.
@@ -833,16 +850,7 @@ export class Graph<T = MixedOutput> {
     delta: Delta<T>,
     options: InternalOptions<T>,
   ) {
-    if (
-      !delta.updatedModuleData.has(module.path) &&
-      !delta.baseModuleData.has(module.path)
-    ) {
-      // Before releasing a module, take a snapshot of the data we might need
-      // to reintroduce it to the graph later in this commit. As it is not
-      // already present in updatedModuleData we can infer it has not been modified,
-      // so the transform output and dependencies we copy here are current.
-      delta.baseModuleData.set(module.path, this._moduleSnapshot(module));
-    }
+    this._snapshotBeforeFree(module, delta);
 
     for (const [key, dependency] of module.dependencies) {
       if (!isResolvedDependency(dependency)) {
@@ -897,6 +905,7 @@ export class Graph<T = MixedOutput> {
           module.inverseDependencies.size === 0 &&
           !this.entryPoints.has(path)
         ) {
+          this._snapshotBeforeFree(module, delta);
           this._freeModule(module, delta);
         }
       }
@@ -907,10 +916,20 @@ export class Graph<T = MixedOutput> {
       this._scan(module, options);
     }
     // Collect recursively from roots (free unreachable cycles)
+    const unreachableModules: Array<Module<T>> = [];
     for (const path of this.#gc.possibleCycleRoots) {
       this.#gc.possibleCycleRoots.delete(path);
       const module = nullthrows(this.dependencies.get(path));
-      this._collectWhite(module, delta);
+      this._collectWhite(module, unreachableModules, options);
+    }
+    // Snapshot every unreachable module before freeing any of them, because a
+    // snapshot includes the virtual sources of the module's dependencies,
+    // which are freed with them.
+    for (const module of unreachableModules) {
+      this._snapshotBeforeFree(module, delta);
+    }
+    for (const module of unreachableModules) {
+      this._freeModule(module, delta);
     }
   }
 
@@ -955,21 +974,19 @@ export class Graph<T = MixedOutput> {
     }
   }
 
-  _collectWhite(module: Module<T>, delta: Delta<T>) {
+  // Find the unreachable modules from the given module, for the caller to free.
+  _collectWhite(
+    module: Module<T>,
+    unreachableModules: Array<Module<T>>,
+    options: InternalOptions<T>,
+  ) {
     const color = nullthrows(this.#gc.color.get(module.path));
     if (color === 'white' && !this.#gc.possibleCycleRoots.has(module.path)) {
       this.#gc.color.set(module.path, 'black');
-      for (const dependency of module.dependencies.values()) {
-        if (!isResolvedDependency(dependency)) {
-          continue;
-        }
-        const childModule = this.dependencies.get(dependency.absolutePath);
-        // The child may already have been collected.
-        if (childModule) {
-          this._collectWhite(childModule, delta);
-        }
+      for (const childModule of this._children(module, options)) {
+        this._collectWhite(childModule, unreachableModules, options);
       }
-      this._freeModule(module, delta);
+      unreachableModules.push(module);
     }
   }
 
