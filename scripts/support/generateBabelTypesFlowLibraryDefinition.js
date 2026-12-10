@@ -331,7 +331,7 @@ declare type ${NODE_PREFIX}FieldOptions = {
 `;
   lines.push(
     `declare export var VISITOR_KEYS: { [type: string]: Array<string> };`,
-    `declare export var ALIAS_KEYS: { [type: ${NODE_PREFIX}['type']]: Array<string> };`,
+    `declare export var ALIAS_KEYS: Record<${NODE_PREFIX}['type'], Array<string>>;`,
     `declare export var FLIPPED_ALIAS_KEYS: { [alias: string]: Array<${NODE_PREFIX}['type']> };`,
     `declare export var NODE_FIELDS: { [type: string]: { [field: string]: ${NODE_PREFIX}FieldOptions } };`,
     `declare export var BUILDER_KEYS: { [type: string]: Array<string> };`,
