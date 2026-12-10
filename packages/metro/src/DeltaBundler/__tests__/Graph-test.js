@@ -3708,8 +3708,8 @@ describe('virtual modules', () => {
       expect(getVirtualSource()).toBe('v2');
     });
 
-    test('a stored source that no longer resolves is replaced, along with its dependencies', async () => {
-      // The virtual module's source is the list of files it requires.
+    // Make the virtual module's source the list of files it requires.
+    const useListOfFilesAsSource = () => {
       transformOverrides.set(virtualPath, async (path, context) => {
         if (context?.type !== 'buffer') {
           throw new Error('expected the virtual module source');
@@ -3742,6 +3742,10 @@ describe('virtual modules', () => {
           return {type: 'sourceFile', filePath};
         },
       };
+    };
+
+    test('a stored source that no longer resolves is replaced, along with its dependencies', async () => {
+      useListOfFilesAsSource();
       Actions.createFile('/listed');
       virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
       await graph.initialTraverseDependencies(localOptions);
@@ -3761,7 +3765,7 @@ describe('virtual modules', () => {
         ),
       ).toEqual({
         added: new Set(['/added']),
-        modified: new Set([modulePath()]),
+        modified: new Set(['/foo', modulePath()]),
         deleted: new Set(['/listed']),
       });
       expect(getVirtualSource()).toBe('["added","bar"]');
@@ -3769,6 +3773,165 @@ describe('virtual modules', () => {
         dependencies: ['/added', '/bar'],
         inverseDependencies: new Map([['/foo', 1]]),
       });
+    });
+
+    test('deleting a file the source lists revisits the importer, which resolves a new source', async () => {
+      useListOfFilesAsSource();
+      Actions.createFile('/listed');
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+
+      const modifiedPaths = [
+        ...graph.getModifiedModulesForDeletedPath('/listed'),
+      ];
+      expect(modifiedPaths).toEqual([modulePath(), '/foo']);
+      Actions.deleteFile('/listed', graph);
+      virtualSource = Buffer.from(JSON.stringify(['bar']));
+
+      expect(
+        getPaths(await graph.traverseDependencies(modifiedPaths, localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo', modulePath()]),
+        deleted: new Set(['/listed']),
+      });
+      expect(getVirtualSource()).toBe('["bar"]');
+    });
+
+    test('deleting a file the source lists revisits every importer', async () => {
+      useListOfFilesAsSource();
+      Actions.createFile('/listed');
+      Actions.addDependency('/baz', virtualPath, {name: 'test:x'});
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+
+      const modifiedPaths = [
+        ...graph.getModifiedModulesForDeletedPath('/listed'),
+      ];
+      expect(modifiedPaths).toEqual([modulePath(), '/baz', '/foo']);
+
+      // The first importer stops importing the virtual module in the same
+      // build, so only the second can supply the new source.
+      Actions.removeDependency('/baz', virtualPath);
+      Actions.deleteFile('/listed', graph);
+      virtualSource = Buffer.from(JSON.stringify(['bar']));
+      await graph.traverseDependencies(modifiedPaths, localOptions);
+      expect(getVirtualSource()).toBe('["bar"]');
+    });
+
+    test('deleting a file the source lists as an async import of a lazy graph revisits the importer', async () => {
+      useListOfFilesAsSource();
+      localOptions = {...localOptions, lazy: true};
+      transformOverrides.set(virtualPath, async (path, context) => {
+        if (context?.type !== 'buffer') {
+          throw new Error('expected the virtual module source');
+        }
+        const {source} = context;
+        return {
+          dependencies: JSON.parse(source.toString()).map((name: string) => ({
+            name,
+            data: {
+              asyncType: name === 'listed' ? 'async' : null,
+              isESMImport: false,
+              locs: [],
+              key: name,
+            },
+          })),
+          getSource: () => source,
+          output: [],
+          unstable_transformResultKey: path + ' ' + context.sha1,
+        };
+      });
+      Actions.createFile('/listed');
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
+      await graph.initialTraverseDependencies(localOptions);
+      expect(graph.dependencies.has('/listed')).toBe(false);
+
+      const modifiedPaths = [
+        ...graph.getModifiedModulesForDeletedPath('/listed'),
+      ];
+      expect(modifiedPaths).toEqual([modulePath(), '/foo']);
+      Actions.deleteFile('/listed', graph);
+      virtualSource = Buffer.from(JSON.stringify(['bar']));
+      await graph.traverseDependencies(modifiedPaths, localOptions);
+      expect(getVirtualSource()).toBe('["bar"]');
+    });
+
+    test('deleting a file listed by a virtual module that a virtual module imports revisits the importers of both', async () => {
+      useListOfFilesAsSource();
+      const innerPath = p('/inner.js');
+      const innerModulePath = deriveVirtualModulePath(innerPath);
+      let innerSource = Buffer.from(JSON.stringify(['listed']));
+      transformOverrides.set(
+        innerPath,
+        nullthrows(transformOverrides.get(virtualPath)),
+      );
+      const resolve = localOptions.resolve;
+      localOptions = {
+        ...localOptions,
+        resolve: (
+          from: string,
+          to: TransformResultDependency,
+        ): BundlerResolution => {
+          if (to.name === 'test:inner') {
+            return {
+              type: 'virtualModule',
+              filePath: innerModulePath,
+              source: innerSource,
+              sha1: sha1(innerSource),
+            };
+          }
+          if (from === innerPath) {
+            return resolve(virtualPath, to);
+          }
+          return resolve(from, to);
+        },
+      };
+      Actions.createFile('/listed');
+      // The outer source lists the inner module only while that lists a file.
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'test:inner']));
+      await graph.initialTraverseDependencies(localOptions);
+      expect(graph.dependencies.has(innerModulePath)).toBe(true);
+
+      const modifiedPaths = [
+        ...graph.getModifiedModulesForDeletedPath('/listed'),
+      ];
+      expect(modifiedPaths).toEqual([innerModulePath, modulePath(), '/foo']);
+      Actions.deleteFile('/listed', graph);
+      innerSource = Buffer.from(JSON.stringify([]));
+      virtualSource = Buffer.from(JSON.stringify(['bar']));
+      expect(
+        getPaths(await graph.traverseDependencies(modifiedPaths, localOptions))
+          .deleted,
+      ).toEqual(new Set(['/listed', innerModulePath]));
+      expect(getVirtualSource()).toBe('["bar"]');
+    });
+
+    test('a source that still lists the deleted file fails the build, and the next build recovers', async () => {
+      useListOfFilesAsSource();
+      Actions.createFile('/listed');
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+      const edgesBefore = getEdges(graph);
+
+      const modifiedPaths = [
+        ...graph.getModifiedModulesForDeletedPath('/listed'),
+      ];
+      Actions.deleteFile('/listed', graph);
+      await expect(
+        graph.traverseDependencies(modifiedPaths, localOptions),
+      ).rejects.toThrow('Dependency not found');
+      expect(getEdges(graph)).toEqual(edgesBefore);
+      expect([...graph.getModifiedModulesForDeletedPath('/listed')]).toEqual(
+        modifiedPaths,
+      );
+
+      virtualSource = Buffer.from(JSON.stringify(['bar']));
+      await graph.traverseDependencies(modifiedPaths, localOptions);
+      expect(getVirtualSource()).toBe('["bar"]');
     });
   });
 

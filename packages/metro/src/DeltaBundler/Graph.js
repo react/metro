@@ -688,11 +688,26 @@ export class Graph<T = MixedOutput> {
   /**
    * Gets the list of modules affected by the deletion of a given file. The
    * caller is expected to mark these modules as modified in the next call to
-   * traverseDependencies. Note that the list may contain duplicates.
+   * traverseDependencies.
    */
   *getModifiedModulesForDeletedPath(filePath: string): Iterable<string> {
-    yield* this.dependencies.get(filePath)?.inverseDependencies ?? [];
-    yield* this.#unheldTargets.get(filePath)?.inverseDependencies ?? [];
+    const modifiedPaths = new Set([
+      ...(this.dependencies.get(filePath)?.inverseDependencies ?? []),
+      ...(this.#unheldTargets.get(filePath)?.inverseDependencies ?? []),
+    ]);
+    // Paths added to the set during the iteration are visited too.
+    for (const path of modifiedPaths) {
+      yield path;
+      // A virtual module's source comes from the resolution of its importers,
+      // and may have been generated from the deleted file. Revisit them, so
+      // that they can supply a new source.
+      if (this.#virtualSources.get(path)?.type === 'buffer') {
+        for (const importer of nullthrows(this.dependencies.get(path))
+          .inverseDependencies) {
+          modifiedPaths.add(importer);
+        }
+      }
+    }
   }
 
   /**
