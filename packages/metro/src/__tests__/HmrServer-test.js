@@ -33,7 +33,13 @@ jest.mock('../lib/transformHelpers', () => ({
         const {
           UnableToResolveError,
         } = require('../node-haste/DependencyGraph/ModuleResolution');
-        throw new UnableToResolveError(from, to.name, 'test resolution error');
+        // Not `from`: the error reads its origin path, and `/root` exists on
+        // Linux.
+        throw new UnableToResolveError(
+          '/origin/module.js',
+          to.name,
+          'test resolution error',
+        );
       }
       return {
         type: 'sourceFile',
