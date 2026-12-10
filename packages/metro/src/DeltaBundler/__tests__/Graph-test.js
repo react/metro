@@ -4091,6 +4091,131 @@ describe('virtual modules', () => {
     ).toBe('v2');
   });
 
+  describe.each([
+    ['weak', 'weak', false],
+    ['lazy', 'async', true],
+  ])('a %s dependency on a virtual module', (_, asyncType, lazy) => {
+    beforeEach(() => {
+      localOptions = {...localOptions, lazy};
+    });
+
+    test('does not discard its source', async () => {
+      // /foo depends on the virtual module and then on /baz, which depends on
+      // the virtual module weakly or lazily.
+      Actions.removeDependency('/foo', '/baz');
+      Actions.addDependency('/foo', '/baz');
+      Actions.addDependency('/baz', virtualPath, {
+        name: 'test:x',
+        data: {asyncType},
+      });
+      /*
+      /foo's dependency on /bar is omitted.
+
+      ┌─────────┐     ┌──────┐     ┌──────────────┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ virtual (v1) │
+      └─────────┘     └──────┘     └──────────────┘
+                        │            ▲
+                        │            : weak or lazy
+                        ▼            :
+                      ┌──────┐       :
+                      │ /baz │ ······┘
+                      └──────┘
+      */
+      files.clear();
+      await graph.initialTraverseDependencies(localOptions);
+
+      // Move both dependencies to a new module, so that the virtual module and
+      // then /baz are released and readded.
+      Actions.createFile('/new');
+      Actions.removeDependency('/foo', virtualPath);
+      Actions.removeDependency('/foo', '/baz');
+      Actions.addDependency('/foo', '/new');
+      Actions.addDependency('/new', virtualPath, {name: 'test:x'});
+      Actions.addDependency('/new', '/baz');
+      /*
+      /foo's own edges to the virtual module and /baz are removed.
+
+      ┌─────────┐     ┌──────┐     ┏━━━━━━┓     ┌──────────────┐
+      │ /bundle │ ──▶ │ /foo │ ━━▶ ┃ /new ┃ ━━▶ │ virtual (v1) │
+      └─────────┘     └──────┘     ┗━━━━━━┛     └──────────────┘
+                                     ┃            ▲
+                                     ┃            : weak or lazy
+                                     ▼            :
+                                   ┌──────┐       :
+                                   │ /baz │ ······┘
+                                   └──────┘
+      */
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(['/new']),
+        modified: new Set(['/foo']),
+        deleted: new Set(),
+      });
+
+      files.clear();
+      virtualSource = Buffer.from('v2');
+      Actions.modifyFile('/new');
+
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/new', modulePath()]),
+        deleted: new Set(),
+      });
+      expect(
+        nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
+      ).toBe('v2');
+    });
+
+    test('does not hide a content change', async () => {
+      await graph.initialTraverseDependencies(localOptions);
+
+      // /baz resolves the new content, but doesn't hold the virtual module in
+      // the graph, so the module is not transformed again.
+      virtualSource = Buffer.from('v2');
+      Actions.addDependency('/baz', virtualPath, {
+        name: 'test:x',
+        data: {asyncType},
+      });
+      /*
+      /foo's dependency on /bar is omitted.
+
+      ┌─────────┐     ┌──────┐     ┌──────────────┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ virtual (v1) │
+      └─────────┘     └──────┘     └──────────────┘
+                        │            ▲
+                        │            ┋ weak or lazy, resolves v2
+                        ▼            ┋
+                      ┌──────┐       ┋
+                      │ /baz │ ┅┅┅┅┅┅┛
+                      └──────┘
+      */
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/baz']),
+        deleted: new Set(),
+      });
+
+      files.clear();
+      Actions.modifyFile('/foo');
+
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo', modulePath()]),
+        deleted: new Set(),
+      });
+      expect(
+        nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
+      ).toBe('v2');
+    });
+  });
+
   test('a content conflict on an optional dependency is still an error', async () => {
     Actions.addDependency('/bar', virtualPath, {
       name: 'test:x',
