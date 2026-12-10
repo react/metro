@@ -79,6 +79,11 @@ export default class IncrementalBundler {
       onModulesReleased: sharesTransformResults(config)
         ? released => this._bundler.releaseSharedTransformResults(released)
         : null,
+      unstable_getInvalidatedModules: config.resolver
+        .unstable_incrementalResolution
+        ? changeEvent =>
+            this._bundler.unstable_getInvalidatedModules(changeEvent)
+        : null,
     });
   }
 
