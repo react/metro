@@ -733,6 +733,8 @@ export type ReadOnlyRawMockMap = Readonly<{
 }>;
 
 export interface WatcherBackend {
+  // The watched directory, resolved to an absolute path.
+  readonly root: string;
   getPauseReason(): ?string;
   onError(listener: (error: Error) => void): () => void;
   onFileEvent(listener: (event: WatcherBackendChangeEvent) => void): () => void;
