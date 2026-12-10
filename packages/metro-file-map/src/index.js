@@ -52,6 +52,7 @@ import {FileProcessor} from './lib/FileProcessor';
 import {FileSystemChangeAggregator} from './lib/FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
+import relativePathWithin from './lib/relativePathWithin';
 import {RootPathUtils} from './lib/RootPathUtils';
 import TreeFS from './lib/TreeFS';
 import {Watcher} from './Watcher';
@@ -139,6 +140,15 @@ type IndexedPlugin = Readonly<{
   plugin: FileMapPlugin<any, any, unknown>,
   dataIdx: ?number,
 }>;
+type RootRecord = {
+  readonly absolutePath: string,
+  readonly dynamic: boolean,
+  // Whether the file system counts this root among its roots, once its files
+  // have been applied. A root within another is mapped through it.
+  mapped: boolean,
+  // Settles once the root has been added.
+  added: Promise<void>,
+};
 type InternalEnqueuedEvent = Readonly<
   | {
       clock: ?ChangeEventClock,
@@ -297,10 +307,9 @@ export default class FileMap extends EventEmitter {
   #roots: ReadonlyArray<FileMapRoot>;
   readonly #pathUtils: RootPathUtils;
   readonly #crawler: ?Crawler;
-  // Roots added by `addRoot`, mapped to the completion of each addition.
-  readonly #dynamicRoots: Map<string, Promise<void>> = new Map();
-  // Roots added by `addRoot` whose files have been applied to the file system.
-  readonly #mappedDynamicRoots: Set<string> = new Set();
+  // Every root: those given in `roots`, then those added by `addRoot` in the
+  // order added.
+  readonly #rootRecords: Map<string, RootRecord> = new Map();
   #fileSystem: ?TreeFS;
   // Applies and emits watcher events waiting on the change interval. Set in
   // watch mode.
@@ -422,11 +431,15 @@ export default class FileMap extends EventEmitter {
 
     this.#buildPromise = null;
     this.#pathUtils = new RootPathUtils(options.rootDir);
-    this.#roots = this.#options.roots.map(absolutePath => ({
-      absolutePath,
-      rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
-      dynamic: false,
-    }));
+    for (const absolutePath of this.#options.roots) {
+      this.#rootRecords.set(absolutePath, {
+        absolutePath,
+        dynamic: false,
+        mapped: true,
+        added: Promise.resolve(),
+      });
+    }
+    this.#updateRoots();
     this.#startupPerfLogger?.point('constructor_end');
     this.#crawlerAbortController = new AbortController();
     this.#changeID = 0;
@@ -629,14 +642,11 @@ export default class FileMap extends EventEmitter {
   }
 
   #updateRoots(): void {
-    this.#roots = [
-      ...this.#roots.filter(root => !root.dynamic),
-      ...Array.from(this.#dynamicRoots.keys(), absolutePath => ({
-        absolutePath,
-        rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
-        dynamic: true,
-      })),
-    ];
+    this.#roots = Array.from(this.#rootRecords.values(), record => ({
+      absolutePath: record.absolutePath,
+      rootRelativePath: this.#pathUtils.absoluteToNormal(record.absolutePath),
+      dynamic: record.dynamic,
+    }));
   }
 
   /**
@@ -665,36 +675,44 @@ export default class FileMap extends EventEmitter {
     // The file system holds only real paths. Crawling a root through a
     // symlink would replace that symlink with a copy of its target.
     const absoluteRoot = fileSystem.resolveSymlinks(path.resolve(root));
-    const existing = this.#dynamicRoots.get(absoluteRoot);
-    if (existing != null) {
-      return existing;
+    let container: ?RootRecord = null;
+    for (const existing of this.#rootRecords.values()) {
+      if (path.resolve(existing.absolutePath) === absoluteRoot) {
+        return existing.added;
+      }
+      if (
+        container == null &&
+        relativePathWithin(existing.absolutePath, absoluteRoot) != null
+      ) {
+        container = existing;
+      }
     }
-    if (this.#roots.some(r => path.resolve(r.absolutePath) === absoluteRoot)) {
-      return Promise.resolve();
-    }
+    const record: RootRecord = {
+      absolutePath: absoluteRoot,
+      dynamic: true,
+      mapped: false,
+      added: Promise.resolve(),
+    };
+    this.#rootRecords.set(absoluteRoot, record);
     // A root within an existing one has nothing of its own to crawl or watch,
     // and is ready when that root is.
-    const parent = this.#roots.find(r =>
-      absoluteRoot.startsWith(path.resolve(r.absolutePath) + path.sep),
-    );
-    const ready: Promise<unknown> =
-      parent != null
-        ? (this.#dynamicRoots.get(parent.absolutePath) ?? Promise.resolve())
-        : this.#crawlAndWatchRoot(absoluteRoot);
-    const added = ready.then(
+    const ready =
+      container != null ? container.added : this.#crawlAndWatchRoot(record);
+    record.added = ready.then(
       () => {},
       error => {
-        this.#dynamicRoots.delete(absoluteRoot);
+        this.#rootRecords.delete(absoluteRoot);
         this.#updateRoots();
+        this.#updateMappedRoots();
         throw error;
       },
     );
-    this.#dynamicRoots.set(absoluteRoot, added);
     this.#updateRoots();
-    return added;
+    return record.added;
   }
 
-  async #crawlAndWatchRoot(absoluteRoot: string): Promise<void> {
+  async #crawlAndWatchRoot(record: RootRecord): Promise<void> {
+    const {absolutePath: absoluteRoot} = record;
     const watcher = this.#watcher;
     const fileSystem = this.#fileSystem;
     invariant(
@@ -704,29 +722,55 @@ export default class FileMap extends EventEmitter {
     // Watch before crawling, so that a change made during the crawl is still
     // reported.
     await watcher.watchRoot(absoluteRoot);
-
-    const crawled = this.#changeQueue.then(async () => {
-      // Apply pending watcher events first, so that the crawl is compared with
-      // the current file system.
-      this.#flushPendingChanges?.();
-      const crawlResult = await watcher.recrawl(
+    await this.#applyRootDelta(record, fileSystem, () =>
+      watcher.recrawl(
         this.#pathUtils.absoluteToNormal(absoluteRoot),
         fileSystem,
-      );
-      // end() may have been called during the crawl or while applying it.
+      ),
+    );
+  }
+
+  /**
+   * Tell the file system which roots' files it holds, i.e. the configured
+   * roots and those added roots whose files have been applied.
+   */
+  #updateMappedRoots(): void {
+    const mappedRoots = [];
+    for (const record of this.#rootRecords.values()) {
+      if (record.mapped) {
+        mappedRoots.push(record.absolutePath);
+      }
+    }
+    this.#fileSystem?.setRoots(mappedRoots);
+  }
+
+  /**
+   * Apply a delta under a root to the built file system, serialized with
+   * watcher events, then map the root and emit a 'change' event for the delta.
+   */
+  async #applyRootDelta(
+    record: RootRecord,
+    fileSystem: TreeFS,
+    getDelta: () => Promise<CrawlResult>,
+  ): Promise<void> {
+    const applied = this.#changeQueue.then(async () => {
+      // Apply pending watcher events first, so that the delta is computed
+      // against the current file system.
+      this.#flushPendingChanges?.();
+      const delta = await getDelta();
+      // end() may have been called while computing or applying the delta.
       const abortSignal = this.#crawlerAbortController.signal;
       abortSignal.throwIfAborted();
       const {changeAggregator, pluginChanges} = await this.#applyFileDelta(
         fileSystem,
         this.#plugins,
-        crawlResult,
+        delta,
       );
       abortSignal.throwIfAborted();
-      this.#mappedDynamicRoots.add(absoluteRoot);
-      fileSystem.setRoots([
-        ...this.#options.roots,
-        ...this.#mappedDynamicRoots,
-      ]);
+      if (!record.mapped) {
+        record.mapped = true;
+        this.#updateMappedRoots();
+      }
       if (changeAggregator.getSize() === 0) {
         return;
       }
@@ -738,8 +782,8 @@ export default class FileMap extends EventEmitter {
       };
       this.emit('change', changeEvent);
     });
-    this.#changeQueue = crawled.catch(() => {});
-    await crawled;
+    this.#changeQueue = applied.catch(() => {});
+    await applied;
   }
 
   /**
