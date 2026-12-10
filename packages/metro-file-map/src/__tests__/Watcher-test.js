@@ -21,7 +21,7 @@ import type {
 import type {WatcherOptions} from '../Watcher';
 
 import TreeFS from '../lib/TreeFS';
-import {Watcher} from '../Watcher';
+import {Watcher, WatchError} from '../Watcher';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -50,6 +50,7 @@ type MockBackend = {
   crawlFed: boolean,
   crawledDirectories: Array<string>,
   emit: (event: WatcherBackendChangeEvent) => void,
+  emitError: (error: Error) => void,
 };
 const mockStartedBackends: Array<MockBackend> = [];
 const mockStoppedRoots: Array<string> = [];
@@ -64,6 +65,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
     #crawlFed: boolean;
     #crawledDirectories: Array<string> = [];
     #listener: ?(event: WatcherBackendChangeEvent) => void;
+    #errorListener: ?(error: Error) => void;
     static isSupported(): boolean {
       return kind !== 'native' || mockNativeSupported;
     }
@@ -91,6 +93,9 @@ function mockBackendClass(kind: MockBackend['kind']) {
     onFileEvent(listener: (event: WatcherBackendChangeEvent) => void) {
       this.#listener = listener;
     }
+    onError(listener: (error: Error) => void) {
+      this.#errorListener = listener;
+    }
     async startWatching(): Promise<void> {
       if (mockStartError != null) {
         throw mockStartError;
@@ -102,6 +107,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
         crawlFed: this.#crawlFed,
         crawledDirectories: this.#crawledDirectories,
         emit: event => this.#listener?.(event),
+        emitError: error => this.#errorListener?.(error),
       });
     }
     async stopWatching() {
@@ -356,6 +362,71 @@ describe('Watcher backend choice in watch mode', () => {
     expect(onChange.mock.calls).toEqual([[event]]);
     // No Watchman backend is started - the node crawl has no clock for it.
     expect(mockStartedBackends.map(b => b.kind)).toEqual(['native']);
+  });
+});
+
+describe('Watcher with a backend that fails', () => {
+  function errnoError(code: string): Error {
+    const error = new Error(`${code}: something failed`);
+    // $FlowFixMe[prop-missing] - Node's system errors carry a code.
+    error.code = code;
+    return error;
+  }
+
+  test.each([
+    ['EIO', null],
+    ['ENOSPC', 'fs.inotify.max_user_watches'],
+    ['EMFILE', 'ulimit -n'],
+  ])(
+    'reports a %s error as a WatchError for its root, and stops the backend',
+    async (code, guidance) => {
+      mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+      const watcher = createWatcher(false, null, true);
+      const errors: Array<WatchError> = [];
+      watcher.on('error', error => errors.push(error));
+      await watcher.crawl(emptyState());
+      await watcher.watch(() => {});
+
+      const cause = errnoError(code);
+      mockStartedBackends[0].emitError(cause);
+
+      expect(errors).toHaveLength(1);
+      const [error] = errors;
+      expect(error).toBeInstanceOf(WatchError);
+      expect(error.root).toBe(rootDir);
+      expect(error.code).toBe(code);
+      expect(error.cause).toBe(cause);
+      expect(error.message).toContain(rootDir);
+      if (guidance != null) {
+        expect(error.message).toContain(guidance);
+      }
+      expect(mockStoppedRoots).toEqual([rootDir]);
+    },
+  );
+
+  test('does not start the failed backend again on watch()', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    watcher.on('error', () => {});
+    await watcher.crawl(emptyState());
+    mockStartedBackends[0].emitError(errnoError('ENOSPC'));
+    await watcher.watch(() => {});
+
+    expect(mockStartedBackends).toHaveLength(1);
+  });
+
+  test('ignores errors once closed', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    const onError = jest.fn();
+    watcher.on('error', onError);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+    await watcher.close();
+
+    mockStartedBackends[0].emitError(errnoError('EIO'));
+
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 
