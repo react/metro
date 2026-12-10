@@ -161,6 +161,9 @@ type RootRecord = {
   poller: ?DirectoryPoller,
   // Settles once the root has been added.
   added: Promise<void>,
+  // The latest of the root's changes between live and pending, which run one
+  // at a time.
+  transition: Promise<void>,
 };
 type InternalEnqueuedEvent = Readonly<
   | {
@@ -456,6 +459,7 @@ export default class FileMap extends EventEmitter {
         mapped: true,
         poller: null,
         added: Promise.resolve(),
+        transition: Promise.resolve(),
       });
     }
     this.#updateRoots();
@@ -683,7 +687,11 @@ export default class FileMap extends EventEmitter {
    *
    * The directory need not exist. Once it is found missing, the root is
    * 'pending' (see `getRoots()`), and in watch mode is checked periodically,
-   * then crawled and watched once it appears.
+   * then crawled and watched once it appears. In watch mode, when the watch of
+   * a root other than `rootDir` is lost, including one given in `roots`,
+   * because its directory is deleted or replaced, the root is crawled again if
+   * its directory exists, and otherwise becomes pending after a 'change' event
+   * removing its files.
    *
    * A root reached through a symlink in the file map is added at the
    * symlink's target. A path through any other symlink should be given as its
@@ -726,6 +734,7 @@ export default class FileMap extends EventEmitter {
       mapped: false,
       poller: null,
       added: Promise.resolve(),
+      transition: Promise.resolve(),
     };
     this.#rootRecords.set(absoluteRoot, record);
     // A root within an existing one has nothing of its own to crawl or watch,
@@ -741,6 +750,7 @@ export default class FileMap extends EventEmitter {
         throw error;
       },
     );
+    record.transition = record.added.catch(() => {});
     this.#updateRoots();
     return record.added;
   }
@@ -782,33 +792,46 @@ export default class FileMap extends EventEmitter {
   }
 
   /**
-   * Bring a pending root in line with its directory in the background.
+   * Bring a root in line with its directory in the background, after any
+   * change already under way. A root's watch may be lost during the build, or
+   * while it is being established.
    */
   #transitionRoot(record: RootRecord): void {
-    this.#establishRoot(record).catch((error: Error) => {
-      if (this.#crawlerAbortController.signal.aborted) {
-        return;
-      }
-      this.#console.error(
-        `metro-file-map: Failed to update root ${record.absolutePath}:\n` +
-          `  ${error.stack ?? error.message}\n`,
-      );
-      // Paths under the root are no longer known to be missing. Wait for its
-      // directory to be replaced before trying again.
-      void this.#watcher?.unwatchRoot(record.absolutePath);
-      if (record.mapped) {
-        record.mapped = false;
-        this.#updateMappedRoots();
-      }
-      this.#setPending(record, true);
-      this.#pollRoot(record, {reportExisting: false});
-    });
+    record.transition = record.transition
+      .then(() => this.#buildPromise)
+      .then(async () => {
+        // A root now within a live root is that root's to watch.
+        if (record.container == null) {
+          await this.#establishRoot(record);
+        }
+      })
+      .catch((error: Error) => {
+        if (this.#crawlerAbortController.signal.aborted) {
+          return;
+        }
+        this.#console.error(
+          `metro-file-map: Failed to update root ${record.absolutePath}:\n` +
+            `  ${error.stack ?? error.message}\n`,
+        );
+        // Paths under the root are no longer known to be missing. Wait for its
+        // directory to be replaced before trying again.
+        void this.#watcher?.unwatchRoot(record.absolutePath);
+        if (record.mapped) {
+          record.mapped = false;
+          this.#updateMappedRoots();
+        }
+        this.#setPending(record, true);
+        this.#pollRoot(record, {reportExisting: false});
+      });
   }
 
   #pollRoot(
     record: RootRecord,
     {reportExisting}: Readonly<{reportExisting: boolean}>,
   ): void {
+    // A root lost again while it was pending is already polled.
+    record.poller?.stop();
+    record.poller = null;
     if (!this.#options.watch || this.#crawlerAbortController.signal.aborted) {
       return;
     }
@@ -850,6 +873,24 @@ export default class FileMap extends EventEmitter {
     if (adopted) {
       this.#updateRoots();
     }
+  }
+
+  /**
+   * Handle a watcher backend's report that it no longer watches its root.
+   */
+  #onRootLost(absoluteRoot: string): void {
+    const record = Array.from(this.#rootRecords.values()).find(
+      r => r.container == null && path.resolve(r.absolutePath) === absoluteRoot,
+    );
+    if (
+      record == null ||
+      absoluteRoot === path.resolve(this.#options.rootDir)
+    ) {
+      debug('Ignoring the loss of the watch of %s', absoluteRoot);
+      return;
+    }
+    debug('Lost the watch of %s', absoluteRoot);
+    this.#transitionRoot(record);
   }
 
   async #crawlAndWatchRoot(record: RootRecord): Promise<void> {
@@ -1309,6 +1350,10 @@ export default class FileMap extends EventEmitter {
     };
 
     const onChange = (change: WatcherBackendChangeEvent) => {
+      if (change.event === 'lost') {
+        this.#onRootLost(change.root);
+        return;
+      }
       const absoluteFilePath = path.join(
         change.root,
         normalizePathSeparatorsToSystem(change.relativePath),
