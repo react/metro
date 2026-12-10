@@ -15,17 +15,28 @@ import type {
 import type {FSWatcher} from 'node:fs';
 
 import {AbstractWatcher} from './AbstractWatcher';
-import {getWatchRoot, isIncluded, typeFromStat} from './common';
+import {
+  LOST_EVENT,
+  getWatchRoot,
+  isIncluded,
+  isWatchLimitError,
+  typeFromStat,
+} from './common';
 import debugModule from 'debug';
 import {promises as fsPromises, watch} from 'node:fs';
 import {platform} from 'node:os';
 import * as path from 'node:path';
+import {Timeout, clearTimeout, setTimeout} from 'node:timers';
 
 const debug = debugModule('Metro:NativeWatcher');
 
 const TOUCH_EVENT = 'touch';
 const DELETE_EVENT = 'delete';
 const RECRAWL_EVENT = 'recrawl';
+
+// FSEvents reports nothing to a watch whose ancestor directory is deleted, so
+// the root is also checked this often.
+const ROOT_CHECK_INTERVAL = 1000;
 
 /**
  * NativeWatcher uses Node's native fs.watch API with recursive: true.
@@ -49,6 +60,8 @@ const RECRAWL_EVENT = 'recrawl';
  */
 export default class NativeWatcher extends AbstractWatcher {
   #fsWatcher: ?FSWatcher;
+  #rootCheckTimeout: ?Timeout = null;
+  #stopped: boolean = false;
 
   /**
    * Promise chain to emit events in the order they were received.
@@ -81,7 +94,17 @@ export default class NativeWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
-    this.#fsWatcher = watch(
+    if (!(await this.recordRootIdentity())) {
+      this.emitRootLost();
+      return;
+    }
+    this.#watch();
+    debug('Watching %s', this.root);
+    this.#scheduleRootCheck();
+  }
+
+  #watch(): void {
+    const fsWatcher = watch(
       getWatchRoot(this.root),
       {
         // Don't hold the process open if we forget to close()
@@ -115,14 +138,71 @@ export default class NativeWatcher extends AbstractWatcher {
         });
       },
     );
+    fsWatcher.on('error', error => {
+      this.#recoverWatch(fsWatcher, error);
+    });
+    this.#fsWatcher = fsWatcher;
+  }
 
-    debug('Watching %s', this.root);
+  /**
+   * The root's watch failed, and Node has closed it. It may have missed
+   * changes, so watch the root again, then have the file map recrawl it. A
+   * root that is gone or replaced is reported lost instead. Watch limits, and
+   * a watch that keeps failing, are reported as errors.
+   */
+  #recoverWatch(fsWatcher: FSWatcher, error: Error): void {
+    if (this.#stopped || this.#fsWatcher !== fsWatcher) {
+      return;
+    }
+    this.#fsWatcher = null;
+    if (isWatchLimitError(error) || !this.allowRecovery('')) {
+      this.emitError(error);
+      return;
+    }
+    debug('Watching %s again after an error: %s', this.root, error.message);
+    this.isRootLost().then(
+      lost => {
+        if (this.#stopped) {
+          return;
+        }
+        if (lost) {
+          this.emitRootLost();
+          return;
+        }
+        this.#watch();
+        // After any events already queued.
+        this.#emitQueue = this.#emitQueue.then(() => {
+          this.emitFileEvent({event: RECRAWL_EVENT, relativePath: ''});
+        });
+      },
+      (checkError: Error) => this.emitError(checkError),
+    );
+  }
+
+  #scheduleRootCheck() {
+    this.#rootCheckTimeout = setTimeout(() => {
+      void this.isRootLost().then(lost => {
+        if (this.#stopped) {
+          return;
+        }
+        if (lost) {
+          // In order after any events already being handled.
+          this.#emitQueue = this.#emitQueue.then(() => this.emitRootLost());
+        } else {
+          this.#scheduleRootCheck();
+        }
+      });
+    }, ROOT_CHECK_INTERVAL).unref();
   }
 
   /**
    * End watching.
    */
   async stopWatching(): Promise<void> {
+    this.#stopped = true;
+    if (this.#rootCheckTimeout != null) {
+      clearTimeout(this.#rootCheckTimeout);
+    }
     await super.stopWatching();
     if (this.#fsWatcher) {
       this.#fsWatcher.close();
@@ -137,6 +217,15 @@ export default class NativeWatcher extends AbstractWatcher {
     event: string,
     relativePath: string,
   ): Promise<?WatcherBackendChangeEventWithoutRoot> {
+    // FSEvents reports a change to the watched directory itself, including its
+    // deletion, or a directory moved into its place, under the directory's own
+    // basename, and nothing for the files beneath it.
+    if (
+      relativePath === path.basename(this.root) &&
+      (await this.isRootLost())
+    ) {
+      return {event: LOST_EVENT, relativePath: ''};
+    }
     const absolutePath = path.resolve(this.root, relativePath);
     if (this.doIgnore(relativePath)) {
       debug(
@@ -193,11 +282,18 @@ export default class NativeWatcher extends AbstractWatcher {
         },
       };
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
+      // Gone, or a directory above it was replaced by a file.
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        return {event: DELETE_EVENT, relativePath};
+      }
+      // What's at this path is unknown, so have its directory recrawled.
+      const parent = path.dirname(relativePath);
+      const parentPath = parent === '.' ? '' : parent;
+      if (isWatchLimitError(error) || !this.allowRecovery(parentPath)) {
         throw error;
       }
-
-      return {event: DELETE_EVENT, relativePath};
+      debug('Recrawling %s after an error: %s', parentPath, error.message);
+      return {event: RECRAWL_EVENT, relativePath: parentPath};
     }
   }
 }

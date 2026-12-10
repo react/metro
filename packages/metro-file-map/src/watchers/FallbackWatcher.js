@@ -64,6 +64,7 @@ export default class FallbackWatcher extends AbstractWatcher {
   readonly #knownSymlinks: Set<string> = new Set();
   readonly #watched: {[key: string]: FSWatcher, __proto__: null} =
     Object.create(null);
+  #rootCheckTimer: ?ReturnType<typeof setTimeout> = null;
 
   #closed: boolean = false;
   #longPathRoot: ?string;
@@ -83,6 +84,10 @@ export default class FallbackWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
+    if (!(await this.recordRootIdentity())) {
+      this.emitRootLost();
+      return;
+    }
     this.#watchdir(this.root);
     if (this.#crawlFed) {
       return;
@@ -238,9 +243,20 @@ export default class FallbackWatcher extends AbstractWatcher {
           // basename instead, so this branch is Windows-only.
           if (filename != null && path.isAbsolute(filename)) {
             this.#reconcileWatchedDirectory(dir, watcher).catch(error =>
-              this.emitError(error),
+              this.#recover(dir === this.root ? dir : path.dirname(dir), error),
             );
             return;
+          }
+          // inotify reports the deletion or move of the watched directory
+          // itself under its own basename.
+          if (dir === this.root && filename === path.basename(dir)) {
+            void this.#checkRoot();
+          }
+          // A handle on Windows follows its directory if it is moved, reporting
+          // the moved copy's changes and nothing about the move itself, until
+          // the copy is deleted. Check the root after changes instead.
+          if (platform === 'win32') {
+            this.#scheduleRootCheck();
           }
           this.#normalizeChange(dir, event, filename);
         },
@@ -260,7 +276,11 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (this.#watched[dir] === watcher) {
         delete this.#watched[dir];
       }
-      this.#checkedEmitError(error);
+      // A deleted directory is reported by its parent, or for the root, by
+      // the root's own checks.
+      if (!isIgnorableFileError(error)) {
+        this.#recover(dir, error);
+      }
     });
 
     return true;
@@ -305,10 +325,27 @@ export default class FallbackWatcher extends AbstractWatcher {
     }
     if (dir === this.root) {
       await this.#stopWatching(dir);
+      this.emitRootLost();
       return;
     }
     await this.#stopWatchingTree(dir);
     await this.#processChange(path.dirname(dir), 'rename', path.basename(dir));
+  }
+
+  async #checkRoot(): Promise<void> {
+    if (await this.isRootLost()) {
+      this.emitRootLost();
+    }
+  }
+
+  #scheduleRootCheck() {
+    if (this.#rootCheckTimer != null) {
+      return;
+    }
+    this.#rootCheckTimer = setTimeout(() => {
+      this.#rootCheckTimer = null;
+      void this.#checkRoot();
+    }, DEBOUNCE_MS);
   }
 
   /**
@@ -318,6 +355,10 @@ export default class FallbackWatcher extends AbstractWatcher {
     // A walk or crawl may still be listing directories.
     this.#closed = true;
     await super.stopWatching();
+    if (this.#rootCheckTimer != null) {
+      clearTimeout(this.#rootCheckTimer);
+      this.#rootCheckTimer = null;
+    }
     const promises = Object.keys(this.#watched).map(dir =>
       this.#stopWatching(dir),
     );
@@ -329,12 +370,38 @@ export default class FallbackWatcher extends AbstractWatcher {
    */
   #normalizeChange(dir: string, event: string, file: string) {
     if (!file) {
-      this.#processUnnamedChange(dir).catch(error => this.emitError(error));
+      this.#processUnnamedChange(dir).catch(error => this.#recover(dir, error));
     } else {
       this.#processChange(dir, event, path.normalize(file)).catch(error =>
-        this.emitError(error),
+        this.#recover(dir, error),
       );
     }
+  }
+
+  /**
+   * Recover from an error that leaves what has changed under `dir` uncertain,
+   * e.g. a watch that failed, or an entry that couldn't be read: watch it
+   * again, then have the file map recrawl it. Watching first means nothing is
+   * missed in between. Watch limits, and a directory that keeps failing, are
+   * reported as errors instead.
+   */
+  #recover(dir: string, error: Error): void {
+    if (this.#closed) {
+      return;
+    }
+    const relativePath = path.relative(this.root, dir);
+    if (common.isWatchLimitError(error) || !this.allowRecovery(relativePath)) {
+      this.emitError(error);
+      return;
+    }
+    this.#processUnnamedChange(dir)
+      .then(async () => {
+        // The root may have failed because it was deleted or replaced.
+        if (dir === this.root) {
+          await this.#checkRoot();
+        }
+      })
+      .catch(recoveryError => this.emitError(recoveryError));
   }
 
   /**
@@ -412,7 +479,8 @@ export default class FallbackWatcher extends AbstractWatcher {
       }
     } catch (error) {
       if (!isIgnorableFileError(error)) {
-        this.emitError(error);
+        // What's at this path is unknown, so have its directory recrawled.
+        this.#recover(dir, error);
         return;
       }
       if (this.#latestChanges.get(fullPath) !== latest) {

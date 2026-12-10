@@ -32,6 +32,7 @@ import path from 'node:path';
 export const DELETE_EVENT = 'delete';
 export const TOUCH_EVENT = 'touch';
 export const RECRAWL_EVENT = 'recrawl';
+export const LOST_EVENT = 'lost';
 export const ALL_EVENT = 'all';
 
 export type WatcherOptions = Readonly<{
@@ -55,6 +56,18 @@ export type WatcherOptions = Readonly<{
  * regular files are checked against `included`, and every file is included
  * when it is null.
  */
+/**
+ * Whether an error means a system or process limit on watches or open files
+ * has been reached. Watching again can't help, so these aren't recoverable.
+ */
+export function isWatchLimitError(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  const {code} = error;
+  return code === 'ENOSPC' || code === 'EMFILE' || code === 'ENFILE';
+}
+
 export function isIncluded(
   type: ?('f' | 'l' | 'd'),
   included: ?WatcherIncludedFiles,
