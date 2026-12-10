@@ -13,11 +13,24 @@
   },
   "license": "MIT",
   "dependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/parser": "^7.29.9",
+    "@babel/plugin-transform-flow-strip-types": "^7.25.2",
+    "@babel/plugin-transform-modules-commonjs": "^7.24.8",
+    "@babel/traverse": "^7.29.10",
+    "@babel/types": "^7.29.8",
+    "@react-native/babel-preset": "0.78.0",
+    "@react-native/metro-babel-transformer": "0.78.0",
+    "babel-plugin-transform-flow-enums": "^0.0.2",
+    "flow-enums-runtime": "^0.0.6",
+    "flow-parser": "0.340.0",
+    "metro": "0.88.2",
     "metro-babel-register": "0.88.2",
-    "metro-config": "0.88.2"
-  },
-  "devDependencies": {
-    "@babel/parser": "^7.29.9"
+    "metro-cache": "0.88.2",
+    "metro-config": "0.88.2",
+    "metro-core": "0.88.2",
+    "metro-runtime": "0.88.2",
+    "react-refresh": "^0.14.0"
   },
   "engines": {
     "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
