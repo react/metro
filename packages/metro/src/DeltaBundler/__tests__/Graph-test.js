@@ -3966,6 +3966,131 @@ describe('virtual modules', () => {
     });
   });
 
+  test('a content change in a failed build is picked up when the build is retried', async () => {
+    class BrokenError extends Error {}
+
+    await graph.initialTraverseDependencies(localOptions);
+
+    // A new importer resolves the new content in a build that fails after it
+    // is added.
+    virtualSource = Buffer.from('v2');
+    Actions.createFile('/new');
+    Actions.createFile('/broken');
+    Actions.addDependency('/foo', '/new');
+    Actions.addDependency('/new', virtualPath, {name: 'test:x'});
+    Actions.addDependency('/new', '/broken');
+    transformOverrides.set('/broken', () => {
+      throw new BrokenError();
+    });
+    /*
+    /foo's dependencies on /bar and /baz are omitted.
+
+    ┌─────────┐     ┌──────┐     ┌──────────────┐
+    │ /bundle │ ──▶ │ /foo │ ──▶ │ virtual (v1) │
+    └─────────┘     └──────┘     └──────────────┘
+                      ┃            ▲
+                      ┃            ┃ resolves v2
+                      ▼            ┃
+                    ┏━━━━━━┓       ┃
+                    ┃ /new ┃ ━━━━━━┛
+                    ┗━━━━━━┛
+                      ┃
+                      ┃
+                      ▼
+                    ┏━━━━━━━━━┓
+                    ┃ /broken ┃ ⚠ BrokenError
+                    ┗━━━━━━━━━┛
+    */
+    await expect(
+      graph.traverseDependencies([...files], localOptions),
+    ).rejects.toThrow(BrokenError);
+
+    transformOverrides.delete('/broken');
+
+    expect(
+      getPaths(await graph.traverseDependencies([...files], localOptions)),
+    ).toEqual({
+      added: new Set(['/new', '/broken']),
+      modified: new Set(['/foo', modulePath()]),
+      deleted: new Set(),
+    });
+    expect(
+      nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
+    ).toBe('v2');
+  });
+
+  test('a failed build that releases and readds the module does not lose its stored source', async () => {
+    class BrokenError extends Error {}
+
+    await graph.initialTraverseDependencies(localOptions);
+
+    // Move the only dependency on the virtual module to a new module, in a
+    // build that fails after the virtual module is readded with new content.
+    virtualSource = Buffer.from('v2');
+    Actions.createFile('/new');
+    Actions.createFile('/broken');
+    Actions.removeDependency('/foo', virtualPath);
+    Actions.addDependency('/foo', '/new');
+    Actions.addDependency('/new', virtualPath, {name: 'test:x'});
+    Actions.addDependency('/new', '/broken');
+    transformOverrides.set('/broken', () => {
+      throw new BrokenError();
+    });
+    /*
+    /foo's dependencies on /bar and /baz are omitted.
+
+    ┌─────────┐     ┌──────┐   / ┌──────────────┐
+    │ /bundle │ ──▶ │ /foo │ ┈/▷ │ virtual (v1) │
+    └─────────┘     └──────┘ /   └──────────────┘
+                      ┃            ▲
+                      ┃            ┃ resolves v2
+                      ▼            ┃
+                    ┏━━━━━━┓       ┃
+                    ┃ /new ┃ ━━━━━━┛
+                    ┗━━━━━━┛
+                      ┃
+                      ┃
+                      ▼
+                    ┏━━━━━━━━━┓
+                    ┃ /broken ┃ ⚠ BrokenError
+                    ┗━━━━━━━━━┛
+    */
+    await expect(
+      graph.traverseDependencies([...files], localOptions),
+    ).rejects.toThrow(BrokenError);
+
+    // Undo the edit, content included.
+    virtualSource = Buffer.from('v1');
+    Actions.removeDependency('/foo', '/new');
+    Actions.addDependency('/foo', virtualPath, {name: 'test:x'});
+    /*
+    ┌─────────┐     ┌──────┐     ┌──────────────┐
+    │ /bundle │ ──▶ │ /foo │ ──▶ │ virtual (v1) │
+    └─────────┘     └──────┘     └──────────────┘
+    */
+    expect(
+      getPaths(await graph.traverseDependencies([...files], localOptions)),
+    ).toEqual({
+      added: new Set(),
+      modified: new Set(['/foo']),
+      deleted: new Set(),
+    });
+
+    // The graph still knows the module was built from v1.
+    virtualSource = Buffer.from('v2');
+    Actions.modifyFile('/foo');
+    expect(
+      getPaths(await graph.traverseDependencies([...files], localOptions)),
+    ).toEqual({
+      added: new Set(),
+      modified: new Set(['/foo', modulePath()]),
+      deleted: new Set(),
+    });
+    expect(
+      nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
+    ).toBe('v2');
+  });
+
   test('a content conflict on an optional dependency is still an error', async () => {
     Actions.addDependency('/bar', virtualPath, {
       name: 'test:x',
