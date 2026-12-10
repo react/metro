@@ -70,6 +70,10 @@ export class PackageCache {
     return cached;
   }
 
+  readPackageJsonUncached(filePath: string): PackageJson {
+    return this.#readPackageJson(filePath);
+  }
+
   /**
    * The closest package is looked up on every call rather than remembered per
    * module path. Only the parsed contents of each `package.json` are cached.
