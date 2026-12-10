@@ -3753,22 +3753,216 @@ describe('virtual modules', () => {
     expect(mockTransform).not.toHaveBeenCalledWith(expect.anything());
   });
 
-  test('after a content change, revisiting the virtual module directly uses the new content', async () => {
-    await graph.initialTraverseDependencies(localOptions);
-    virtualSource = Buffer.from('v2');
-    Actions.modifyFile('/foo');
-    await graph.traverseDependencies([...files], localOptions);
+  test.each([
+    ['its importer', (): Array<string> => ['/foo']],
+    ['its importer and itself', (): Array<string> => ['/foo', modulePath()]],
+  ])(
+    'after a content change found by revisiting %s, revisiting the virtual module directly uses the new content',
+    async (_, getChangedPaths) => {
+      await graph.initialTraverseDependencies(localOptions);
+      virtualSource = Buffer.from('v2');
+      Actions.modifyFile('/foo');
+      await graph.traverseDependencies(getChangedPaths(), localOptions);
 
-    // As getModifiedModulesForDeletedPath does for an inverse dependency of a
-    // deleted file.
-    files.clear();
-    mockTransform.mockClear();
-    await graph.traverseDependencies([modulePath()], localOptions);
+      // As getModifiedModulesForDeletedPath does for an inverse dependency of a
+      // deleted file.
+      files.clear();
+      mockTransform.mockClear();
+      await graph.traverseDependencies([modulePath()], localOptions);
 
-    expect(mockTransform).toHaveBeenCalledWith(virtualPath, {
-      type: 'buffer',
-      source: Buffer.from('v2'),
-      sha1: sha1(Buffer.from('v2')),
+      expect(mockTransform).toHaveBeenCalledWith(virtualPath, {
+        type: 'buffer',
+        source: Buffer.from('v2'),
+        sha1: sha1(Buffer.from('v2')),
+      });
+    },
+  );
+
+  describe('when the virtual module and its importer are revisited together', () => {
+    const getVirtualSource = () =>
+      nullthrows(graph.dependencies.get(modulePath())).getSource().toString();
+
+    test.each([
+      ['both', (): Array<string> => ['/foo', modulePath()]],
+      // As a reset does, which marks every module in the graph modified.
+      ['every module', (): Array<string> => [...graph.dependencies.keys()]],
+    ])(
+      'the content the importer resolves replaces the content the graph holds (%s)',
+      async (_, getEntryPaths) => {
+        await graph.initialTraverseDependencies(localOptions);
+
+        virtualSource = Buffer.from('v2');
+        Actions.modifyFile('/foo');
+
+        expect(
+          getPaths(
+            await graph.traverseDependencies(getEntryPaths(), localOptions),
+          ),
+        ).toEqual({
+          added: new Set(),
+          modified: new Set(['/foo', modulePath()]),
+          deleted: new Set(),
+        });
+        expect(getVirtualSource()).toBe('v2');
+      },
+    );
+
+    test('a failed build keeps the content the graph held, and a retry takes the new content', async () => {
+      class BarError extends Error {}
+      await graph.initialTraverseDependencies(localOptions);
+
+      virtualSource = Buffer.from('v2');
+      Actions.modifyFile('/foo');
+      Actions.modifyFile('/bar');
+      transformOverrides.set('/bar', () => {
+        throw new BarError();
+      });
+
+      await expect(
+        graph.traverseDependencies(
+          ['/foo', '/bar', modulePath()],
+          localOptions,
+        ),
+      ).rejects.toBeInstanceOf(BarError);
+      expect(getVirtualSource()).toBe('v1');
+
+      // Without its importer, the virtual module is still revisited with the
+      // content of the last successful build.
+      files.clear();
+      mockTransform.mockClear();
+      await graph.traverseDependencies([modulePath()], localOptions);
+      expect(mockTransform).toHaveBeenCalledWith(virtualPath, {
+        type: 'buffer',
+        source: Buffer.from('v1'),
+        sha1: sha1(Buffer.from('v1')),
+      });
+
+      transformOverrides.delete('/bar');
+      Actions.modifyFile('/foo');
+      Actions.modifyFile('/bar');
+      expect(
+        getPaths(
+          await graph.traverseDependencies(
+            ['/foo', '/bar', modulePath()],
+            localOptions,
+          ),
+        ),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo', '/bar', modulePath()]),
+        deleted: new Set(),
+      });
+      expect(getVirtualSource()).toBe('v2');
+    });
+
+    test('a content change in a failed build is picked up when the retry also revisits the virtual module', async () => {
+      class BrokenError extends Error {}
+      await graph.initialTraverseDependencies(localOptions);
+
+      virtualSource = Buffer.from('v2');
+      Actions.createFile('/new');
+      Actions.createFile('/broken');
+      Actions.addDependency('/foo', '/new');
+      Actions.addDependency('/new', virtualPath, {name: 'test:x'});
+      Actions.addDependency('/new', '/broken');
+      transformOverrides.set('/broken', () => {
+        throw new BrokenError();
+      });
+      await expect(
+        graph.traverseDependencies([...files], localOptions),
+      ).rejects.toThrow(BrokenError);
+
+      transformOverrides.delete('/broken');
+      await graph.traverseDependencies([...files, modulePath()], localOptions);
+
+      expect(getVirtualSource()).toBe('v2');
+    });
+
+    test('a stored source that no longer resolves is replaced, along with its dependencies', async () => {
+      // The virtual module's source is the list of files it requires.
+      transformOverrides.set(virtualPath, async (path, context) => {
+        if (context?.type !== 'buffer') {
+          throw new Error('expected the virtual module source');
+        }
+        const {source} = context;
+        return {
+          dependencies: JSON.parse(source.toString()).map((name: string) => ({
+            name,
+            data: {asyncType: null, isESMImport: false, locs: [], key: name},
+          })),
+          getSource: () => source,
+          output: [],
+          unstable_transformResultKey: path + ' ' + context.sha1,
+        };
+      });
+      const resolve = localOptions.resolve;
+      localOptions = {
+        ...localOptions,
+        resolve: (
+          from: string,
+          to: TransformResultDependency,
+        ): BundlerResolution => {
+          if (from !== virtualPath) {
+            return resolve(from, to);
+          }
+          const filePath = '/' + to.name;
+          if (!mockedDependencies.has(filePath)) {
+            throw new Error(`Dependency not found: ${from} -> ${filePath}`);
+          }
+          return {type: 'sourceFile', filePath};
+        },
+      };
+      Actions.createFile('/listed');
+      virtualSource = Buffer.from(JSON.stringify(['bar', 'listed']));
+      /*
+      /foo's dependency on /baz is omitted.
+
+      ┌─────────┐     ┌──────┐     ┌─────────┐     ┌─────────┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ virtual │ ──▶ │ /listed │
+      └─────────┘     └──────┘     └─────────┘     └─────────┘
+                        │            │
+                        │            │
+                        ▼            │
+                      ┌──────┐       │
+                      │ /bar │ ◀─────┘
+                      └──────┘
+      */
+      await graph.initialTraverseDependencies(localOptions);
+      files.clear();
+
+      Actions.deleteFile('/listed', graph);
+      Actions.createFile('/added');
+      virtualSource = Buffer.from(JSON.stringify(['added', 'bar']));
+
+      /*
+      ┌─────────┐     ┌──────┐     ┌─────────┐   / ┌┄┄┄╲┄╱┄┄┄┐
+      │ /bundle │ ──▶ │ /foo │ ──▶ │ virtual │ ┈/▷ ┆ /listed ┆
+      └─────────┘     └──────┘     └─────────┘ /   └┄┄┄╱┄╲┄┄┄┘
+                        │            │     ┃
+                        │            │     ┃
+                        ▼            │     ▼
+                      ┌──────┐       │   ┏━━━━━━━━┓
+                      │ /bar │ ◀─────┘   ┃ /added ┃
+                      └──────┘           ┗━━━━━━━━┛
+      */
+      // As a reset does, which marks every module in the graph modified.
+      expect(
+        getPaths(
+          await graph.traverseDependencies(
+            [...graph.dependencies.keys()].filter(path => path !== '/listed'),
+            localOptions,
+          ),
+        ),
+      ).toEqual({
+        added: new Set(['/added']),
+        modified: new Set([modulePath()]),
+        deleted: new Set(['/listed']),
+      });
+      expect(getVirtualSource()).toBe('["added","bar"]');
+      expect(getEdges(graph).get(modulePath())).toEqual({
+        dependencies: ['/added', '/bar'],
+        inverseDependencies: new Map([['/foo', 1]]),
+      });
     });
   });
 
