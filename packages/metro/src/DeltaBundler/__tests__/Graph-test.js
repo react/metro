@@ -4069,11 +4069,33 @@ describe('virtual modules', () => {
       ).toBe('v2');
     });
 
-    test('does not hide a content change', async () => {
+    test('does not traverse a virtual module that is not in the graph', async () => {
+      Actions.removeDependency('/foo', virtualPath);
+      files.clear();
+      await graph.initialTraverseDependencies(localOptions);
+      Actions.addDependency('/baz', virtualPath, {
+        name: 'test:x',
+        data: {asyncType},
+      });
+      mockTransform.mockClear();
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/baz']),
+        deleted: new Set(),
+      });
+      expect(mockTransform).not.toHaveBeenCalledWith(
+        virtualPath,
+        expect.anything(),
+      );
+    });
+
+    test('picks up a content change it resolves', async () => {
       await graph.initialTraverseDependencies(localOptions);
 
-      // /baz resolves the new content, but doesn't hold the virtual module in
-      // the graph, so the module is not transformed again.
+      // /baz doesn't hold the virtual module in the graph, but resolves its
+      // new content.
       virtualSource = Buffer.from('v2');
       Actions.addDependency('/baz', virtualPath, {
         name: 'test:x',
@@ -4083,23 +4105,23 @@ describe('virtual modules', () => {
         getPaths(await graph.traverseDependencies([...files], localOptions)),
       ).toEqual({
         added: new Set(),
-        modified: new Set(['/baz']),
-        deleted: new Set(),
-      });
-
-      files.clear();
-      Actions.modifyFile('/foo');
-
-      expect(
-        getPaths(await graph.traverseDependencies([...files], localOptions)),
-      ).toEqual({
-        added: new Set(),
-        modified: new Set(['/foo', modulePath()]),
+        modified: new Set(['/baz', modulePath()]),
         deleted: new Set(),
       });
       expect(
         nullthrows(graph.dependencies.get(modulePath())).getSource().toString(),
       ).toBe('v2');
+
+      // The importer that holds the module finds nothing more to update.
+      files.clear();
+      Actions.modifyFile('/foo');
+      expect(
+        getPaths(await graph.traverseDependencies([...files], localOptions)),
+      ).toEqual({
+        added: new Set(),
+        modified: new Set(['/foo']),
+        deleted: new Set(),
+      });
     });
   });
 
