@@ -90,6 +90,49 @@ export type WatcherOptions = {
 
 let nextInstanceId = 0;
 
+const WATCH_LIMIT_GUIDANCE: {readonly [code: string]: string} = {
+  ENOSPC:
+    'The system limit on file watches has been reached. Raise it (on ' +
+    'Linux, fs.inotify.max_user_watches), or install Watchman.',
+  EMFILE:
+    'The process limit on open files has been reached. Raise it (ulimit ' +
+    '-n), or install Watchman.',
+  ENFILE:
+    'The system limit on open files has been reached. Raise it, or install ' +
+    'Watchman.',
+};
+
+/**
+ * An error a watcher backend could not recover from. Changes under `root` may
+ * be missed from then on.
+ */
+export class WatchError extends Error {
+  readonly code: ?string;
+  readonly root: string;
+
+  constructor(root: string, cause: Error) {
+    const code = getErrorCode(cause);
+    const guidance = code != null ? WATCH_LIMIT_GUIDANCE[code] : null;
+    super(
+      `metro-file-map: Failed to watch ${root}, so changes under it may be ` +
+        `missed: ${cause.message}` +
+        (guidance != null ? `\n  ${guidance}` : ''),
+    );
+    this.name = 'WatchError';
+    this.cause = cause;
+    this.code = code;
+    this.root = root;
+  }
+}
+
+function getErrorCode(error: unknown): ?string {
+  return error != null &&
+    typeof error === 'object' &&
+    typeof error.code === 'string'
+    ? error.code
+    : null;
+}
+
 export type HealthCheckResult =
   | {type: 'error', timeout: number, error: Error, watcher: ?string}
   | {type: 'success', timeout: number, timeElapsed: number, watcher: ?string}
@@ -98,6 +141,9 @@ export type HealthCheckResult =
 export class Watcher extends EventEmitter {
   #activeWatcher: ?string;
   #backends: Array<WatcherBackend> = [];
+  // Whether the backends for the initial roots have been started. Some may
+  // since have stopped, after failing.
+  #backendsStarted: boolean = false;
   // Events received by started backends before watch() is called, to be
   // replayed once it is.
   #bufferedEvents: Array<WatcherBackendChangeEvent> = [];
@@ -316,7 +362,7 @@ export class Watcher extends EventEmitter {
       onChange(event);
     }
 
-    if (this.#backends.length === 0) {
+    if (!this.#backendsStarted) {
       await this.#startBackends(clocks);
     }
   }
@@ -335,6 +381,7 @@ export class Watcher extends EventEmitter {
     clocks: ?WatchmanClocks,
     {crawlFed = false}: {crawlFed?: boolean} = {},
   ): Promise<void> {
+    this.#backendsStarted = true;
     const {additionalFiles, extensions, ignorePatternForWatch} = this.#options;
     const useWatchman = this.#useWatchmanWatcher;
     const WatcherImpl = this.#getBackendClass();
@@ -390,6 +437,9 @@ export class Watcher extends EventEmitter {
       };
       const watcher: WatcherBackend = new WatcherImpl(root, watcherOptions);
 
+      watcher.onError(error => {
+        this.#onBackendError(watcher, error);
+      });
       watcher.onFileEvent(change => {
         if (change.event === LOST_EVENT) {
           debug('Lost the watch of %s', root);
@@ -526,6 +576,20 @@ export class Watcher extends EventEmitter {
     const stopping = this.#backends.filter(b => b.root === absoluteRoot);
     this.#backends = this.#backends.filter(b => b.root !== absoluteRoot);
     await Promise.all(stopping.map(backend => backend.stopWatching()));
+  }
+
+  /**
+   * A backend failed in a way it could not recover from: stop it, and report
+   * the failure as an 'error' event.
+   */
+  #onBackendError(backend: WatcherBackend, error: Error): void {
+    if (this.#closed || this.#lostBackends.has(backend)) {
+      debug('Ignoring an error from a stopped backend: %s', error.message);
+      return;
+    }
+    this.#backends = this.#backends.filter(b => b !== backend);
+    void backend.stopWatching();
+    this.emit('error', new WatchError(backend.root, error));
   }
 
   #handleHealthCheckObservation(basename: string) {
