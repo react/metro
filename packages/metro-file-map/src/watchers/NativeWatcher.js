@@ -15,7 +15,13 @@ import type {
 import type {FSWatcher} from 'node:fs';
 
 import {AbstractWatcher} from './AbstractWatcher';
-import {LOST_EVENT, getWatchRoot, isIncluded, typeFromStat} from './common';
+import {
+  LOST_EVENT,
+  getWatchRoot,
+  isIncluded,
+  isWatchLimitError,
+  typeFromStat,
+} from './common';
 import debugModule from 'debug';
 import {promises as fsPromises, watch} from 'node:fs';
 import {platform} from 'node:os';
@@ -92,7 +98,13 @@ export default class NativeWatcher extends AbstractWatcher {
       this.emitRootLost();
       return;
     }
-    this.#fsWatcher = watch(
+    this.#watch();
+    debug('Watching %s', this.root);
+    this.#scheduleRootCheck();
+  }
+
+  #watch(): void {
+    const fsWatcher = watch(
       getWatchRoot(this.root),
       {
         // Don't hold the process open if we forget to close()
@@ -126,9 +138,45 @@ export default class NativeWatcher extends AbstractWatcher {
         });
       },
     );
+    fsWatcher.on('error', error => {
+      this.#recoverWatch(fsWatcher, error);
+    });
+    this.#fsWatcher = fsWatcher;
+  }
 
-    debug('Watching %s', this.root);
-    this.#scheduleRootCheck();
+  /**
+   * The root's watch failed, and Node has closed it. It may have missed
+   * changes, so watch the root again, then have the file map recrawl it. A
+   * root that is gone or replaced is reported lost instead. Watch limits, and
+   * a watch that keeps failing, are reported as errors.
+   */
+  #recoverWatch(fsWatcher: FSWatcher, error: Error): void {
+    if (this.#stopped || this.#fsWatcher !== fsWatcher) {
+      return;
+    }
+    this.#fsWatcher = null;
+    if (isWatchLimitError(error) || !this.allowRecovery('')) {
+      this.emitError(error);
+      return;
+    }
+    debug('Watching %s again after an error: %s', this.root, error.message);
+    this.isRootLost().then(
+      lost => {
+        if (this.#stopped) {
+          return;
+        }
+        if (lost) {
+          this.emitRootLost();
+          return;
+        }
+        this.#watch();
+        // After any events already queued.
+        this.#emitQueue = this.#emitQueue.then(() => {
+          this.emitFileEvent({event: RECRAWL_EVENT, relativePath: ''});
+        });
+      },
+      (checkError: Error) => this.emitError(checkError),
+    );
   }
 
   #scheduleRootCheck() {
@@ -234,11 +282,18 @@ export default class NativeWatcher extends AbstractWatcher {
         },
       };
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
+      // Gone, or a directory above it was replaced by a file.
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        return {event: DELETE_EVENT, relativePath};
+      }
+      // What's at this path is unknown, so have its directory recrawled.
+      const parent = path.dirname(relativePath);
+      const parentPath = parent === '.' ? '' : parent;
+      if (isWatchLimitError(error) || !this.allowRecovery(parentPath)) {
         throw error;
       }
-
-      return {event: DELETE_EVENT, relativePath};
+      debug('Recrawling %s after an error: %s', parentPath, error.message);
+      return {event: RECRAWL_EVENT, relativePath: parentPath};
     }
   }
 }
