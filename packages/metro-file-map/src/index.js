@@ -931,11 +931,12 @@ export default class FileMap extends EventEmitter {
     ]);
     this.#startupPerfLogger?.point('applyFileDelta_process_end');
 
-    // It's possible that a file could be deleted between being seen by the
-    // crawler and our attempt to process it. For our purposes, this is
-    // equivalent to the file being deleted before the crawl, being absent
-    // from `changedFiles`, and (if we loaded from cache, and the file
-    // existed previously) possibly being reported in `removedFiles`.
+    // It's possible that a file could be deleted (or become unreadable)
+    // between being seen by the crawler and our attempt to process it, or be
+    // unreadable to begin with. For our purposes, this is equivalent to the
+    // file being deleted before the crawl, being absent from `changedFiles`,
+    // and (if we loaded from cache, and the file existed previously) possibly
+    // being reported in `removedFiles`.
     //
     // Treat the file accordingly - don't add it to `FileSystem`, and remove
     // it if it already exists. We're not emitting events at this point in
@@ -946,7 +947,7 @@ export default class FileMap extends EventEmitter {
     )) {
       /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
        * Array.{includes,indexOf,lastIndexOf} */
-      if (['ENOENT', 'EACCESS'].includes(error.code)) {
+      if (['ENOENT', 'EACCES'].includes(error.code)) {
         delta.changedFiles.delete(normalFilePath);
         fileSystem.remove(normalFilePath, changeAggregator);
       } else {
@@ -1201,15 +1202,20 @@ export default class FileMap extends EventEmitter {
                 type: change.event,
               });
             } catch (e) {
-              if (!['ENOENT', 'EACCESS'].includes(e.code)) {
+              if (!['ENOENT', 'EACCES'].includes(e.code)) {
                 throw e;
               }
-              // Swallow ENOENT/ACCESS errors silently. Safe because either:
-              // - We never knew about the file, so neither did any consumers.
-              // Or,
-              // - The watcher will soon (or has already) report a "delete"
-              //   event for it, and we'll clean up in the usual way at that
-              //   point.
+              // Treat a file we can't read as missing, as at startup. A
+              // missing (ENOENT) file will also be reported deleted by the
+              // watcher, but an unreadable (EACCES) one will not, and keeping
+              // its existing entry would leave stale metadata (e.g. its old
+              // SHA-1) in the map. Removing a file the map doesn't have is a
+              // no-op.
+              enqueueEvent({
+                clock: change.clock,
+                relativeFilePath,
+                type: 'delete',
+              });
             }
           } else if (change.event === 'delete') {
             enqueueEvent({
