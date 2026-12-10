@@ -736,6 +736,73 @@ test('removes a dependency on an entry point from a shallow graph', async () => 
   });
 });
 
+describe.each([
+  [null, false],
+  ['weak', false],
+  ['async', false],
+  ['async', true],
+] as const)(
+  'a shallow graph whose entry point has a dependency with asyncType %s (lazy: %s)',
+  (asyncType, lazy) => {
+    let shallowOptions;
+
+    beforeEach(() => {
+      shallowOptions = {...options, lazy, shallow: true};
+    });
+
+    test('deleting the target retraverses the entry point', async () => {
+      Actions.removeDependency('/bundle', '/foo');
+      Actions.addDependency('/bundle', '/foo', {data: {asyncType}});
+      /*
+      Only /bundle is in a shallow graph.
+
+      ┌─────────┐  asyncType  ┌──────┐
+      │ /bundle │ ··········▶ │ /foo │
+      └─────────┘             └──────┘
+      */
+      await graph.initialTraverseDependencies(shallowOptions);
+      files.clear();
+
+      Actions.deleteFile('/foo', graph);
+
+      expect([...files]).toEqual(['/bundle']);
+      /*
+      ┌─────────┐  asyncType  ┌┄┄╲┄╱┄┐
+      │ /bundle │ ··········▶ ┆ /foo ┆
+      └─────────┘             └┄┄╱┄╲┄┘
+      */
+      await expect(
+        graph.traverseDependencies([...files], shallowOptions),
+      ).rejects.toThrow('Dependency not found: /bundle -> /foo');
+    });
+
+    test('deleting the target after the dependency is removed does not retraverse the entry point', async () => {
+      Actions.removeDependency('/bundle', '/foo');
+      Actions.addDependency('/bundle', '/foo', {data: {asyncType}});
+      /*
+      Only /bundle is in a shallow graph.
+
+      ┌─────────┐  asyncType  ┌──────┐
+      │ /bundle │ ··········▶ │ /foo │
+      └─────────┘             └──────┘
+      */
+      await graph.initialTraverseDependencies(shallowOptions);
+      Actions.removeDependency('/bundle', '/foo');
+      /*
+      ┌─────────┐   / ┌──────┐
+      │ /bundle │ ┈/▷ │ /foo │
+      └─────────┘ /   └──────┘
+      */
+      await graph.traverseDependencies([...files], shallowOptions);
+      files.clear();
+
+      Actions.deleteFile('/foo', graph);
+
+      expect([...files]).toEqual([]);
+    });
+  },
+);
+
 describe('Progress updates', () => {
   test('calls back for each finished module', async () => {
     const onProgress = jest.fn();
