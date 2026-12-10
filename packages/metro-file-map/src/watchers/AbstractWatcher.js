@@ -27,6 +27,12 @@ export type Listeners = Readonly<{
   onError: (error: Error) => void,
 }>;
 
+// A path may be recovered (watched again and recrawled) at most this many
+// times within the window. Beyond that its watch keeps failing, so the error
+// is reported instead of looping on recovery.
+const MAX_RECOVERIES = 3;
+const RECOVERY_WINDOW_MS = 60000;
+
 export class AbstractWatcher implements WatcherBackend {
   readonly root: string;
   readonly ignored: ?RegExp;
@@ -35,6 +41,8 @@ export class AbstractWatcher implements WatcherBackend {
 
   #emitter: EventEmitter = new EventEmitter();
   #rootIdentity: ?DirectoryIdentity = null;
+  // Recent recovery times, by root-relative path.
+  #recoveries: Map<string, Array<number>> = new Map();
   #rootLost: boolean = false;
   #stopped: boolean = false;
 
@@ -123,6 +131,25 @@ export class AbstractWatcher implements WatcherBackend {
    */
   emitRootLost() {
     this.emitFileEvent({event: LOST_EVENT, relativePath: ''});
+  }
+
+  /**
+   * Record an attempt to recover the watch of a root-relative path, returning
+   * false if it has already been recovered too often recently, in which case
+   * the error should be reported instead.
+   */
+  allowRecovery(relativePath: string): boolean {
+    const now = Date.now();
+    const recent = (this.#recoveries.get(relativePath) ?? []).filter(
+      time => now - time < RECOVERY_WINDOW_MS,
+    );
+    if (recent.length >= MAX_RECOVERIES) {
+      this.#recoveries.set(relativePath, recent);
+      return false;
+    }
+    recent.push(now);
+    this.#recoveries.set(relativePath, recent);
+    return true;
   }
 
   /**
