@@ -28,10 +28,24 @@ const {
 
 jest.mock('../lib/transformHelpers', () => ({
   getResolveDependencyFn:
-    () => (from: string, to: TransformResultDependency) => ({
-      type: 'sourceFile',
-      filePath: `${require('node:path').resolve(from, to.name)}.js`,
-    }),
+    () => (from: string, to: TransformResultDependency) => {
+      if (to.name.includes('MissingEntryPoint')) {
+        const {
+          UnableToResolveError,
+        } = require('../node-haste/DependencyGraph/ModuleResolution');
+        // Not `from`: the error reads its origin path, and `/root` exists on
+        // Linux.
+        throw new UnableToResolveError(
+          '/origin/module.js',
+          to.name,
+          'test resolution error',
+        );
+      }
+      return {
+        type: 'sourceFile',
+        filePath: `${require('node:path').resolve(from, to.name)}.js`,
+      };
+    },
 }));
 
 jest.mock('../IncrementalBundler');
@@ -97,14 +111,15 @@ describe('HmrServer', () => {
     jest
       .spyOn(deltaBundlerMock, 'listen')
       .mockImplementation((graph, callback) => {
-        changeEventSource.on('change', (...args) => {
+        const listener = (...args: Array<$FlowFixMe>) => {
           const promise = callback(...args);
           changeHandlerPromises.add(promise);
           return promise;
-        });
+        };
+        changeEventSource.on('change', listener);
 
         return () => {
-          changeEventSource.removeListener('change', callback);
+          changeEventSource.removeListener('change', listener);
         };
       });
 
@@ -292,13 +307,23 @@ describe('HmrServer', () => {
     );
   });
 
-  test('should retrieve for relative urls without host and protocol', async () => {
-    expect(
-      connect('/hot?bundleEntry=EntryPoint.js&platform=ios', undefined, {
-        baseUrl: '',
-      }),
-    ).rejects.toThrowError(
-      'Expecting the request url to have a valid protocol, e.g. "http://", "https://", or "//"',
+  test('should send an error message for an entry point without a protocol', async () => {
+    const sendMessage = jest.fn();
+
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage, {
+      baseUrl: '',
+    });
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {type: 'error', body: {type: 'InternalError'}},
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: expect.any(Error),
+    });
+    expect(messages[0].body.message).toContain(
+      report.mock.calls[0][0].error.message,
     );
   });
 
@@ -419,6 +444,161 @@ describe('HmrServer', () => {
       message: expectedMessage,
       errors: [],
     });
+  });
+
+  test('should send an error message when an entry point cannot be resolved', async () => {
+    const sendMessage = jest.fn();
+
+    await connect(
+      '/hot?bundleEntry=MissingEntryPoint.js&platform=ios',
+      sendMessage,
+    );
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {
+        type: 'error',
+        body: {
+          type: 'UnableToResolveError',
+          errors: [
+            {description: expect.stringContaining('test resolution error')},
+          ],
+        },
+      },
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: expect.objectContaining({type: 'UnableToResolveError'}),
+    });
+  });
+
+  test('should send an error message when the initial build of the graph fails', async () => {
+    const sendMessage = jest.fn();
+    const transformError = new TransformError('test syntax error');
+    getRevisionByGraphIdMock.mockImplementationOnce(() =>
+      Promise.reject(transformError),
+    );
+
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {
+        type: 'error',
+        body: {type: 'TransformError', message: 'test syntax error'},
+      },
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: transformError,
+    });
+  });
+
+  test('should report a registration error that cannot be formatted', async () => {
+    const error = new Error('test error without a stack');
+    error.stack = '';
+    getRevisionByGraphIdMock.mockImplementationOnce(() =>
+      Promise.reject(error),
+    );
+
+    await expect(
+      connect('/hot?bundleEntry=EntryPoint.js&platform=ios'),
+    ).rejects.toThrow();
+
+    expect(report).toHaveBeenCalledWith({type: 'bundling_error', error});
+  });
+
+  test('should send an error message when `entryPoints` is not an array', async () => {
+    const sendMessage = jest.fn();
+    const client = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      sendMessage,
+    );
+
+    await hmrServer.onClientMessage(
+      client,
+      JSON.stringify({
+        type: 'register-entrypoints',
+        entryPoints: 'http://localhost/EntryPoint.bundle?platform=ios',
+      }),
+      sendMessage,
+    );
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {type: 'error', body: {type: 'InternalError'}},
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: expect.any(Error),
+    });
+  });
+
+  test('should register the other entry points when one fails', async () => {
+    const sendMessage = jest.fn();
+    const client = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      sendMessage,
+    );
+
+    await message(
+      client,
+      {
+        type: 'register-entrypoints',
+        entryPoints: [
+          'http://localhost/MissingEntryPoint.bundle?platform=ios',
+          'http://localhost/EntryPoint.bundle?platform=ios',
+        ],
+      },
+      sendMessage,
+    );
+
+    const messageTypes = () =>
+      sendMessage.mock.calls.map(call => JSON.parse(call[0]).type);
+    expect(messageTypes().sort()).toEqual([
+      'bundle-registered',
+      'error',
+      'update',
+      'update-done',
+      'update-start',
+    ]);
+
+    sendMessage.mockReset();
+    await emitChangeEvent();
+
+    expect(messageTypes()).toEqual(['update-start', 'update', 'update-done']);
+  });
+
+  test('should keep sending updates to other clients when a client errors and then disconnects', async () => {
+    const sendMessage = jest.fn();
+    const erroredClient = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=ios',
+    );
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
+    sendMessage.mockReset();
+
+    // A socket emits `close` after `error`.
+    hmrServer.onClientError(erroredClient, new Error('test socket error'));
+    hmrServer.onClientDisconnect(erroredClient);
+    await emitChangeEvent();
+
+    expect(
+      sendMessage.mock.calls.map(call => JSON.parse(call[0]).type),
+    ).toEqual(['update-start', 'update', 'update-done']);
+  });
+
+  test('should stop listening for changes when the last client disconnects', async () => {
+    const client = await connect('/hot?bundleEntry=EntryPoint.js&platform=ios');
+    const otherClient = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=ios',
+    );
+    expect(changeEventSource.listenerCount('change')).toBe(1);
+
+    hmrServer.onClientDisconnect(client);
+    expect(changeEventSource.listenerCount('change')).toBe(1);
+
+    hmrServer.onClientDisconnect(otherClient);
+    expect(changeEventSource.listenerCount('change')).toBe(0);
   });
 
   test('should send an initial update when a client connects', async () => {
