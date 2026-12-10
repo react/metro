@@ -406,24 +406,55 @@ describe('Metro development server with a custom serializer', () => {
     await serverClosedPromise;
   });
 
-  test('.map requests use the source map the serializer returns', async () => {
-    const code = await (
-      await fetchAndClose(url('/ErrorBundle.bundle' + QUERY))
-    ).text();
+  // Requests ErrorBundle and returns the frame of the error it throws.
+  async function getErrorFrame() {
+    const bundleUrl = url('/ErrorBundle.bundle' + QUERY);
+    const code = await (await fetchAndClose(bundleUrl)).text();
     const linesBefore = code
       .slice(0, code.indexOf("new Error('SOURCEMAP:"))
       .split('\n');
+    return {
+      file: bundleUrl,
+      lineNumber: linesBefore.length,
+      column: linesBefore[linesBefore.length - 1].length,
+      methodName: null,
+    };
+  }
+
+  async function symbolicate(frame) {
+    const response = await fetch(url('/symbolicate'), {
+      method: 'POST',
+      headers: {Connection: 'close', 'Content-Type': 'application/json'},
+      body: JSON.stringify({stack: [frame]}),
+    });
+    return (await response.json()).stack[0];
+  }
+
+  test('.map and /symbolicate use the source map the serializer returns', async () => {
+    const frame = await getErrorFrame();
+    const expected = {
+      file: path.join(__dirname, '../basic_bundle/ErrorBundle.js'),
+      lineNumber: 18,
+    };
+
     const map = await (
       await fetchAndClose(url('/ErrorBundle.map' + QUERY))
     ).json();
-    const original = new SourceMapConsumer(map).originalPositionFor({
-      line: linesBefore.length,
-      column: linesBefore[linesBefore.length - 1].length,
+    const fromMap = new SourceMapConsumer(map).originalPositionFor({
+      line: frame.lineNumber,
+      column: frame.column,
     });
-    expect({source: original.source, line: original.line}).toEqual({
-      source: path.join(__dirname, '../basic_bundle/ErrorBundle.js'),
-      line: 18,
-    });
+    expect({file: fromMap.source, lineNumber: fromMap.line}).toEqual(expected);
+
+    expect(await symbolicate(frame)).toMatchObject(expected);
+  });
+
+  test('/symbolicate runs the serializer once per graph revision', async () => {
+    const frame = await getErrorFrame();
+    await symbolicate(frame);
+    await symbolicate(frame);
+    // One bundle request, then one run for both symbolications.
+    expect(returnSourceMaps).toEqual([false, true]);
   });
 
   test('.map requests pass the serializer a copy of the pre-modules', async () => {

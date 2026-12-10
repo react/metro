@@ -824,7 +824,7 @@ Type: `?(entryPoint: string, preModules: $ReadOnlyArray<Module>, graph: ReadOnly
 
 Replaces Metro's default bundle serializer. Defaults to `null`.
 
-If it returns `{code, map}`, `map` is the bundle's source map, both in builds and from the dev server's `.map` endpoint. A `.map` request runs the serializer with that request's options and a copy of `preModules`, except for `modulesOnly` bundles, which get Metro's own source map. The dev server's `/symbolicate` endpoint also uses Metro's own source map.
+If it returns `{code, map}`, `map` is the bundle's source map, both in builds and for the dev server's `.map` and `/symbolicate` endpoints. They run the serializer with the bundle's options and a copy of `preModules`, except for `modulesOnly` bundles, which get Metro's own source map. `/symbolicate` runs it once per bundle until the bundle's modules change, and reads its `map` only if it is an index map with one section per module, as Metro's own source maps are. Otherwise it falls back to Metro's own source map.
 
 `options.returnSourceMap` is `true` when Metro uses the `map` the serializer returns, and `false` for dev server bundle requests, which use only `code`. A serializer that changes the bundle's layout, for example by adding, removing or reordering modules, should return a `map` whenever `returnSourceMap` is `true`. Otherwise Metro falls back to its own source map, which won't match the code.
 
