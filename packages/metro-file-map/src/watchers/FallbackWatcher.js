@@ -243,7 +243,7 @@ export default class FallbackWatcher extends AbstractWatcher {
           // basename instead, so this branch is Windows-only.
           if (filename != null && path.isAbsolute(filename)) {
             this.#reconcileWatchedDirectory(dir, watcher).catch(error =>
-              this.emitError(error),
+              this.#recover(dir === this.root ? dir : path.dirname(dir), error),
             );
             return;
           }
@@ -276,7 +276,11 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (this.#watched[dir] === watcher) {
         delete this.#watched[dir];
       }
-      this.#checkedEmitError(error);
+      // A deleted directory is reported by its parent, or for the root, by
+      // the root's own checks.
+      if (!isIgnorableFileError(error)) {
+        this.#recover(dir, error);
+      }
     });
 
     return true;
@@ -366,12 +370,38 @@ export default class FallbackWatcher extends AbstractWatcher {
    */
   #normalizeChange(dir: string, event: string, file: string) {
     if (!file) {
-      this.#processUnnamedChange(dir).catch(error => this.emitError(error));
+      this.#processUnnamedChange(dir).catch(error => this.#recover(dir, error));
     } else {
       this.#processChange(dir, event, path.normalize(file)).catch(error =>
-        this.emitError(error),
+        this.#recover(dir, error),
       );
     }
+  }
+
+  /**
+   * Recover from an error that leaves what has changed under `dir` uncertain,
+   * e.g. a watch that failed, or an entry that couldn't be read: watch it
+   * again, then have the file map recrawl it. Watching first means nothing is
+   * missed in between. Watch limits, and a directory that keeps failing, are
+   * reported as errors instead.
+   */
+  #recover(dir: string, error: Error): void {
+    if (this.#closed) {
+      return;
+    }
+    const relativePath = path.relative(this.root, dir);
+    if (common.isWatchLimitError(error) || !this.allowRecovery(relativePath)) {
+      this.emitError(error);
+      return;
+    }
+    this.#processUnnamedChange(dir)
+      .then(async () => {
+        // The root may have failed because it was deleted or replaced.
+        if (dir === this.root) {
+          await this.#checkRoot();
+        }
+      })
+      .catch(recoveryError => this.emitError(recoveryError));
   }
 
   /**
@@ -449,7 +479,8 @@ export default class FallbackWatcher extends AbstractWatcher {
       }
     } catch (error) {
       if (!isIgnorableFileError(error)) {
-        this.emitError(error);
+        // What's at this path is unknown, so have its directory recrawled.
+        this.#recover(dir, error);
         return;
       }
       if (this.#latestChanges.get(fullPath) !== latest) {
