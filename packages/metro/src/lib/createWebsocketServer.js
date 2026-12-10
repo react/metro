@@ -84,9 +84,16 @@ export default function createWebsocketServer<TClient>({
       connected = false;
     });
 
-    ws.on('message', message => {
-      websocketServer.onClientMessage &&
-        websocketServer.onClientMessage(client, message, sendFn);
+    ws.on('message', async message => {
+      try {
+        await websocketServer.onClientMessage?.(client, message, sendFn);
+      } catch (error) {
+        // Don't let a failed message become an unhandled rejection, which
+        // would exit the process. Close the socket, because the service may
+        // have stopped serving this client.
+        websocketServer.onClientError?.(client, error);
+        ws.close(1011);
+      }
     });
   });
 

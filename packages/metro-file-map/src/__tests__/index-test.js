@@ -252,6 +252,21 @@ const mockProcessFileFn = jest
     jest.requireActual<WorkerModule>('../worker').processFile(...args),
   );
 
+function mockReadFileError(filePath: string, code: string): void {
+  // $FlowFixMe[incompatible-type] readFileSync is a Jest mock
+  const readFileSync = fs.readFileSync.getMockImplementation();
+  // $FlowFixMe[incompatible-type] readFileSync is a Jest mock
+  fs.readFileSync.mockImplementation((path: string, options: unknown) => {
+    if (path === filePath) {
+      const error = new Error(`${code}: Cannot read path '${path}'.`);
+      // $FlowFixMe[prop-missing] code
+      error.code = code;
+      throw error;
+    }
+    return readFileSync(path, options);
+  });
+}
+
 const object = <T>(data: Readonly<{[key: string]: T}>): {[key: string]: T} =>
   // $FlowFixMe[unsafe-object-assign]
   Object.assign(Object.create(null), data);
@@ -1446,37 +1461,42 @@ describe('FileMap', () => {
     });
   });
 
-  test('ignores files that do not exist', async () => {
-    const watchman = require('../crawlers/watchman').default;
-    // $FlowFixMe[prop-missing]
-    const mockImpl: typeof watchman = watchman.getMockImplementation();
-    // Wrap the watchman mock and add an invalid file to the file list.
-    const invalidFilePath = path.join('fruits', 'invalid', 'file.js');
-    // $FlowFixMe[prop-missing]
-    // $FlowFixMe[missing-local-annot]
-    watchman.mockImplementation(async options => {
-      const {changedFiles} = await mockImpl(options);
-      changedFiles.set(invalidFilePath, [34, 44, 0, null, 0, null]);
-      return {
-        changedFiles,
-        removedFiles: new Set(),
-      };
-    });
+  test.each([['ENOENT'], ['EACCES']])(
+    'ignores files that fail to read with %s',
+    async code => {
+      const watchman = require('../crawlers/watchman').default;
+      // $FlowFixMe[prop-missing]
+      const mockImpl: typeof watchman = watchman.getMockImplementation();
+      // Wrap the watchman mock and add an invalid file to the file list.
+      const invalidFilePath = path.join('fruits', 'invalid', 'file.js');
+      // $FlowFixMe[prop-missing]
+      // $FlowFixMe[missing-local-annot]
+      watchman.mockImplementation(async options => {
+        const {changedFiles} = await mockImpl(options);
+        changedFiles.set(invalidFilePath, [34, 44, 0, null, 0, null]);
+        return {
+          changedFiles,
+          removedFiles: new Set(),
+        };
+      });
 
-    const {fileSystem} = await buildNewFileMap();
-    expect(fileSystem.getDifference(new Map()).removedFiles).toEqual(
-      new Set([
-        p('fruits/Banana.js'),
-        p('fruits/Pear.js'),
-        p('fruits/Strawberry.js'),
-        p('fruits/__mocks__/Pear.js'),
-        p('vegetables/Melon.js'),
-      ]),
-    );
+      mockReadFileError(p('/project/fruits/invalid/file.js'), code);
 
-    // Ensure this file is not part of the file list.
-    expect(fileSystem.exists(invalidFilePath)).toBe(false);
-  });
+      const {fileSystem} = await buildNewFileMap();
+      expect(fileSystem.getDifference(new Map()).removedFiles).toEqual(
+        new Set([
+          p('fruits/Banana.js'),
+          p('fruits/Pear.js'),
+          p('fruits/Strawberry.js'),
+          p('fruits/__mocks__/Pear.js'),
+          p('vegetables/Melon.js'),
+        ]),
+      );
+
+      // Ensure this file is not part of the file list.
+      expect(fileSystem.exists(invalidFilePath)).toBe(false);
+    },
+  );
 
   test('distributes work across workers', async () => {
     const jestWorker = require('jest-worker').Worker;
@@ -2097,6 +2117,47 @@ describe('FileMap', () => {
       const {changes} = await waitForItToChange(fileMap);
       expect(countFileChanges(changes)).toBe(1);
     });
+
+    test.each([['ENOENT'], ['EACCES']])(
+      'treats a changed file that fails to read with %s as missing',
+      async code => {
+        const {fileMap, hasteMap} = await buildNewFileMap({watch: true});
+        try {
+          const fruitsRoot = p('/project/fruits');
+          // A known file and a new one that can't be read, and a readable one
+          mockReadFileError(path.join(fruitsRoot, 'Banana.js'), code);
+          mockReadFileError(path.join(fruitsRoot, 'Tomato.js'), code);
+          mockFs[path.join(fruitsRoot, 'Melon.js')] = '// Melon!';
+          const e = mockEmitters[fruitsRoot];
+          for (const relativePath of ['Banana.js', 'Tomato.js', 'Melon.js']) {
+            e.emitFileEvent({
+              event: 'touch',
+              relativePath,
+              metadata: MOCK_CHANGE_FILE,
+            });
+          }
+          const {changes} = await waitForItToChange(fileMap);
+          expectChanges(changes, {
+            addedFiles: [
+              [
+                path.join('fruits', 'Melon.js'),
+                {isSymlink: false, modifiedTime: MOCK_CHANGE_FILE.modifiedTime},
+              ],
+            ],
+            removedFiles: [
+              [
+                path.join('fruits', 'Banana.js'),
+                {isSymlink: false, modifiedTime: 32},
+              ],
+            ],
+          });
+          expect(hasteMap.getModule('Banana')).toBeNull();
+          expect(console.error).not.toHaveBeenCalled();
+        } finally {
+          await fileMap.end();
+        }
+      },
+    );
 
     fm_it(
       'file data is still available during processing',

@@ -26,7 +26,7 @@
  * 2. We keep the "root buffer" (possibleCycleRoots) free of duplicates by
  *    making it a Set, instead of storing a "buffered" flag on each node.
  * 3. On top of tracking edges between nodes, we also count references between
- *    nodes and entries in the importBundleNodes set.
+ *    nodes and entries in the unheldTargets set.
  */
 
 import type {RequireContextParams} from '../ModuleGraph/worker/collectDependencies';
@@ -121,19 +121,28 @@ function getInternalOptions<T>({
   };
 }
 
-function isWeakOrLazy<T>(
+// Whether the dependency doesn't hold its target in the graph: any dependency
+// of a shallow graph, a weak dependency, or an async dependency of a lazy
+// graph. These are counted in unheldTargets instead.
+function isUnheldDependency<T>(
   dependency: ResolvedDependency,
   options: InternalOptions<T>,
 ): boolean {
   const asyncType = dependency.data.data.asyncType;
-  return asyncType === 'weak' || (asyncType != null && options.lazy);
+  return (
+    options.shallow ||
+    asyncType === 'weak' ||
+    (asyncType != null && options.lazy)
+  );
 }
 
 export class Graph<T = MixedOutput> {
   readonly entryPoints: ReadonlySet<string>;
   readonly transformOptions: TransformInputOptions;
   readonly dependencies: Dependencies<T> = new Map();
-  readonly #importBundleNodes: Map<
+  // The targets of dependencies that don't hold them in the graph, and the
+  // modules that depend on them.
+  readonly #unheldTargets: Map<
     string,
     Readonly<{
       inverseDependencies: CountingSet<string>,
@@ -181,8 +190,6 @@ export class Graph<T = MixedOutput> {
       paths.filter(path => this.dependencies.has(path)),
     );
 
-    const allModifiedPaths = new Set(paths);
-
     // Virtual modules already in the graph whose edge now supplies different
     // content. Their identity is unchanged, so they are revisited and committed
     // like modified files.
@@ -191,12 +198,10 @@ export class Graph<T = MixedOutput> {
     const delta = await this._buildDelta(
       modifiedPathsInBaseGraph,
       internalOptions,
-      // Traverse new or modified paths, and virtual modules with new content.
+      // Traverse new paths, and virtual modules with new content. Modified
+      // paths in the graph are entry paths of the traversal already.
       (absolutePath, virtualSource) => {
-        if (
-          !this.dependencies.has(absolutePath) ||
-          allModifiedPaths.has(absolutePath)
-        ) {
+        if (!this.dependencies.has(absolutePath)) {
           return true;
         }
         const current = this.#virtualSources.get(absolutePath);
@@ -220,7 +225,9 @@ export class Graph<T = MixedOutput> {
     // snapshots of all modified modules at the base state. We'll also snapshot
     // unmodified modules that become unreachable as they are released, so that
     // we have everything we need to restore the graph to base.
+    let baseVirtualSources: ?Map<string, VirtualSource>;
     if (delta.errors.size > 0) {
+      baseVirtualSources = new Map(this.#virtualSources);
       for (const modified of modifiedPathsInBaseGraph) {
         delta.baseModuleData.set(
           modified,
@@ -233,24 +240,7 @@ export class Graph<T = MixedOutput> {
     // ensures that any errors encountered on the additive pass would also be
     // encountered on a fresh build (implying legitimate errors in the graph,
     // rather than an error in a module that's no longer reachable).
-    for (const modified of modifiedPathsInBaseGraph) {
-      // Skip this module if it has errors. Hopefully it will be removed -
-      // if not, we'll throw during the additive pass.
-      if (delta.errors.has(modified)) {
-        continue;
-      }
-      const module = this.dependencies.get(modified);
-      // The module may have already been released from the graph - we'll readd
-      // it if necessary later.
-      if (module == null) {
-        continue;
-      }
-      // Process the transform result and dependency removals. This should
-      // never encounter an error.
-      this._recursivelyCommitModule(modified, delta, internalOptions, {
-        onlyRemove: true,
-      });
-    }
+    this._commitRemovals(modifiedPathsInBaseGraph, delta, internalOptions);
 
     // Ensure we have released any unreachable modules before the additive
     // pass.
@@ -259,16 +249,7 @@ export class Graph<T = MixedOutput> {
     // Additive pass - any errors we encounter here should be thrown after
     // rolling back the commit.
     try {
-      for (const modified of modifiedPathsInBaseGraph) {
-        const module = this.dependencies.get(modified);
-        // The module may have already been released from the graph (it may yet
-        // be readded via another dependency).
-        if (module == null) {
-          continue;
-        }
-
-        this._recursivelyCommitModule(modified, delta, internalOptions);
-      }
+      this._commitAdditions(modifiedPathsInBaseGraph, delta, internalOptions);
     } catch (error) {
       // Roll back to base before re-throwing.
       const rollbackDelta: Delta<T> = {
@@ -279,19 +260,21 @@ export class Graph<T = MixedOutput> {
         touched: new Set(),
         updatedModuleData: delta.baseModuleData,
       };
-      for (const modified of modifiedPathsInBaseGraph) {
-        const module = this.dependencies.get(modified);
-        // The module may have already been released from the graph (it may yet
-        // be readded via another dependency).
-        if (module == null) {
-          continue;
-        }
-        // Set the module and descendants back to base state.
-        this._recursivelyCommitModule(modified, rollbackDelta, internalOptions);
-      }
+      // Set every module we have a base snapshot of back to base state:
+      // modified modules, and unmodified modules that were freed, which may
+      // since have been partially readded. As in the commit, remove before
+      // adding, so that removing an edge can't release a module whose edges
+      // are being added.
+      const snapshotted = [...delta.baseModuleData.keys()];
+      this._commitRemovals(snapshotted, rollbackDelta, internalOptions);
+      this._commitAdditions(snapshotted, rollbackDelta, internalOptions);
       // Collect cycles again after rolling back. There's no need if we're
       // not rolling back, because we have not removed any edges.
       this._collectCycles(delta, internalOptions);
+      // Edges added by the failed commit may have stored new virtual sources.
+      if (baseVirtualSources) {
+        this.#virtualSources = baseVirtualSources;
+      }
 
       // Cheap check to validate the rollback.
       invariant(
@@ -345,7 +328,7 @@ export class Graph<T = MixedOutput> {
 
     this.#gc.color.clear();
     this.#gc.possibleCycleRoots.clear();
-    this.#importBundleNodes.clear();
+    this.#unheldTargets.clear();
 
     for (const path of this.entryPoints) {
       // Each entry point implicitly has a refcount of 1, so mark them all black.
@@ -389,7 +372,7 @@ export class Graph<T = MixedOutput> {
         dependency: ResolvedDependency,
         virtualSource: ?VirtualSource,
       ) => {
-        if (options.shallow || isWeakOrLazy(dependency, options)) {
+        if (isUnheldDependency(dependency, options)) {
           return false;
         }
         return (
@@ -413,6 +396,39 @@ export class Graph<T = MixedOutput> {
       touched: new Set(),
       updatedModuleData: subGraph.moduleData,
     };
+  }
+
+  // Process the transform results and dependency removals of the given
+  // modules. This should never encounter an error.
+  _commitRemovals(
+    paths: Iterable<string>,
+    delta: Delta<T>,
+    options: InternalOptions<T>,
+  ) {
+    for (const path of paths) {
+      // Skip a module if it has errors. Hopefully it will be removed - if not,
+      // we'll throw when adding. It may also have already been released from
+      // the graph - we'll readd it if necessary later.
+      if (!delta.errors.has(path) && this.dependencies.has(path)) {
+        this._recursivelyCommitModule(path, delta, options, {onlyRemove: true});
+      }
+    }
+  }
+
+  // Process the transform results and dependency additions of the given
+  // modules.
+  _commitAdditions(
+    paths: Iterable<string>,
+    delta: Delta<T>,
+    options: InternalOptions<T>,
+  ) {
+    for (const path of paths) {
+      // The module may have already been released from the graph (it may yet
+      // be readded via another dependency).
+      if (this.dependencies.has(path)) {
+        this._recursivelyCommitModule(path, delta, options);
+      }
+    }
   }
 
   _recursivelyCommitModule(
@@ -465,7 +481,10 @@ export class Graph<T = MixedOutput> {
 
     // Diff dependencies (1/3): remove dependencies that have changed or been removed.
     let dependenciesRemoved = false;
-    for (const [key, prevDependency] of previousDependencies) {
+    // Iterate the module's own copy, because removing a dependency may release
+    // this module, through a cycle, and with it the rest of its dependencies.
+    // Entries removed that way are skipped by the iteration.
+    for (const [key, prevDependency] of nextModule.dependencies) {
       const curDependency = currentDependencies.get(key);
       if (
         !curDependency ||
@@ -552,18 +571,13 @@ export class Graph<T = MixedOutput> {
     delta: Delta<T>,
     options: InternalOptions<T>,
   ): void {
-    if (options.shallow) {
-      // Don't add a node for the module if the graph is shallow (single-module).
-    } else if (!isResolvedDependency(dependency)) {
+    if (!isResolvedDependency(dependency)) {
       // If the dependency is a missing optional dependency, it has no node of
       // its own. We just need to add it to the parent's dependency map.
-    } else if (dependency.data.data.asyncType === 'weak') {
-      // Exclude weak dependencies from the bundle.
-    } else if (options.lazy && dependency.data.data.asyncType != null) {
-      // Don't add a node for the module if we are traversing async dependencies
-      // lazily (and this is an async dependency). Instead, record it in
-      // importBundleNodes.
-      this._incrementImportBundleReference(dependency, parentModule);
+    } else if (isUnheldDependency(dependency, options)) {
+      // Don't add a node for the module. Instead, record it in
+      // unheldTargets.
+      this._addUnheldReference(dependency, parentModule);
     } else {
       // The module may already exist, in which case we just need to update some
       // bookkeeping instead of adding a new node to the graph.
@@ -592,10 +606,8 @@ export class Graph<T = MixedOutput> {
       // We either added a new node to the graph, or we're updating an existing one.
       module.inverseDependencies.add(parentModule.path);
       this._markModuleInUse(module);
-    }
 
-    if (isResolvedDependency(dependency)) {
-      const path = dependency.absolutePath;
+      // Only an edge that holds the module in the graph supplies its source.
       if (virtualSource) {
         this.#virtualSources.set(path, virtualSource);
       } else {
@@ -607,7 +619,7 @@ export class Graph<T = MixedOutput> {
 
     // Update the parent's dependency map unless we failed to add a dependency.
     // This means the parent's dependencies can get desynced from
-    // inverseDependencies and the other fields in the case of lazy edges.
+    // inverseDependencies and the other fields in the case of unheld edges.
     // Not an optimal representation :(
     parentModule.dependencies.set(key, dependency);
   }
@@ -621,11 +633,15 @@ export class Graph<T = MixedOutput> {
   ): void {
     parentModule.dependencies.delete(key);
 
-    if (
-      !isResolvedDependency(dependency) ||
-      dependency.data.data.asyncType === 'weak'
-    ) {
-      // Weak and unresolved dependencies are excluded from the bundle.
+    if (!isResolvedDependency(dependency)) {
+      // An unresolved dependency has no node of its own.
+      return;
+    }
+
+    if (isUnheldDependency(dependency, options)) {
+      // As in _addDependency, the dependency is counted in unheldTargets
+      // and doesn't hold its target in the graph.
+      this._removeUnheldReference(dependency, parentModule);
       return;
     }
 
@@ -633,17 +649,11 @@ export class Graph<T = MixedOutput> {
 
     const module = this.dependencies.get(absolutePath);
 
-    if (options.lazy && dependency.data.data.asyncType != null) {
-      this._decrementImportBundleReference(dependency, parentModule);
-    } else if (module) {
-      // Decrement inverseDependencies only if the dependency is not async,
-      // mirroring the increment conditions in _addDependency.
-      module.inverseDependencies.delete(parentModule.path);
-    }
-
     if (!module) {
       return;
     }
+
+    module.inverseDependencies.delete(parentModule.path);
     if (
       module.inverseDependencies.size > 0 ||
       this.entryPoints.has(absolutePath)
@@ -682,7 +692,7 @@ export class Graph<T = MixedOutput> {
    */
   *getModifiedModulesForDeletedPath(filePath: string): Iterable<string> {
     yield* this.dependencies.get(filePath)?.inverseDependencies ?? [];
-    yield* this.#importBundleNodes.get(filePath)?.inverseDependencies ?? [];
+    yield* this.#unheldTargets.get(filePath)?.inverseDependencies ?? [];
   }
 
   /**
@@ -744,36 +754,31 @@ export class Graph<T = MixedOutput> {
 
   /** Garbage collection functions */
 
-  // Add an entry to importBundleNodes (or record an inverse dependency of an existing one)
-  _incrementImportBundleReference(
-    dependency: ResolvedDependency,
-    parentModule: Module<T>,
-  ) {
+  // Add an entry to unheldTargets (or record an inverse dependency of an existing one)
+  _addUnheldReference(dependency: ResolvedDependency, parentModule: Module<T>) {
     const {absolutePath} = dependency;
-    const importBundleNode = this.#importBundleNodes.get(absolutePath) ?? {
+    const unheldTarget = this.#unheldTargets.get(absolutePath) ?? {
       inverseDependencies: new CountingSet(),
     };
-    importBundleNode.inverseDependencies.add(parentModule.path);
-    this.#importBundleNodes.set(absolutePath, importBundleNode);
+    unheldTarget.inverseDependencies.add(parentModule.path);
+    this.#unheldTargets.set(absolutePath, unheldTarget);
   }
 
-  // Decrease the reference count of an entry in importBundleNodes (and delete it if necessary)
-  _decrementImportBundleReference(
+  // Decrease the reference count of an entry in unheldTargets (and delete it if necessary)
+  _removeUnheldReference(
     dependency: ResolvedDependency,
     parentModule: Module<T>,
   ) {
     const {absolutePath} = dependency;
 
-    const importBundleNode = nullthrows(
-      this.#importBundleNodes.get(absolutePath),
-    );
+    const unheldTarget = nullthrows(this.#unheldTargets.get(absolutePath));
     invariant(
-      importBundleNode.inverseDependencies.has(parentModule.path),
-      'lazy: import bundle inverse references',
+      unheldTarget.inverseDependencies.has(parentModule.path),
+      'unheld target inverse references',
     );
-    importBundleNode.inverseDependencies.delete(parentModule.path);
-    if (importBundleNode.inverseDependencies.size === 0) {
-      this.#importBundleNodes.delete(absolutePath);
+    unheldTarget.inverseDependencies.delete(parentModule.path);
+    if (unheldTarget.inverseDependencies.size === 0) {
+      this.#unheldTargets.delete(absolutePath);
     }
   }
 
@@ -791,7 +796,7 @@ export class Graph<T = MixedOutput> {
     for (const dependency of module.dependencies.values()) {
       if (
         !isResolvedDependency(dependency) ||
-        isWeakOrLazy(dependency, options)
+        isUnheldDependency(dependency, options)
       ) {
         continue;
       }
@@ -822,6 +827,20 @@ export class Graph<T = MixedOutput> {
     };
   }
 
+  // Before freeing a module, take a snapshot of the data we might need to
+  // reintroduce it to the graph later in this commit, or to roll back.
+  _snapshotBeforeFree(module: Module<T>, delta: Delta<T>) {
+    if (
+      !delta.updatedModuleData.has(module.path) &&
+      !delta.baseModuleData.has(module.path)
+    ) {
+      // As it is not already present in updatedModuleData we can infer the
+      // module has not been modified, so the transform output and dependencies
+      // we copy here are current.
+      delta.baseModuleData.set(module.path, this._moduleSnapshot(module));
+    }
+  }
+
   // Delete an unreachable module (and its outbound edges) from the graph
   // immediately.
   // Called when the reference count of a module has reached 0.
@@ -830,16 +849,7 @@ export class Graph<T = MixedOutput> {
     delta: Delta<T>,
     options: InternalOptions<T>,
   ) {
-    if (
-      !delta.updatedModuleData.has(module.path) &&
-      !delta.baseModuleData.has(module.path)
-    ) {
-      // Before releasing a module, take a snapshot of the data we might need
-      // to reintroduce it to the graph later in this commit. As it is not
-      // already present in updatedModuleData we can infer it has not been modified,
-      // so the transform output and dependencies we copy here are current.
-      delta.baseModuleData.set(module.path, this._moduleSnapshot(module));
-    }
+    this._snapshotBeforeFree(module, delta);
 
     for (const [key, dependency] of module.dependencies) {
       if (!isResolvedDependency(dependency)) {
@@ -894,6 +904,7 @@ export class Graph<T = MixedOutput> {
           module.inverseDependencies.size === 0 &&
           !this.entryPoints.has(path)
         ) {
+          this._snapshotBeforeFree(module, delta);
           this._freeModule(module, delta);
         }
       }
@@ -904,10 +915,30 @@ export class Graph<T = MixedOutput> {
       this._scan(module, options);
     }
     // Collect recursively from roots (free unreachable cycles)
+    const unreachableModules: Array<Module<T>> = [];
     for (const path of this.#gc.possibleCycleRoots) {
       this.#gc.possibleCycleRoots.delete(path);
       const module = nullthrows(this.dependencies.get(path));
-      this._collectWhite(module, delta);
+      this._collectWhite(module, unreachableModules, options);
+    }
+    // Snapshot every unreachable module before freeing any of them, because a
+    // snapshot includes the virtual sources of the module's dependencies,
+    // which are freed with them.
+    for (const module of unreachableModules) {
+      this._snapshotBeforeFree(module, delta);
+    }
+    for (const module of unreachableModules) {
+      // The mark phase removed the edges to this module's children. Remove
+      // the rest, so that its unheld edges give back their references.
+      for (const [key, dependency] of module.dependencies) {
+        if (
+          isResolvedDependency(dependency) &&
+          isUnheldDependency(dependency, options)
+        ) {
+          this._removeDependency(module, key, dependency, delta, options);
+        }
+      }
+      this._freeModule(module, delta);
     }
   }
 
@@ -952,21 +983,19 @@ export class Graph<T = MixedOutput> {
     }
   }
 
-  _collectWhite(module: Module<T>, delta: Delta<T>) {
+  // Find the unreachable modules from the given module, for the caller to free.
+  _collectWhite(
+    module: Module<T>,
+    unreachableModules: Array<Module<T>>,
+    options: InternalOptions<T>,
+  ) {
     const color = nullthrows(this.#gc.color.get(module.path));
     if (color === 'white' && !this.#gc.possibleCycleRoots.has(module.path)) {
       this.#gc.color.set(module.path, 'black');
-      for (const dependency of module.dependencies.values()) {
-        if (!isResolvedDependency(dependency)) {
-          continue;
-        }
-        const childModule = this.dependencies.get(dependency.absolutePath);
-        // The child may already have been collected.
-        if (childModule) {
-          this._collectWhite(childModule, delta);
-        }
+      for (const childModule of this._children(module, options)) {
+        this._collectWhite(childModule, unreachableModules, options);
       }
-      this._freeModule(module, delta);
+      unreachableModules.push(module);
     }
   }
 
@@ -978,10 +1007,15 @@ function dependenciesEqual(
   b: Dependency,
   options: Readonly<{lazy: boolean, ...}>,
 ): boolean {
+  const aType = a.data.data.asyncType;
+  const bType = b.data.data.asyncType;
   return (
     a === b ||
     (a.absolutePath === b.absolutePath &&
-      (!options.lazy || a.data.data.asyncType === b.data.data.asyncType) &&
+      // The edges must agree on whether they hold their target in the graph.
+      (options.lazy
+        ? aType === bType
+        : (aType === 'weak') === (bType === 'weak')) &&
       contextParamsEqual(a.data.data.contextParams, b.data.data.contextParams))
   );
 }
