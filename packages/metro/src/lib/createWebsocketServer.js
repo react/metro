@@ -88,13 +88,11 @@ export default function createWebsocketServer<TClient>({
       try {
         await websocketServer.onClientMessage?.(client, message, sendFn);
       } catch (error) {
-        // A message that the service fails to handle must not become an
-        // unhandled rejection, which would exit the process.
-        if (websocketServer.onClientError) {
-          websocketServer.onClientError(client, error);
-        } else {
-          ws.close(1011);
-        }
+        // Don't let a failed message become an unhandled rejection, which
+        // would exit the process. Close the socket, because the service may
+        // have stopped serving this client.
+        websocketServer.onClientError?.(client, error);
+        ws.close(1011);
       }
     });
   });

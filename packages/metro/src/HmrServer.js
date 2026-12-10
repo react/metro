@@ -231,16 +231,12 @@ export default class HmrServer<TClient extends Client> {
     send([sendFn], {type: 'bundle-registered'});
   }
 
-  /**
-   * Report a failed registration to the reporter and to the client, which
-   * will not receive updates for that entry point.
-   */
   _sendRegistrationError(error: Error, sendFn: (data: string) => void): void {
-    const formattedError = formatBundlingError(error);
-
+    // Report first: `formatBundlingError` can throw, and the error must be
+    // logged even then.
     this._config.reporter.update({type: 'bundling_error', error});
 
-    send([sendFn], {type: 'error', body: formattedError});
+    send([sendFn], {type: 'error', body: formatBundlingError(error)});
   }
 
   onClientMessage: (

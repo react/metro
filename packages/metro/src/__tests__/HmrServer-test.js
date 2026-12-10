@@ -488,6 +488,20 @@ describe('HmrServer', () => {
     });
   });
 
+  test('should report a registration error that cannot be formatted', async () => {
+    const error = new Error('test error without a stack');
+    error.stack = '';
+    getRevisionByGraphIdMock.mockImplementationOnce(() =>
+      Promise.reject(error),
+    );
+
+    await expect(
+      connect('/hot?bundleEntry=EntryPoint.js&platform=ios'),
+    ).rejects.toThrow();
+
+    expect(report).toHaveBeenCalledWith({type: 'bundling_error', error});
+  });
+
   test('should send an error message when `entryPoints` is not an array', async () => {
     const sendMessage = jest.fn();
     const client = await hmrServer.onClientConnect(

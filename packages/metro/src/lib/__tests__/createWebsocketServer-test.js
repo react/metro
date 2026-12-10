@@ -37,7 +37,7 @@ describe('createWebsocketServer', () => {
     socket.emit('close');
   });
 
-  test('passes a rejection from onClientMessage to onClientError', async () => {
+  test('passes a rejection from onClientMessage to onClientError and closes the socket', async () => {
     const client = {};
     const error = new Error('test message error');
     const onClientError = jest.fn();
@@ -57,7 +57,7 @@ describe('createWebsocketServer', () => {
     await flushPromises();
 
     expect(onClientError).toHaveBeenCalledWith(client, error);
-    expect(socket.close).not.toHaveBeenCalled();
+    expect(socket.close).toHaveBeenCalledWith(1011);
   });
 
   test('closes the socket when onClientMessage rejects and there is no onClientError', async () => {
