@@ -26,7 +26,7 @@
  * 2. We keep the "root buffer" (possibleCycleRoots) free of duplicates by
  *    making it a Set, instead of storing a "buffered" flag on each node.
  * 3. On top of tracking edges between nodes, we also count references between
- *    nodes and entries in the importBundleNodes set.
+ *    nodes and entries in the unheldTargets set.
  */
 
 import type {RequireContextParams} from '../ModuleGraph/worker/collectDependencies';
@@ -133,7 +133,9 @@ export class Graph<T = MixedOutput> {
   readonly entryPoints: ReadonlySet<string>;
   readonly transformOptions: TransformInputOptions;
   readonly dependencies: Dependencies<T> = new Map();
-  readonly #importBundleNodes: Map<
+  // The targets of weak and lazy dependencies, which aren't held in the graph
+  // by those dependencies, and the modules that depend on them.
+  readonly #unheldTargets: Map<
     string,
     Readonly<{
       inverseDependencies: CountingSet<string>,
@@ -317,7 +319,7 @@ export class Graph<T = MixedOutput> {
 
     this.#gc.color.clear();
     this.#gc.possibleCycleRoots.clear();
-    this.#importBundleNodes.clear();
+    this.#unheldTargets.clear();
 
     for (const path of this.entryPoints) {
       // Each entry point implicitly has a refcount of 1, so mark them all black.
@@ -565,13 +567,12 @@ export class Graph<T = MixedOutput> {
     } else if (!isResolvedDependency(dependency)) {
       // If the dependency is a missing optional dependency, it has no node of
       // its own. We just need to add it to the parent's dependency map.
-    } else if (dependency.data.data.asyncType === 'weak') {
-      // Exclude weak dependencies from the bundle.
-    } else if (options.lazy && dependency.data.data.asyncType != null) {
-      // Don't add a node for the module if we are traversing async dependencies
+    } else if (isWeakOrLazy(dependency, options)) {
+      // Don't add a node for the module if this is a weak dependency, which is
+      // excluded from the bundle, or if we are traversing async dependencies
       // lazily (and this is an async dependency). Instead, record it in
-      // importBundleNodes.
-      this._incrementImportBundleReference(dependency, parentModule);
+      // unheldTargets.
+      this._addUnheldReference(dependency, parentModule);
     } else {
       // The module may already exist, in which case we just need to update some
       // bookkeeping instead of adding a new node to the graph.
@@ -615,7 +616,7 @@ export class Graph<T = MixedOutput> {
 
     // Update the parent's dependency map unless we failed to add a dependency.
     // This means the parent's dependencies can get desynced from
-    // inverseDependencies and the other fields in the case of lazy edges.
+    // inverseDependencies and the other fields in the case of weak and lazy edges.
     // Not an optimal representation :(
     parentModule.dependencies.set(key, dependency);
   }
@@ -629,18 +630,15 @@ export class Graph<T = MixedOutput> {
   ): void {
     parentModule.dependencies.delete(key);
 
-    if (
-      !isResolvedDependency(dependency) ||
-      dependency.data.data.asyncType === 'weak'
-    ) {
-      // Weak and unresolved dependencies are excluded from the bundle.
+    if (options.shallow || !isResolvedDependency(dependency)) {
+      // As in _addDependency, the dependency has no node of its own.
       return;
     }
 
-    if (options.lazy && dependency.data.data.asyncType != null) {
-      // As in _addDependency, a lazy dependency is counted in
-      // importBundleNodes and doesn't hold its target in the graph.
-      this._decrementImportBundleReference(dependency, parentModule);
+    if (isWeakOrLazy(dependency, options)) {
+      // As in _addDependency, a weak or lazy dependency is counted in
+      // unheldTargets and doesn't hold its target in the graph.
+      this._removeUnheldReference(dependency, parentModule);
       return;
     }
 
@@ -691,7 +689,7 @@ export class Graph<T = MixedOutput> {
    */
   *getModifiedModulesForDeletedPath(filePath: string): Iterable<string> {
     yield* this.dependencies.get(filePath)?.inverseDependencies ?? [];
-    yield* this.#importBundleNodes.get(filePath)?.inverseDependencies ?? [];
+    yield* this.#unheldTargets.get(filePath)?.inverseDependencies ?? [];
   }
 
   /**
@@ -753,36 +751,31 @@ export class Graph<T = MixedOutput> {
 
   /** Garbage collection functions */
 
-  // Add an entry to importBundleNodes (or record an inverse dependency of an existing one)
-  _incrementImportBundleReference(
-    dependency: ResolvedDependency,
-    parentModule: Module<T>,
-  ) {
+  // Add an entry to unheldTargets (or record an inverse dependency of an existing one)
+  _addUnheldReference(dependency: ResolvedDependency, parentModule: Module<T>) {
     const {absolutePath} = dependency;
-    const importBundleNode = this.#importBundleNodes.get(absolutePath) ?? {
+    const unheldTarget = this.#unheldTargets.get(absolutePath) ?? {
       inverseDependencies: new CountingSet(),
     };
-    importBundleNode.inverseDependencies.add(parentModule.path);
-    this.#importBundleNodes.set(absolutePath, importBundleNode);
+    unheldTarget.inverseDependencies.add(parentModule.path);
+    this.#unheldTargets.set(absolutePath, unheldTarget);
   }
 
-  // Decrease the reference count of an entry in importBundleNodes (and delete it if necessary)
-  _decrementImportBundleReference(
+  // Decrease the reference count of an entry in unheldTargets (and delete it if necessary)
+  _removeUnheldReference(
     dependency: ResolvedDependency,
     parentModule: Module<T>,
   ) {
     const {absolutePath} = dependency;
 
-    const importBundleNode = nullthrows(
-      this.#importBundleNodes.get(absolutePath),
-    );
+    const unheldTarget = nullthrows(this.#unheldTargets.get(absolutePath));
     invariant(
-      importBundleNode.inverseDependencies.has(parentModule.path),
-      'lazy: import bundle inverse references',
+      unheldTarget.inverseDependencies.has(parentModule.path),
+      'unheld target inverse references',
     );
-    importBundleNode.inverseDependencies.delete(parentModule.path);
-    if (importBundleNode.inverseDependencies.size === 0) {
-      this.#importBundleNodes.delete(absolutePath);
+    unheldTarget.inverseDependencies.delete(parentModule.path);
+    if (unheldTarget.inverseDependencies.size === 0) {
+      this.#unheldTargets.delete(absolutePath);
     }
   }
 
@@ -933,7 +926,7 @@ export class Graph<T = MixedOutput> {
     }
     for (const module of unreachableModules) {
       // The mark phase removed the edges to this module's children. Remove
-      // the rest, so that its lazy edges give back their references.
+      // the rest, so that its weak and lazy edges give back their references.
       for (const [key, dependency] of module.dependencies) {
         if (
           isResolvedDependency(dependency) &&
@@ -1011,10 +1004,15 @@ function dependenciesEqual(
   b: Dependency,
   options: Readonly<{lazy: boolean, ...}>,
 ): boolean {
+  const aType = a.data.data.asyncType;
+  const bType = b.data.data.asyncType;
   return (
     a === b ||
     (a.absolutePath === b.absolutePath &&
-      (!options.lazy || a.data.data.asyncType === b.data.data.asyncType) &&
+      // The edges must agree on whether they hold their target in the graph.
+      (options.lazy
+        ? aType === bType
+        : (aType === 'weak') === (bType === 'weak')) &&
       contextParamsEqual(a.data.data.contextParams, b.data.data.contextParams))
   );
 }
