@@ -558,6 +558,14 @@ Type: `Array<RegExp>`
 
 Modules that trigger a full reload instead of a Fast Refresh update when changed, e.g. modules with side effects (such as style registration) that don't re-run correctly when hot reloaded. Patterns are tested against paths relative to [`projectRoot`](#projectroot), e.g. `[/\.css$/]`. Development bundles only. Defaults to `[]`.
 
+#### `unstable_incrementalResolution` <div class="label experimental">Experimental</div>
+
+Type: `boolean`
+
+Tracks the files, directories, `package.json` files and Haste names that each resolution looks up, so that when one of them is added, removed or changed, Metro resolves the dependencies of the modules affected again, e.g. the importer of `./foo` once `foo.ios.js` is created. Otherwise, a change to how a module's dependencies resolve, without a change to the module itself, is picked up only when the module next changes, or when a `package.json` or symlink change revisits every module. Defaults to `false`.
+
+Anything a custom [`resolveRequest`](#resolverequest) reads other than through its `context` isn't tracked.
+
 ---
 
 ### Transformer Options
