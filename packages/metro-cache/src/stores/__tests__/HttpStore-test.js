@@ -102,6 +102,19 @@ describe('HttpStore', () => {
     expect(await promise).toEqual({foo: 42});
   });
 
+  test.each([
+    ['http://www.example.com', '/6b6579'],
+    ['http://www.example.com/', '/6b6579'],
+    ['http://www.example.com/endpoint/', '/endpoint/6b6579'],
+  ])('puts one slash between endpoint %s and the key', (endpoint, path) => {
+    const store = new HttpStore({endpoint});
+    store.get(Buffer.from('key'));
+    store.set(Buffer.from('key'), {foo: 42});
+    const {request} = jest.requireMock('node:http');
+
+    expect(request.mock.calls.map(([opts]) => opts.path)).toEqual([path, path]);
+  });
+
   test('limits the agent to maxSockets, defaulting to 64', () => {
     const {Agent} = jest.requireMock('node:http');
     expect(new HttpStore({endpoint: 'http://example.com'})).toBeInstanceOf(
