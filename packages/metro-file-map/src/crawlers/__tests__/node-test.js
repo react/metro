@@ -14,7 +14,7 @@ let mockPathModule;
 jest.mock('node:path', () => mockPathModule);
 
 // The platform-specific path helper `p` for the fs mock
-let mockP: string => string;
+let mockP: (filePath: string) => string;
 
 jest.useRealTimers();
 
@@ -179,7 +179,7 @@ const pearMatcher = path => /pear/.test(path);
 describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   // Convenience function to write paths with posix separators but convert them
   // to system separators
-  const p: string => string = filePath =>
+  const p: (filePath: string) => string = filePath =>
     platform === 'win32'
       ? filePath.replace(/\//g, '\\').replace(/^\\/, 'C:\\')
       : filePath;
