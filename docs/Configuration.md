@@ -1037,6 +1037,14 @@ Type: `number`
 
 How long (in milliseconds) Metro waits for the change to be observed before failing a health check. Defaults to `5000`.
 
+#### `unstable_lazySha1`
+
+Type: `boolean`
+
+Whether to compute file content hashes on demand instead of during the initial crawl and when files change. Defaults to `true`.
+
+If reading a file just to compute an eager hash is denied, Metro keeps the file in its file map without a hash and reports the permission error if it later needs the file's contents. This option does not change which files can be resolved.
+
 #### `watchman.deferStates`
 
 Type: `Array<string>`

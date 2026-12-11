@@ -187,7 +187,7 @@ export type {
 // This should be bumped whenever a code change to `metro-file-map` itself
 // would cause a change to the cache data structure and/or content (for a given
 // filesystem state and build parameters).
-const CACHE_BREAKER = '16';
+const CACHE_BREAKER = '17';
 
 const CHANGE_INTERVAL = 30;
 
@@ -925,6 +925,7 @@ export default class FileMap extends EventEmitter {
     const [batchResult] = await Promise.all([
       this.#fileProcessor.processBatch(filesToProcess, {
         computeSha1: this.#options.computeSha1,
+        allowSha1PermissionError: true,
         maybeReturnContent: false,
       }),
       Promise.all(readLinkPromises),
@@ -1191,6 +1192,7 @@ export default class FileMap extends EventEmitter {
                   fileMetadata,
                   {
                     computeSha1: this.#options.computeSha1,
+                    allowSha1PermissionError: true,
                     maybeReturnContent: false,
                   },
                 );

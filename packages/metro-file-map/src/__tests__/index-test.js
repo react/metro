@@ -191,6 +191,10 @@ jest.mock('fs', () => ({
     return false;
   }),
   readFileSync: jest.fn((path, options) => {
+    const code = mockReadFileErrors.get(path);
+    if (code != null) {
+      throw new MockReadFileError(path, code);
+    }
     // A file change can be triggered by writing into the
     // mockChangedFiles object.
     if (mockChangedFiles && path in mockChangedFiles) {
@@ -252,19 +256,15 @@ const mockProcessFileFn = jest
     jest.requireActual<WorkerModule>('../worker').processFile(...args),
   );
 
-function mockReadFileError(filePath: string, code: string): void {
-  // $FlowFixMe[incompatible-type] readFileSync is a Jest mock
-  const readFileSync = fs.readFileSync.getMockImplementation();
-  // $FlowFixMe[incompatible-type] readFileSync is a Jest mock
-  fs.readFileSync.mockImplementation((path: string, options: unknown) => {
-    if (path === filePath) {
-      const error = new Error(`${code}: Cannot read path '${path}'.`);
-      // $FlowFixMe[prop-missing] code
-      error.code = code;
-      throw error;
-    }
-    return readFileSync(path, options);
-  });
+const mockReadFileErrors = new Map<string, string>();
+
+class MockReadFileError extends Error {
+  code: string;
+
+  constructor(filePath: string, code: string) {
+    super(`${code}: Cannot read path '${filePath}'.`);
+    this.code = code;
+  }
 }
 
 const object = <T>(data: Readonly<{[key: string]: T}>): {[key: string]: T} =>
@@ -337,6 +337,7 @@ describe('FileMap', () => {
   beforeEach(() => {
     jest.resetModules();
     mockNodeCrawler.mockClear();
+    mockReadFileErrors.clear();
 
     mockEmitters = Object.create(null);
     mockFs = object({
@@ -1480,7 +1481,7 @@ describe('FileMap', () => {
         };
       });
 
-      mockReadFileError(p('/project/fruits/invalid/file.js'), code);
+      mockReadFileErrors.set(p('/project/fruits/invalid/file.js'), code);
 
       const {fileSystem} = await buildNewFileMap();
       expect(fileSystem.getDifference(new Map()).removedFiles).toEqual(
@@ -1495,6 +1496,33 @@ describe('FileMap', () => {
 
       // Ensure this file is not part of the file list.
       expect(fileSystem.exists(invalidFilePath)).toBe(false);
+    },
+  );
+
+  test.each([[true], [false]])(
+    'keeps an unreadable file found by the crawler (computeSha1: %s)',
+    async computeSha1 => {
+      const file = p('fruits/Banana.js');
+      mockReadFileErrors.set(path.join(defaultConfig.rootDir, file), 'EACCES');
+      mockNodeCrawler.mockResolvedValueOnce({
+        changedFiles: new Map([[file, [32, 42, 0, null, 0]]]),
+        removedFiles: new Set(),
+      });
+      const fileMap = new FileMap({
+        ...defaultConfig,
+        computeSha1,
+        useWatchman: false,
+      });
+      try {
+        const {fileSystem} = await fileMap.build();
+        expect(fileSystem.exists(file)).toBe(true);
+        expect(fileSystem.getSha1(file)).toBeNull();
+        await expect(fileSystem.getOrComputeSha1(file)).rejects.toMatchObject({
+          code: 'EACCES',
+        });
+      } finally {
+        await fileMap.end();
+      }
     },
   );
 
@@ -2125,8 +2153,8 @@ describe('FileMap', () => {
         try {
           const fruitsRoot = p('/project/fruits');
           // A known file and a new one that can't be read, and a readable one
-          mockReadFileError(path.join(fruitsRoot, 'Banana.js'), code);
-          mockReadFileError(path.join(fruitsRoot, 'Tomato.js'), code);
+          mockReadFileErrors.set(path.join(fruitsRoot, 'Banana.js'), code);
+          mockReadFileErrors.set(path.join(fruitsRoot, 'Tomato.js'), code);
           mockFs[path.join(fruitsRoot, 'Melon.js')] = '// Melon!';
           const e = mockEmitters[fruitsRoot];
           for (const relativePath of ['Banana.js', 'Tomato.js', 'Melon.js']) {
@@ -2153,6 +2181,60 @@ describe('FileMap', () => {
           });
           expect(hasteMap.getModule('Banana')).toBeNull();
           expect(console.error).not.toHaveBeenCalled();
+        } finally {
+          await fileMap.end();
+        }
+      },
+    );
+
+    test.each([[true], [false]])(
+      'keeps a file and invalidates its hash when it becomes unreadable (computeSha1: %s)',
+      async computeSha1 => {
+        const root = p('/project/fruits');
+        const filePath = path.join(root, 'Banana.js');
+        const contents = 'module.exports = 1;';
+        mockFs[filePath] = contents;
+        const sha1 = mockHashContents(contents);
+        const fileMap = new FileMap({
+          ...defaultConfig,
+          computeSha1,
+          watch: true,
+        });
+        try {
+          const {fileSystem} = await fileMap.build();
+          await expect(
+            fileSystem.getOrComputeSha1(filePath),
+          ).resolves.toMatchObject({sha1});
+
+          const touch = () => {
+            const change = waitForItToChange(fileMap);
+            mockEmitters[root].emitFileEvent({
+              event: 'touch',
+              relativePath: 'Banana.js',
+              metadata: {...MOCK_CHANGE_FILE, modifiedTime: 32, size: 42},
+            });
+            return change;
+          };
+          mockReadFileErrors.set(filePath, 'EACCES');
+          const {changes} = await touch();
+          expectChanges(changes, {
+            modifiedFiles: [
+              [p('fruits/Banana.js'), {isSymlink: false, modifiedTime: 32}],
+            ],
+          });
+          expect(fileSystem.exists(filePath)).toBe(true);
+          expect(fileSystem.getSha1(filePath)).toBeNull();
+          await expect(
+            fileSystem.getOrComputeSha1(filePath),
+          ).rejects.toMatchObject({
+            code: 'EACCES',
+          });
+
+          mockReadFileErrors.delete(filePath);
+          await touch();
+          await expect(
+            fileSystem.getOrComputeSha1(filePath),
+          ).resolves.toMatchObject({sha1});
         } finally {
           await fileMap.end();
         }

@@ -212,6 +212,64 @@ function dep(name: string): TransformResultDependency {
       }
     });
 
+    test.each([[true], [false]])(
+      'reports an unreadable package.json instead of ignoring it (unstable_lazySha1: %s)',
+      async unstable_lazySha1 => {
+        setMockFileSystem({
+          'index.js': '',
+          'foo.js': '',
+          'package.json': '{}',
+        });
+        const DependencyGraph =
+          require('../../node-haste/DependencyGraph').default;
+        const config = mergeConfig(
+          await getDefaultConfig(p('/root')),
+          defaultConfig,
+          {watcher: {unstable_lazySha1}},
+        );
+        const graph = new DependencyGraph(config, {watch: true});
+        try {
+          await graph.ready();
+          const resolve = () =>
+            graph.resolveDependency(p('/root/index.js'), dep('./foo'), null, {
+              dev: true,
+            });
+          expect(resolve()).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/foo.js'),
+          });
+
+          const manifest = p('/root/package.json');
+          class PermissionError extends Error {
+            code: string = 'EACCES';
+          }
+          const error = new PermissionError(`Cannot read ${manifest}`);
+          const readFileSync = fs.readFileSync.bind(fs);
+          const read = jest
+            .spyOn(fs, 'readFileSync')
+            .mockImplementation((filePath: string, options: unknown) => {
+              if (filePath === manifest) {
+                throw error;
+              }
+              return readFileSync(filePath, options);
+            });
+          try {
+            const changed = new Promise<void>(resolveChange => {
+              graph.once('change', () => resolveChange());
+            });
+            fs.writeFileSync(manifest, '{}');
+            await changed;
+
+            expect(resolve).toThrow(error);
+          } finally {
+            read.mockRestore();
+          }
+        } finally {
+          await graph.end();
+        }
+      },
+    );
+
     describe('relative paths', () => {
       test('resolves standard relative paths with extension', async () => {
         setMockFileSystem({

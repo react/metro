@@ -799,6 +799,7 @@ export type WatchmanClocks = Map<Path, WatchmanClockSpec>;
 
 export type WorkerMessage = Readonly<{
   computeSha1: boolean,
+  allowSha1PermissionError?: boolean,
   filePath: string,
   maybeReturnContent: boolean,
   pluginsToRun: ReadonlyArray<number>,
