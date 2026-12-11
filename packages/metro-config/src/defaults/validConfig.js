@@ -38,6 +38,7 @@ export default async function validConfig(): Promise<InputConfigT> {
       customSerializer: function customSerializer() {
         throw new Error('Not implemented');
       },
+      unstable_hermesCompilerPath: '/path/to/hermesc',
     },
   };
 
