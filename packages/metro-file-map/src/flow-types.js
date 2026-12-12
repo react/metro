@@ -470,6 +470,8 @@ export interface FileSystem {
    *   if X + subpath exists and has type opts.subpathType
    *     return {
    *       absolutePath: realpath(X + subpath)
+   *       canonicalPath: the canonical path of realpath(X + subpath), if
+   *         the implementation provides it
    *       containerRelativePath: relative(mixedStartPath, X)
    *     }
    *   X = dirname(X)
@@ -496,6 +498,7 @@ export interface FileSystem {
     observations?: ?Observations,
   ): ?{
     absolutePath: string,
+    readonly canonicalPath?: CanonicalPath,
     containerRelativePath: string,
   };
 

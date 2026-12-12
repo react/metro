@@ -197,7 +197,14 @@ interface FileSystem_2 {
       subpathType: 'f' | 'd';
     },
     observations?: null | undefined | Observations,
-  ): null | undefined | {absolutePath: string; containerRelativePath: string};
+  ):
+    | null
+    | undefined
+    | {
+        absolutePath: string;
+        readonly canonicalPath?: CanonicalPath | undefined;
+        containerRelativePath: string;
+      };
   isMapped(canonicalPath: CanonicalPath): boolean;
   linkStats(file: Path): null | undefined | FileStats;
   lookup(mixedPath: Path, observations?: null | undefined | Observations): LookupResult;

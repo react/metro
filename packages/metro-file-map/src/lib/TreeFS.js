@@ -1190,6 +1190,7 @@ export default class TreeFS implements MutableFileSystem {
    *   if X + subpath exists and has type opts.subpathType
    *     return {
    *       absolutePath: realpath(X + subpath)
+   *       canonicalPath: the canonical path of realpath(X + subpath)
    *       containerRelativePath: relative(mixedStartPath, X)
    *     }
    *   X = dirname(X)
@@ -1221,6 +1222,7 @@ export default class TreeFS implements MutableFileSystem {
     observations?: ?Observations,
   ): ?{
     absolutePath: string,
+    canonicalPath: string,
     containerRelativePath: string,
   } {
     // Only a single path segment (e.g. `package.json`, but not
@@ -1244,7 +1246,7 @@ export default class TreeFS implements MutableFileSystem {
     });
 
     if (closestLookup.exists && isDirectory(closestLookup.node)) {
-      const maybeAbsolutePathMatch = this.#checkCandidateHasSubpath(
+      const canonicalMatch = this.#checkCandidateHasSubpath(
         closestLookup.canonicalPath,
         subpath,
         opts.subpathType,
@@ -1255,9 +1257,10 @@ export default class TreeFS implements MutableFileSystem {
         },
         isBasename,
       );
-      if (maybeAbsolutePathMatch != null) {
+      if (canonicalMatch != null) {
         return {
-          absolutePath: maybeAbsolutePathMatch,
+          absolutePath: this.#pathUtils.normalToAbsolute(canonicalMatch),
+          canonicalPath: canonicalMatch,
           containerRelativePath: '',
         };
       }
@@ -1339,7 +1342,7 @@ export default class TreeFS implements MutableFileSystem {
       if ((candidate.ancestorOfRootIdx ?? 0) > filesystemRootDepth) {
         continue;
       }
-      const maybeAbsolutePathMatch = this.#checkCandidateHasSubpath(
+      const canonicalMatch = this.#checkCandidateHasSubpath(
         candidate.normalPath,
         subpath,
         opts.subpathType,
@@ -1347,7 +1350,7 @@ export default class TreeFS implements MutableFileSystem {
         candidate,
         isBasename,
       );
-      if (maybeAbsolutePathMatch != null) {
+      if (canonicalMatch != null) {
         // Determine the input path relative to the current candidate. Note
         // that the candidate path will always be canonical (real), whereas the
         // input may contain symlinks, so the candidate is not necessarily a
@@ -1363,7 +1366,8 @@ export default class TreeFS implements MutableFileSystem {
         }
         const containerRelativePath = normalPath.slice(prefixLength + 1);
         return {
-          absolutePath: maybeAbsolutePathMatch,
+          absolutePath: this.#pathUtils.normalToAbsolute(canonicalMatch),
+          canonicalPath: canonicalMatch,
           containerRelativePath,
         };
       }
@@ -1396,7 +1400,7 @@ export default class TreeFS implements MutableFileSystem {
       isDirectory(nextNode) &&
       commonRootDepth + depthBelowCommonRoot <= filesystemRootDepth
     ) {
-      const maybeAbsolutePathMatch = this.#checkCandidateHasSubpath(
+      const canonicalMatch = this.#checkCandidateHasSubpath(
         candidateNormalPath,
         subpath,
         opts.subpathType,
@@ -1407,7 +1411,7 @@ export default class TreeFS implements MutableFileSystem {
         },
         isBasename,
       );
-      if (maybeAbsolutePathMatch != null) {
+      if (canonicalMatch != null) {
         const rootDirParts = this.#pathUtils.getParts();
         const relativeParts =
           depthBelowCommonRoot > 0
@@ -1420,7 +1424,8 @@ export default class TreeFS implements MutableFileSystem {
           relativeParts.push(remainingNormalPath);
         }
         return {
-          absolutePath: maybeAbsolutePathMatch,
+          absolutePath: this.#pathUtils.normalToAbsolute(canonicalMatch),
+          canonicalPath: canonicalMatch,
           containerRelativePath: relativeParts.join(path.sep),
         };
       }
@@ -1449,7 +1454,7 @@ export default class TreeFS implements MutableFileSystem {
 
   /**
    * Whether the real directory at `normalCandidatePath` has `subpath` of the
-   * given type, returning the absolute real path of the match.
+   * given type, returning the canonical path of the match.
    *
    * `candidate` is the directory node at `normalCandidatePath`. When
    * `isBasename` and the candidate is the root or a descendant of it, the
@@ -1494,9 +1499,7 @@ export default class TreeFS implements MutableFileSystem {
             this.#observeMissing(observations, childNormalPath, '');
           }
         }
-        return isMatch
-          ? this.#pathUtils.normalToAbsolute(childNormalPath)
-          : null;
+        return isMatch ? childNormalPath : null;
       }
     }
     const {normalPath: normalSubpath, collapsedSegments} =
@@ -1525,7 +1528,7 @@ export default class TreeFS implements MutableFileSystem {
       if (observations) {
         observations.existence.add(lookupResult.canonicalPath);
       }
-      return this.#pathUtils.normalToAbsolute(lookupResult.canonicalPath);
+      return lookupResult.canonicalPath;
     } else if (observations) {
       if (lookupResult.exists) {
         observations.existence.add(lookupResult.canonicalPath);
