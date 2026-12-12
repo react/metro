@@ -345,12 +345,13 @@ export default class DependencyGraph extends EventEmitter {
         originModulePath,
         targetKey,
         platformKey,
-        () =>
+        observations =>
           this.#resolveUncached(
             originModulePath,
             dependency,
             platform,
             resolverOptions,
+            observations,
           ),
       );
     }
@@ -393,6 +394,7 @@ export default class DependencyGraph extends EventEmitter {
     dependency: TransformResultDependency,
     platform: string | null,
     resolverOptions: ResolverInputOptions,
+    observations?: ?{...ResolutionObservations},
   ): BundlerResolution {
     try {
       return this._moduleResolver.resolveDependency(
@@ -401,6 +403,7 @@ export default class DependencyGraph extends EventEmitter {
         true,
         platform,
         resolverOptions,
+        observations,
       );
     } catch (error) {
       if (error instanceof DuplicateHasteCandidatesError) {

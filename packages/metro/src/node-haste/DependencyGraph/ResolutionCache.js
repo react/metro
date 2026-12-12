@@ -9,24 +9,60 @@
  * @oncall react_native
  */
 
-import type {BundlerResolution} from '../../DeltaBundler/types';
-import type {ObservedChanges} from '../../lib/ObservationIndex';
+import type {
+  BundlerResolution,
+  ResolutionObservations,
+} from '../../DeltaBundler/types';
+import type {
+  ObservationRecord,
+  ObservedChanges,
+} from '../../lib/ObservationIndex';
 import type {ChangeEvent, HastePlugin} from 'metro-file-map';
 
 import ObservationIndex, {getObservedChanges} from '../../lib/ObservationIndex';
+import {createObservations} from './ModuleResolution';
 import path from 'node:path';
-import nullthrows from 'nullthrows';
 
 type Entry = {
   resolution: BundlerResolution,
-  // The modules given `resolution`, by the path each resolves from.
-  readonly origins: Set<string>,
+  // The modules given `resolution`, by the path each resolves from. Most
+  // resolutions are given to one module, so a set is made only for a second.
+  origins: string | Set<string>,
   // The number of change events applied before `resolution` was resolved.
   epoch: number,
   // Where the entry is held.
   readonly byPlatform: Map<string | symbol, Entry>,
   readonly platformKey: string | symbol,
 };
+
+const EMPTY: ReadonlyArray<string> = [];
+
+function toArray(strings: ReadonlySet<string>): ReadonlyArray<string> {
+  return strings.size === 0 ? EMPTY : Array.from(strings);
+}
+
+function toRecord({
+  existence,
+  content,
+  haste,
+}: ResolutionObservations): ObservationRecord {
+  return {
+    existence: toArray(existence),
+    content: toArray(content),
+    haste: haste == null ? null : Array.from(haste),
+  };
+}
+
+function addOrigin(entry: Entry, origin: string): void {
+  const {origins} = entry;
+  if (typeof origins === 'string') {
+    if (origins !== origin) {
+      entry.origins = new Set([origins, origin]);
+    }
+  } else {
+    origins.add(origin);
+  }
+}
 
 export function getOrCreateMap<K1, K2, V>(
   map: Map<K1, Map<K2, V>>,
@@ -69,8 +105,9 @@ export default class ResolutionCache {
 
   /**
    * Returns the resolution of a dependency of `originModulePath`, held or from
-   * `resolve`. A resolution is held under `originKey`, or under
-   * `originModulePath` if it is of a virtual module.
+   * `resolve`, which records what it observes into the record it is given. A
+   * resolution is held under `originKey`, or under `originModulePath` if it is
+   * of a virtual module.
    */
   resolve(
     resolverOptionsKey: string,
@@ -78,7 +115,7 @@ export default class ResolutionCache {
     originModulePath: string,
     targetKey: string,
     platformKey: string | symbol,
-    resolve: () => BundlerResolution,
+    resolve: (observations: {...ResolutionObservations}) => BundlerResolution,
   ): BundlerResolution {
     const byOrigin = getOrCreateMap(this.#entries, resolverOptionsKey);
     let entry =
@@ -86,13 +123,15 @@ export default class ResolutionCache {
       this.#getCurrent(byOrigin.get(originModulePath), targetKey, platformKey);
 
     if (entry == null) {
+      const observations = createObservations();
       let resolution;
       try {
-        resolution = resolve();
+        resolution = resolve(observations);
       } catch (error) {
         this.#failedOrigins.add(originModulePath);
         throw error;
       }
+      const record = toRecord(observations);
       const byPlatform = getOrCreateMap(
         getOrCreateMap(
           byOrigin,
@@ -104,7 +143,7 @@ export default class ResolutionCache {
       if (entry == null) {
         entry = {
           resolution,
-          origins: new Set(),
+          origins: originModulePath,
           epoch: this.#epoch,
           byPlatform,
           platformKey,
@@ -116,12 +155,9 @@ export default class ResolutionCache {
         entry.resolution = resolution;
         entry.epoch = this.#epoch;
       }
-      this.#observations.set(
-        entry,
-        nullthrows(resolution.unstable_observations),
-      );
+      this.#observations.set(entry, record);
     }
-    entry.origins.add(originModulePath);
+    addOrigin(entry, originModulePath);
     return entry.resolution;
   }
 
@@ -154,8 +190,12 @@ export default class ResolutionCache {
     for (const entry of this.#observations.getInvalidated(changes)) {
       this.#observations.delete(entry);
       entry.byPlatform.delete(entry.platformKey);
-      for (const origin of entry.origins) {
-        origins.add(origin);
+      if (typeof entry.origins === 'string') {
+        origins.add(entry.origins);
+      } else {
+        for (const origin of entry.origins) {
+          origins.add(origin);
+        }
       }
     }
     if (mayResolveFailures(changes)) {

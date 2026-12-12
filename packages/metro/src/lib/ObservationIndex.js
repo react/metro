@@ -9,11 +9,18 @@
  * @oncall react_native
  */
 
-import type {ResolutionObservations} from '../DeltaBundler/types';
 import type {ChangeEvent, HastePlugin} from 'metro-file-map';
 
 import {getPluginChanges} from 'metro-file-map';
 import path from 'node:path';
+
+// What a key observed, in the buckets of `ResolutionObservations`, each
+// without duplicates.
+export type ObservationRecord = Readonly<{
+  existence: ReadonlyArray<string>,
+  content: ReadonlyArray<string>,
+  haste: ?ReadonlyArray<string>,
+}>;
 
 /**
  * A batch of file system changes by canonical path, grouped by what each can
@@ -95,9 +102,9 @@ export function getObservedChanges(
  * every batch, which is simple to keep correct, not fast.
  */
 export default class ObservationIndex<K> {
-  readonly #records: Map<K, ResolutionObservations> = new Map();
+  readonly #records: Map<K, ObservationRecord> = new Map();
 
-  set(key: K, record: ResolutionObservations): void {
+  set(key: K, record: ObservationRecord): void {
     this.#records.set(key, record);
   }
 
@@ -117,7 +124,7 @@ export default class ObservationIndex<K> {
 }
 
 function recordIsInvalidated(
-  record: ResolutionObservations,
+  record: ObservationRecord,
   {addedOrRemoved, modified, hasteNames}: ObservedChanges,
 ): boolean {
   for (const canonicalPath of record.existence) {
