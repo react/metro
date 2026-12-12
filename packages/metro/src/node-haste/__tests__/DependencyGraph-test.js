@@ -105,7 +105,6 @@ describe('DependencyGraph', () => {
       const observations = {
         existence: new Set<string>(),
         content: new Set<string>(),
-        haste: null,
       };
 
       expect(
@@ -186,8 +185,10 @@ describe('DependencyGraph', () => {
           resolverOptions,
           observations: ?{...ResolutionObservations},
         ) => {
-          observations?.existence.add('foo.js');
-          observations?.existence.add('foo.ios.js');
+          observations?.lookups.push({
+            existence: ['foo.js', 'foo.ios.js'],
+            content: [],
+          });
           return {type: 'sourceFile', filePath: '/foo.js'};
         },
       );

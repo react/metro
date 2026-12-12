@@ -25,9 +25,7 @@ function observing(
   existence: ReadonlyArray<string>,
 ): Resolve {
   return observations => {
-    for (const canonicalPath of existence) {
-      observations.existence.add(canonicalPath);
-    }
+    observations.lookups.push({existence, content: []});
     return resolution;
   };
 }
