@@ -1460,6 +1460,81 @@ describe('optional dependencies', () => {
         }),
       ]);
     });
+
+    test.each([
+      [
+        'export default',
+        'Metro ESM',
+        "import d from 'd'; d.init();\nexport default d;",
+      ],
+      [
+        'an alias of a default import',
+        'Metro ESM',
+        "import d from 'd'; d.init();\nconst alias = d;\nalias.foo;",
+      ],
+      [
+        'an alias of a named import',
+        'Metro ESM',
+        "import {d} from 'd'; d.init();\nconst alias = d;\nalias.foo;",
+      ],
+      [
+        'an alias of a namespace member',
+        'Metro ESM',
+        "import * as d from 'd'; d.init();\nconst alias = d.other;\nalias.foo;",
+      ],
+      [
+        'an alias of a named import',
+        'Babel CommonJS',
+        "import {d} from 'd'; d.init();\nconst alias = d;\nalias.foo;",
+      ],
+    ])(
+      'keeps an inlined import as one ESM dependency when it is re-inlined through %s (%s transform)',
+      (_, esmTransform, code) => {
+        const importDefault = 'importDefault';
+        const importAll = 'importAll';
+        const inlineableCalls = [importDefault, importAll];
+
+        const {ast, metadata} = transformFromAstSync<MetroBabelFileMetadata>(
+          astFromCode(code),
+          code,
+          {
+            ast: true,
+            babelrc: false,
+            configFile: false,
+            plugins: [
+              importLocationsPlugin,
+              esmTransform === 'Metro ESM'
+                ? [
+                    require('metro-transform-plugins').importExportPlugin,
+                    {importDefault, importAll},
+                  ]
+                : require('@babel/plugin-transform-modules-commonjs'),
+              [
+                require('metro-transform-plugins').inlineRequiresPlugin,
+                {inlineableCalls},
+              ],
+            ],
+          },
+        );
+        const importDeclarations =
+          metadata.metro?.unstable_importDeclarationLocs;
+        expect(importDeclarations).toBeTruthy();
+
+        const {dependencies} = collectDependencies(nullthrows(ast), {
+          ...opts,
+          inlineableCalls,
+          unstable_isESMImportAtSource: loc =>
+            !!importDeclarations?.has(locToKey(loc)),
+        });
+        expect(dependencies.filter(dep => dep.name === 'd')).toEqual([
+          {
+            name: 'd',
+            data: objectContaining({isESMImport: true}),
+          },
+        ]);
+      },
+    );
+
     test('distinguishes ESM imports in single-line files from generated CJS babel runtime helpers', () => {
       const code = `export { default } from './test'`;
 
