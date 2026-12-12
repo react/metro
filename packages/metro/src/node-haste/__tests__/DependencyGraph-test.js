@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {CreateModuleResolverOptions} from '../DependencyGraph/createModuleResolver';
 import type {ConfigT} from 'metro-config';
 import type {ChangeEvent} from 'metro-file-map';
 
@@ -16,16 +17,21 @@ import DependencyGraph from '../DependencyGraph';
 import createFileMap from '../DependencyGraph/createFileMap';
 import createModuleResolver from '../DependencyGraph/createModuleResolver';
 import {getDefaultConfig} from 'metro-config';
+import path from 'node:path';
 
 jest.mock('../DependencyGraph/createFileMap');
 jest.mock('../DependencyGraph/createModuleResolver');
 
 type FunctionMock = JestMockFn<ReadonlyArray<unknown>, unknown>;
+type CreateModuleResolverMock = JestMockFn<
+  [CreateModuleResolverOptions],
+  unknown,
+>;
 
 // $FlowFixMe[incompatible-type] Jest automocks the default export
 const mockCreateFileMap: FunctionMock = createFileMap;
 // $FlowFixMe[incompatible-type] Jest automocks the default export
-const mockCreateModuleResolver: FunctionMock = createModuleResolver;
+const mockCreateModuleResolver: CreateModuleResolverMock = createModuleResolver;
 
 describe('DependencyGraph', () => {
   let config: ConfigT;
@@ -58,6 +64,62 @@ describe('DependencyGraph', () => {
     await expect(depGraph.end()).resolves.toBeUndefined();
     expect(fileMapEnd).toHaveBeenCalledTimes(1);
   });
+
+  test.each([
+    ['with', {canonicalPath: 'pkg/package.json'}, 0],
+    ['without', {}, 1],
+  ])(
+    'observes the closest package.json from a hierarchicalLookup %s its canonical path',
+    async (_, extraFields, expectedLookups) => {
+      // The package cache reads the manifest from disk, so it must exist.
+      const packageJsonPath = path.resolve(__dirname, '../../../package.json');
+      const fileSystem = {
+        hierarchicalLookup: jest.fn(() => ({
+          absolutePath: packageJsonPath,
+          containerRelativePath: 'foo.js',
+          ...extraFields,
+        })),
+        lookup: jest.fn(() => ({
+          exists: true,
+          canonicalPath: 'pkg/package.json',
+          realPath: packageJsonPath,
+          type: 'f',
+        })),
+      };
+      mockCreateFileMap.mockReturnValue({
+        fileMap: {
+          addRoot: jest.fn().mockResolvedValue(),
+          build: jest.fn().mockResolvedValue({fileSystem}),
+          end: fileMapEnd,
+          on: jest.fn(),
+          setMaxListeners: jest.fn(),
+        },
+        hasteMap: null,
+        dependencyPlugin: null,
+      });
+      const depGraph = new DependencyGraph(config);
+      await depGraph.ready();
+      // The package cache the graph gives its resolver
+      const {packageCache} = mockCreateModuleResolver.mock.lastCall[0];
+      const observations = {
+        existence: new Set<string>(),
+        content: new Set<string>(),
+        haste: null,
+      };
+
+      expect(
+        packageCache.getPackageForModule(
+          path.join(path.dirname(packageJsonPath), 'foo.js'),
+          observations,
+        ),
+      ).toMatchObject({
+        packageRelativePath: 'foo.js',
+        rootPath: path.dirname(packageJsonPath),
+      });
+      expect(observations.content).toEqual(new Set(['pkg/package.json']));
+      expect(fileSystem.lookup).toHaveBeenCalledTimes(expectedLookups);
+    },
+  );
 
   describe('unstable_getInvalidatedModules', () => {
     const dependency = {
