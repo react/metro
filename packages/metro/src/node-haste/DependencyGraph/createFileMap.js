@@ -10,7 +10,7 @@
  */
 
 import type {ConfigT} from 'metro-config';
-import type {HasteMap, InputFileMapPlugin} from 'metro-file-map';
+import type {InputFileMapPlugin} from 'metro-file-map';
 
 import MetroFileMap, {
   DependencyPlugin,
@@ -64,7 +64,7 @@ export default function createFileMap(
   }>,
 ): {
   fileMap: MetroFileMap,
-  hasteMap: ?HasteMap,
+  hasteMap: ?HastePlugin,
   dependencyPlugin: ?DependencyPlugin,
 } {
   const watch = options?.watch ?? !isCIEnv();

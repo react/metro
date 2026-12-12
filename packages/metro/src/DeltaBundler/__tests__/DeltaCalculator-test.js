@@ -679,6 +679,36 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     expect(traverseDependencies.mock.calls[1][0]).toEqual([p('/foo')]);
   });
 
+  test('builds one delta at a time while several are requested', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    let building = 0;
+    let maxBuilding = 0;
+    traverseDependencies.mockImplementation(async () => {
+      maxBuilding = Math.max(maxBuilding, ++building);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      building--;
+      return {added: new Map(), modified: new Map(), deleted: new Set()};
+    });
+    const getDelta = () =>
+      deltaCalculator.getDelta({reset: false, shallow: false});
+
+    emitChange({modifiedFiles: ['foo']});
+    const deltas = [getDelta()];
+    emitChange({modifiedFiles: ['bar']});
+    deltas.push(getDelta(), getDelta());
+    // $FlowFixMe[prop-missing] Jest's library definition lacks the async timer methods
+    await jest.advanceTimersByTimeAsync(100);
+    emitChange({modifiedFiles: ['baz']});
+    deltas.push(getDelta());
+    // $FlowFixMe[prop-missing] Jest's library definition lacks the async timer methods
+    await jest.runAllTimersAsync();
+    await Promise.all(deltas);
+
+    expect(traverseDependencies).toHaveBeenCalledTimes(3);
+    expect(maxBuilding).toBe(1);
+  });
+
   test.each(['add', 'delete'])(
     "should re-traverse everything after a symlink '%s'",
     async eventType => {
@@ -814,5 +844,166 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     deltaCalculator.end();
 
     expect(graph.dependencies.size).toEqual(numDependencies);
+  });
+
+  describe('with unstable_getInvalidatedModules', () => {
+    let getInvalidatedModules;
+    const noChange: Result<$FlowFixMe> = {
+      added: new Map(),
+      modified: new Map(),
+      deleted: new Set(),
+    };
+
+    beforeEach(async () => {
+      getInvalidatedModules = jest.fn();
+      deltaCalculator.end();
+      const DeltaCalculator = require('../DeltaCalculator').default;
+      deltaCalculator = new DeltaCalculator(
+        new Set([p('/bundle')]),
+        fileWatcher,
+        options,
+        getInvalidatedModules,
+      );
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+    });
+
+    test('revisits the modules that a change invalidates without naming them', async () => {
+      let changeEvent;
+      fileWatcher.once('change', event => {
+        changeEvent = event;
+      });
+      // Modules by the path they resolve from, which the graph may not hold
+      getInvalidatedModules.mockReturnValueOnce(
+        new Set([p('/foo'), p('/not-in-graph')]),
+      );
+      traverseDependencies.mockResolvedValue(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(getInvalidatedModules).toHaveBeenCalledWith(changeEvent);
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([p('/foo')]);
+
+      // Once
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+      expect(traverseDependencies).toHaveBeenCalledTimes(1);
+    });
+
+    test('revisits a virtual module invalidated by its virtual path', async () => {
+      const {deriveVirtualModulePath} = require('../../lib/modulePath');
+      const virtualModulePath = deriveVirtualModulePath(p('/virtual'));
+      deltaCalculator.getGraph().dependencies.set(virtualModulePath, {
+        ...barModule,
+        path: virtualModulePath,
+      });
+
+      getInvalidatedModules.mockReturnValueOnce([p('/virtual')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([
+        virtualModulePath,
+      ]);
+    });
+
+    test('revisits the modules invalidated by every change since the last build', async () => {
+      getInvalidatedModules
+        .mockReturnValueOnce([p('/foo')])
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce([p('/bar')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      emitChange({modifiedFiles: ['unrelated']});
+      emitChange({removedFiles: ['bar.ios.js']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([
+        p('/foo'),
+        p('/bar'),
+      ]);
+    });
+
+    test("doesn't revisit an invalidated module that the changes deleted", async () => {
+      getInvalidatedModules.mockReturnValueOnce([p('/foo'), p('/bar')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({removedFiles: ['foo']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).not.toContain(p('/foo'));
+      expect(traverseDependencies.mock.calls[0][0]).toContain(p('/bar'));
+    });
+
+    test('keeps a deleted module deleted when it is invalidated during a failed build', async () => {
+      getInvalidatedModules
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce([p('/foo')]);
+      traverseDependencies.mockImplementationOnce(async () => {
+        emitChange({addedFiles: ['foo.ios.js']});
+        throw new Error('Failed');
+      });
+      emitChange({removedFiles: ['foo']});
+      await expect(
+        deltaCalculator.getDelta({reset: false, shallow: false}),
+      ).rejects.toThrow('Failed');
+
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[1][0]).toEqual(
+        traverseDependencies.mock.calls[0][0],
+      );
+      expect(traverseDependencies.mock.calls[1][0]).not.toContain(p('/foo'));
+    });
+
+    test('revisits invalidated modules in the next build if a build fails', async () => {
+      getInvalidatedModules.mockReturnValueOnce([p('/foo')]);
+      traverseDependencies.mockRejectedValueOnce(new Error('Failed'));
+      emitChange({addedFiles: ['foo.ios.js']});
+      await expect(
+        deltaCalculator.getDelta({reset: false, shallow: false}),
+      ).rejects.toThrow('Failed');
+
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[1][0]).toEqual([p('/foo')]);
+    });
+
+    test.each([
+      ['succeeds', [p('/new')]],
+      ['fails', [p('/bar')]],
+    ])(
+      'revisits what is invalidated during a build that %s in the next build',
+      async (outcome, expected) => {
+        // The build resolves the dependencies of a new module, which a change
+        // invalidates before the build adds the module to the graph.
+        getInvalidatedModules
+          .mockReturnValueOnce(null)
+          .mockReturnValueOnce([p('/new')]);
+        /* $FlowFixMe[incompatible-type] Error exposed after fixing this typing
+         * unsoundness in flow */
+        traverseDependencies.mockImplementationOnce(async function <T>(
+          this: GraphType<T>,
+        ): Promise<Result<T>> {
+          emitChange({addedFiles: ['new.ios.js']});
+          if (outcome === 'fails') {
+            throw new Error('Failed');
+          }
+          // $FlowFixMe[incompatible-type] A module of any output
+          this.dependencies.set(p('/new'), {...quxModule, path: p('/new')});
+          return noChange;
+        });
+        emitChange({modifiedFiles: ['bar']});
+        const build = deltaCalculator.getDelta({reset: false, shallow: false});
+        await (outcome === 'fails'
+          ? expect(build).rejects.toThrow('Failed')
+          : build);
+
+        traverseDependencies.mockResolvedValueOnce(noChange);
+        await deltaCalculator.getDelta({reset: false, shallow: false});
+
+        expect(traverseDependencies.mock.calls[1][0]).toEqual(expected);
+      },
+    );
   });
 });

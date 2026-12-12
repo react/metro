@@ -174,12 +174,29 @@ export type AllowOptionalDependencies =
   boolean | AllowOptionalDependenciesWithOptions;
 
 // Canonical paths whose addition or removal (`existence`) or modification
-// (`content`) can change a resolution's result, and every Haste name it looked
-// up, found or not (`haste`). `haste` is null if there were none, which is
-// always so when no file can have a Haste name.
-export type ResolutionObservations = Readonly<{
+// (`content`) can change the answer to a lookup, as the lookup records them.
+export type LookupObservations = Readonly<{
   existence: Set<string>,
   content: Set<string>,
+}>;
+
+// What one lookup observed, once it is made. Shared by every resolution that
+// made the same lookup between two change events. Most lookups observe only
+// the existence of one path, and are that path.
+export type ObservedLookup = string | ObservedPaths;
+
+// What a lookup observed, unless that was only one path's existence.
+export type ObservedPaths = Readonly<{
+  existence: ReadonlyArray<string>,
+  content: ReadonlyArray<string>,
+}>;
+
+// What a resolution observed, as it records: the lookups it made, which may
+// repeat, and every Haste name it looked up, found or not (`haste`). `haste` is
+// null if there were none, which is always so when no file can have a Haste
+// name.
+export type ResolutionObservations = Readonly<{
+  lookups: Array<ObservedLookup>,
   haste: ?Set<string>,
 }>;
 
@@ -187,8 +204,6 @@ export type BundlerResolution =
   | Readonly<{
       type: 'sourceFile',
       filePath: string,
-      // Set if `resolver.unstable_incrementalResolution` is enabled.
-      unstable_observations?: ResolutionObservations,
     }>
   | Readonly<{
       type: 'virtualModule',
@@ -201,8 +216,6 @@ export type BundlerResolution =
       source: Buffer,
       /** SHA-1 of `source`. */
       sha1: string,
-      // Set if `resolver.unstable_incrementalResolution` is enabled.
-      unstable_observations?: ResolutionObservations,
     }>;
 
 export type Options<T = MixedOutput> = Readonly<{

@@ -76,13 +76,12 @@ type Options = Readonly<{
     [platform: string]: ReadonlyArray<string>,
   }>,
   unstable_enablePackageExports: boolean,
-  unstable_incrementalResolution: boolean,
   unstable_resolveExportsFromPackageRoot: boolean,
 }>;
 
 // Same shape for every record, to keep lookups monomorphic.
-function createObservations(): {...ResolutionObservations} {
-  return {existence: new Set(), content: new Set(), haste: null};
+export function createObservations(): {...ResolutionObservations} {
+  return {lookups: [], haste: null};
 }
 
 // Most resolutions never consult Haste, so the set is created on demand.
@@ -102,8 +101,12 @@ export class ModuleResolver {
   _options: Options;
   // A module representing the project root, used as the origin when resolving `emptyModulePath`.
   _projectRootFakeModulePath: string;
-  // An empty module, the result of resolving `emptyModulePath` from the project root.
-  _cachedEmptyModule: ?BundlerResolution;
+  // An empty module, the result of resolving `emptyModulePath` from the project
+  // root, with what resolving it observed.
+  _cachedEmptyModule: ?{
+    resolution: BundlerResolution,
+    observations: ResolutionObservations,
+  };
   _isResolvingEmptyModule: boolean = false;
 
   constructor(options: Options) {
@@ -112,7 +115,9 @@ export class ModuleResolver {
     this._projectRootFakeModulePath = path.join(projectRoot, '_');
   }
 
-  _getEmptyModule(): BundlerResolution {
+  _getEmptyModule(
+    observations: ?{...ResolutionObservations},
+  ): BundlerResolution {
     let emptyModule = this._cachedEmptyModule;
     if (!emptyModule) {
       const {emptyModulePath} = this._options;
@@ -124,41 +129,56 @@ export class ModuleResolver {
         );
       }
       this._isResolvingEmptyModule = true;
+      const recorded = createObservations();
       try {
-        emptyModule = this.resolveDependency(
-          this._projectRootFakeModulePath,
-          {
-            data: {
-              asyncType: null,
-              isESMImport: false,
-              key: emptyModulePath,
-              locs: [],
+        emptyModule = {
+          resolution: this.resolveDependency(
+            this._projectRootFakeModulePath,
+            {
+              data: {
+                asyncType: null,
+                isESMImport: false,
+                key: emptyModulePath,
+                locs: [],
+              },
+              name: emptyModulePath,
             },
-            name: emptyModulePath,
-          },
-          false,
-          null,
-          /* resolverOptions */ {dev: false},
-        );
+            false,
+            null,
+            /* resolverOptions */ {dev: false},
+            recorded,
+          ),
+          observations: recorded,
+        };
       } finally {
         this._isResolvingEmptyModule = false;
       }
       this._cachedEmptyModule = emptyModule;
     }
-    return emptyModule;
+    // The empty module's resolution is cached, so add what it observed.
+    // `metro-resolver` doesn't consult Haste for it, but a custom resolver may.
+    if (observations != null) {
+      const emptyObservations = emptyModule.observations;
+      observations.lookups.push(...emptyObservations.lookups);
+      for (const name of emptyObservations.haste ?? []) {
+        addHasteName(observations, name);
+      }
+    }
+    return emptyModule.resolution;
   }
 
+  /**
+   * Resolves a dependency, recording what it observes into `observations` if
+   * given.
+   */
   resolveDependency(
     originModulePath: string,
     dependency: TransformResultDependency,
     allowHaste: boolean,
     platform: string | null,
     resolverOptions: ResolverInputOptions,
+    observations?: ?{...ResolutionObservations},
   ): BundlerResolution {
-    const observations = this._options.unstable_incrementalResolution
-      ? createObservations()
-      : null;
-
     try {
       const result = this._resolve(
         originModulePath,
@@ -278,28 +298,21 @@ export class ModuleResolver {
         dev: resolverOptions.dev,
         disableHierarchicalLookup,
         extraNodeModules,
-        fileSystemLookup:
-          observations == null
-            ? fileSystemLookup
-            : filePath => fileSystemLookup(filePath, observations),
-        getPackage:
-          observations == null
-            ? getPackage
-            : packageJsonPath => getPackage(packageJsonPath, observations),
-        getPackageForModule:
-          observations == null
-            ? getPackageForModule
-            : absolutePath => getPackageForModule(absolutePath, observations),
+        // Capabilities are wrapped, so that more arguments from a custom
+        // resolver (e.g. through `Array.prototype.map`) aren't taken for
+        // observations.
+        fileSystemLookup: filePath => fileSystemLookup(filePath, observations),
+        getPackage: packageJsonPath =>
+          getPackage(packageJsonPath, observations),
+        getPackageForModule: absolutePath =>
+          getPackageForModule(absolutePath, observations),
         isESMImport: dependency.data.isESMImport,
         mainFields,
         nodeModulesPaths,
         originModulePath,
         preferNativePlatform,
-        resolveAsset:
-          observations == null
-            ? resolveAsset
-            : (dirPath, assetName, extension) =>
-                resolveAsset(dirPath, assetName, extension, observations),
+        resolveAsset: (dirPath, assetName, extension) =>
+          resolveAsset(dirPath, assetName, extension, observations),
         // Recorded by name, found or not: lookups fall back across platforms
         resolveHasteModule: (name: string) => {
           observeHasteName?.(name);
@@ -333,46 +346,15 @@ export class ModuleResolver {
   ): BundlerResolution {
     switch (resolution.type) {
       case 'sourceFile':
-        return observations == null
-          ? resolution
-          : {
-              filePath: resolution.filePath,
-              type: 'sourceFile',
-              unstable_observations: observations,
-            };
+        return resolution;
       case 'assetFiles':
         // FIXME: we should forward ALL the paths/metadata,
         // not just an arbitrary item!
         const arbitrary = getArrayLowestItem(resolution.filePaths);
         invariant(arbitrary != null, 'invalid asset resolution');
-        return observations == null
-          ? {filePath: arbitrary, type: 'sourceFile'}
-          : {
-              filePath: arbitrary,
-              type: 'sourceFile',
-              unstable_observations: observations,
-            };
+        return {filePath: arbitrary, type: 'sourceFile'};
       case 'empty':
-        const emptyModule = this._getEmptyModule();
-        if (observations == null) {
-          return emptyModule;
-        }
-        // The empty module's resolution is cached, so merge in what it observed.
-        // `metro-resolver` doesn't consult Haste for it, but a custom resolver
-        // may.
-        const emptyObservations = emptyModule.unstable_observations;
-        if (emptyObservations != null) {
-          for (const canonicalPath of emptyObservations.existence) {
-            observations.existence.add(canonicalPath);
-          }
-          for (const canonicalPath of emptyObservations.content) {
-            observations.content.add(canonicalPath);
-          }
-          for (const name of emptyObservations.haste ?? []) {
-            addHasteName(observations, name);
-          }
-        }
-        return {...emptyModule, unstable_observations: observations};
+        return this._getEmptyModule(observations);
       case 'virtualModule':
         if (!this._options.unstable_allowVirtualModules) {
           throw new Error(
@@ -393,15 +375,12 @@ export class ModuleResolver {
           typeof resolution.source === 'string'
             ? Buffer.from(resolution.source, 'utf8')
             : resolution.source;
-        const virtualModule = {
+        return {
           type: 'virtualModule' as const,
           filePath: deriveVirtualModulePath(virtualPath),
           source,
           sha1: crypto.createHash('sha1').update(source).digest('hex'),
         };
-        return observations == null
-          ? virtualModule
-          : {...virtualModule, unstable_observations: observations};
       default:
         resolution.type as empty;
         throw new Error('invalid type');

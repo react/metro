@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {GetInvalidatedModules} from './DeltaBundler/DeltaCalculator';
 import type {
   DeltaResult,
   Graph,
@@ -51,12 +52,16 @@ export type DeltaBundlerOptions<T> = Readonly<{
   // graphs still hold at the released paths. A graph releases the modules that
   // its failed updates transformed once it commits an update or ends.
   onModulesReleased?: ?(released: ReleasedModules<T>) => void,
+  // Called by each graph built with `buildGraph`, with every event from
+  // `changeEventSource`.
+  unstable_getInvalidatedModules?: ?GetInvalidatedModules,
 }>;
 
 export default class DeltaBundler<T = MixedOutput> {
   _changeEventSource: EventEmitter;
   _deltaCalculators: Map<Graph<T>, DeltaCalculator<T>> = new Map();
   readonly #onModulesReleased: ?(released: ReleasedModules<T>) => void;
+  readonly #getInvalidatedModules: ?GetInvalidatedModules;
   // The paths each live graph has transformed since it last committed an
   // update, recorded only if `onModulesReleased` is set.
   #transformedPaths: Map<Graph<T>, Set<string>> = new Map();
@@ -67,6 +72,7 @@ export default class DeltaBundler<T = MixedOutput> {
   ) {
     this._changeEventSource = changeEventSource;
     this.#onModulesReleased = options?.onModulesReleased;
+    this.#getInvalidatedModules = options?.unstable_getInvalidatedModules;
   }
 
   end(): void {
@@ -118,6 +124,7 @@ export default class DeltaBundler<T = MixedOutput> {
       this.#onModulesReleased == null
         ? options
         : {...options, transform: recordingTransform},
+      this.#getInvalidatedModules,
     );
 
     try {

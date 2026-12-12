@@ -14,6 +14,7 @@ import type {ReleasedModules} from './DeltaBundler/types';
 import type {TransformOptions} from './DeltaBundler/Worker';
 import type {DynamicRoot} from './lib/dynamicRoots';
 import type {ConfigT} from 'metro-config';
+import type {ChangeEvent} from 'metro-file-map';
 import type EventEmitter from 'node:events';
 
 import Transformer from './DeltaBundler/Transformer';
@@ -60,6 +61,15 @@ export default class Bundler {
 
   getWatcher(): EventEmitter {
     return this._depGraph.getWatcher();
+  }
+
+  /**
+   * See `DependencyGraph.unstable_getInvalidatedModules`.
+   */
+  unstable_getInvalidatedModules(
+    changeEvent: ChangeEvent,
+  ): ?ReadonlySet<string> {
+    return this._depGraph.unstable_getInvalidatedModules(changeEvent);
   }
 
   async end(): Promise<void> {
