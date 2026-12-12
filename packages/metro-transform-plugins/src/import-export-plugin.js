@@ -24,6 +24,7 @@ import type {
   SourceLocation,
   SourceLocation as BabelNodeSourceLocation,
   Statement,
+  StringLiteral,
 } from '@babel/types';
 // Type only dependency. This is not a runtime dependency
 // eslint-disable-next-line import/no-extraneous-dependencies
@@ -179,6 +180,44 @@ export default function importExportPlugin({
   const {isDeclaration, isVariableDeclaration} = t;
 
   /**
+   * Evaluates 'm' where it's placed, giving its export `name`, or its namespace
+   * if `name` is null.
+   */
+  function createDeferredImport(
+    source: StringLiteral,
+    name: ?string,
+    loc: ?SourceLocation,
+    state: State,
+  ): Expression {
+    const {importAll, importDefault, resolve} = state.opts;
+    const callee =
+      name == null ? importAll : name === 'default' ? importDefault : 'require';
+    const call = t.callExpression(t.identifier(callee), [
+      resolvePath(t.cloneNode(source, true, true), resolve),
+    ]);
+    // Resolve as the declaration, while source maps point to this use.
+    // $FlowFixMe[prop-missing] Read by collectDependencies
+    call.METRO_INLINE_REQUIRES_INIT_LOC = loc;
+    return callee === 'require'
+      ? t.memberExpression(call, t.identifier(nullthrows(name)))
+      : call;
+  }
+
+  function exportDeferred(
+    remote: string,
+    value: Expression,
+    loc: ?SourceLocation,
+    state: State,
+  ): void {
+    state.deferredExports.push(
+      withLocation(
+        exportDeferredTemplate({REMOTE: t.stringLiteral(remote), VALUE: value}),
+        loc,
+      ),
+    );
+  }
+
+  /**
    * Lowers `import defer * as ns from 'm'` so that using `ns` evaluates 'm': each
    * reference becomes `importAll('m')`, and each export of `ns` a getter.
    */
@@ -197,27 +236,13 @@ export default function importExportPlugin({
     }
 
     binding.referencePaths.forEach(reference => {
-      const value = t.callExpression(t.identifier(state.opts.importAll), [
-        resolvePath(t.cloneNode(source, true, true), state.opts.resolve),
-      ]);
-      // Resolve as the import declaration, while source maps point to this use.
-      // $FlowFixMe[prop-missing] Read by collectDependencies
-      value.METRO_INLINE_REQUIRES_INIT_LOC = loc;
-
+      const value = createDeferredImport(source, null, loc, state);
       const parent = nullthrows(reference.parentPath);
       if (parent.isExportSpecifier() || parent.isExportDefaultDeclaration()) {
         const {exported} = parent.node;
         const remote =
           exported?.type === 'StringLiteral' ? exported.value : exported?.name;
-        state.deferredExports.push(
-          withLocation(
-            exportDeferredTemplate({
-              REMOTE: t.stringLiteral(remote ?? 'default'),
-              VALUE: value,
-            }),
-            parent.node.loc,
-          ),
-        );
+        exportDeferred(remote ?? 'default', value, parent.node.loc, state);
         parent.remove();
       } else {
         reference.replaceWith(value);
@@ -326,6 +351,15 @@ export default function importExportPlugin({
               throw path.buildCodeFrameError<$FlowFixMe>(
                 'Module string names are not supported',
               );
+            }
+
+            // $FlowFixMe[prop-missing] Set by parsers that support `export defer`
+            if (path.node.phase === 'defer') {
+              const source = nullthrows(path.node.source);
+              const name = s.type === 'ExportSpecifier' ? s.local.name : null;
+              const value = createDeferredImport(source, name, loc, state);
+              exportDeferred(remote.name, value, loc, state);
+              return;
             }
 
             if (s.type === 'ExportNamespaceSpecifier') {
