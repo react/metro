@@ -3518,6 +3518,43 @@ function dep(name: string): TransformResultDependency {
           resolver.resolve(p('/root/index.js'), dep('./a'));
           expect(read).toEqual(['included', 'excluded']);
         });
+
+        test.each([[false], [true]])(
+          'can look paths up through `map` (incremental: %p)',
+          async unstable_incrementalResolution => {
+            setMockFileSystem(files);
+            const found: Array<unknown> = [];
+            resolver = await createResolver(
+              {
+                resolver: {
+                  blockList: [/excluded/],
+                  unstable_incrementalResolution,
+                  resolveRequest: (context, moduleName, platform) => {
+                    const paths = ['included', 'excluded'].map(name =>
+                      p(`/root/${name}/package.json`),
+                    );
+                    found.push(
+                      ...paths.map(context.fileSystemLookup).map(r => r.exists),
+                      ...paths
+                        .map(context.getPackageForModule)
+                        .map(pkg => pkg?.packageRelativePath),
+                    );
+                    return context.resolveRequest(
+                      context,
+                      moduleName,
+                      platform,
+                    );
+                  },
+                },
+              },
+              'ios',
+            );
+            expect(resolver.resolve(p('/root/index.js'), dep('./a'))).toEqual(
+              expect.objectContaining({filePath: p('/root/a.js')}),
+            );
+            expect(found).toEqual([true, false, 'package.json', undefined]);
+          },
+        );
       });
 
       describe('Haste names', () => {
