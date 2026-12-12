@@ -11,6 +11,7 @@
 
 import type {
   BundlerResolution,
+  LookupObservations,
   ResolutionObservations,
   TransformResultDependency,
 } from '../DeltaBundler/types';
@@ -223,7 +224,7 @@ export default class DependencyGraph extends EventEmitter {
 
   _getClosestPackage(
     absoluteModulePath: string,
-    observations?: ?ResolutionObservations,
+    observations?: ?LookupObservations,
   ): ?{packageJsonPath: string, packageRelativePath: string} {
     const result = this._fileSystem.hierarchicalLookup(
       absoluteModulePath,

@@ -81,7 +81,7 @@ type Options = Readonly<{
 
 // Same shape for every record, to keep lookups monomorphic.
 export function createObservations(): {...ResolutionObservations} {
-  return {existence: new Set(), content: new Set(), haste: null};
+  return {lookups: [], haste: null};
 }
 
 // Most resolutions never consult Haste, so the set is created on demand.
@@ -159,12 +159,7 @@ export class ModuleResolver {
     // `metro-resolver` doesn't consult Haste for it, but a custom resolver may.
     if (observations != null) {
       const emptyObservations = emptyModule.observations;
-      for (const canonicalPath of emptyObservations.existence) {
-        observations.existence.add(canonicalPath);
-      }
-      for (const canonicalPath of emptyObservations.content) {
-        observations.content.add(canonicalPath);
-      }
+      observations.lookups.push(...emptyObservations.lookups);
       for (const name of emptyObservations.haste ?? []) {
         addHasteName(observations, name);
       }
