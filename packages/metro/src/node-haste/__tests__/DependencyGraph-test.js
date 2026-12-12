@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {ResolutionObservations} from '../../DeltaBundler/types';
 import type {CreateModuleResolverOptions} from '../DependencyGraph/createModuleResolver';
 import type {ConfigT} from 'metro-config';
 import type {ChangeEvent} from 'metro-file-map';
@@ -176,15 +177,20 @@ describe('DependencyGraph', () => {
         hasteMap: null,
         dependencyPlugin: null,
       });
-      resolveDependency = jest.fn(() => ({
-        type: 'sourceFile',
-        filePath: '/foo.js',
-        unstable_observations: {
-          existence: new Set(['foo.js', 'foo.ios.js']),
-          content: new Set<string>(),
-          haste: null,
+      resolveDependency = jest.fn(
+        (
+          originModulePath,
+          dependency,
+          allowHaste,
+          platform,
+          resolverOptions,
+          observations: ?{...ResolutionObservations},
+        ) => {
+          observations?.existence.add('foo.js');
+          observations?.existence.add('foo.ios.js');
+          return {type: 'sourceFile', filePath: '/foo.js'};
         },
-      }));
+      );
       mockCreateModuleResolver.mockReturnValue({resolveDependency});
     });
 
