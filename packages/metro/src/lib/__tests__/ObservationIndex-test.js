@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {ObservedLookup} from '../../DeltaBundler/types';
 import type {ObservationRecord, ObservedChanges} from '../ObservationIndex';
 import type {ChangeEvent} from 'metro-file-map';
 
@@ -17,15 +18,13 @@ import {HastePlugin} from 'metro-file-map';
 import path from 'node:path';
 
 function record({
-  existence = [],
-  content = [],
+  lookups = [],
   haste,
 }: {
-  existence?: ReadonlyArray<string>,
-  content?: ReadonlyArray<string>,
+  lookups?: ReadonlyArray<ObservedLookup>,
   haste?: ReadonlyArray<string>,
 }): ObservationRecord {
-  return {existence, content, haste: haste ?? null};
+  return {lookups, haste: haste ?? null};
 }
 
 function changes({
@@ -49,16 +48,13 @@ describe('ObservationIndex', () => {
 
   beforeEach(() => {
     index = new ObservationIndex();
-    index.set('existence', record({existence: ['a.ios.js', 'node_modules']}));
-    // As a resolver records them, with several kinds of observation each
+    // Lookups that observed one path's existence, given as the path
+    index.set('existence', record({lookups: ['a.ios.js', 'node_modules']}));
     index.set(
       'content',
-      record({existence: ['b.ios.js'], content: ['link', 'dir']}),
+      record({lookups: [{existence: ['b.ios.js'], content: ['link', 'dir']}]}),
     );
-    index.set(
-      'haste',
-      record({existence: ['c.ios.js'], haste: ['Foo', 'Baz']}),
-    );
+    index.set('haste', record({lookups: ['c.ios.js'], haste: ['Foo', 'Baz']}));
   });
 
   test.each([
@@ -86,8 +82,17 @@ describe('ObservationIndex', () => {
     expect(index.getInvalidated(changes(given))).toEqual(new Set(expected));
   });
 
+  test('invalidates every key holding a shared lookup', () => {
+    const shared = {existence: ['d.js', 'e.js'], content: []};
+    index.set('one', record({lookups: [shared]}));
+    index.set('two', record({lookups: ['f.js', shared]}));
+    expect(index.getInvalidated(changes({addedOrRemoved: ['e.js']}))).toEqual(
+      new Set(['one', 'two']),
+    );
+  });
+
   test('replaces, and forgets, what a key observed', () => {
-    index.set('existence', record({existence: ['b.js']}));
+    index.set('existence', record({lookups: ['b.js']}));
     expect(
       index.getInvalidated(changes({addedOrRemoved: ['a.ios.js']})),
     ).toEqual(new Set());
