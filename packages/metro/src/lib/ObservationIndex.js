@@ -15,6 +15,14 @@ import type {ChangeEvent, HastePlugin} from 'metro-file-map';
 import {getPluginChanges} from 'metro-file-map';
 import path from 'node:path';
 
+// What a key observed, in the buckets of `ResolutionObservations`, each
+// without duplicates.
+type ObservationRecord = Readonly<{
+  existence: ReadonlyArray<string>,
+  content: ReadonlyArray<string>,
+  haste: ?ReadonlyArray<string>,
+}>;
+
 /**
  * A batch of file system changes by canonical path, grouped by what each can
  * invalidate.
@@ -91,14 +99,18 @@ export function getObservedChanges(
  * removals, `content` also by modifications, and `haste` by names whose lookup
  * changed.
  *
- * This implementation keeps each key's record as given and scans them for
+ * This implementation keeps each key's record as arrays and scans them for
  * every batch, which is simple to keep correct, not fast.
  */
 export default class ObservationIndex<K> {
-  readonly #records: Map<K, ResolutionObservations> = new Map();
+  readonly #records: Map<K, ObservationRecord> = new Map();
 
-  set(key: K, record: ResolutionObservations): void {
-    this.#records.set(key, record);
+  set(key: K, {existence, content, haste}: ResolutionObservations): void {
+    this.#records.set(key, {
+      existence: Array.from(existence),
+      content: Array.from(content),
+      haste: haste == null ? null : Array.from(haste),
+    });
   }
 
   delete(key: K): void {
@@ -117,7 +129,7 @@ export default class ObservationIndex<K> {
 }
 
 function recordIsInvalidated(
-  record: ResolutionObservations,
+  record: ObservationRecord,
   {addedOrRemoved, modified, hasteNames}: ObservedChanges,
 ): boolean {
   for (const canonicalPath of record.existence) {
