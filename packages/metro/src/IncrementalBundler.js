@@ -21,13 +21,14 @@ import type {ConfigT} from 'metro-config';
 
 import Bundler from './Bundler';
 import DeltaBundler from './DeltaBundler';
+import {sharesTransformResults} from './DeltaBundler/Transformer';
 import ResourceNotFoundError from './IncrementalBundler/ResourceNotFoundError';
 import getGraphId from './lib/getGraphId';
 import getPrependedScripts from './lib/getPrependedScripts';
 import * as transformHelpers from './lib/transformHelpers';
-import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export opaque type RevisionId: string = string;
 
@@ -41,11 +42,11 @@ type OtherOptions = Readonly<{
 
 export type GraphRevision = {
   // Identifies the last computed revision.
-  +id: RevisionId,
-  +date: Date,
-  +graphId: GraphId,
-  +graph: OutputGraph,
-  +prepend: ReadonlyArray<Module<>>,
+  readonly id: RevisionId,
+  readonly date: Date,
+  readonly graphId: GraphId,
+  readonly graph: OutputGraph,
+  readonly prepend: ReadonlyArray<Module<>>,
 };
 
 export type IncrementalBundlerOptions = Readonly<{
@@ -74,7 +75,16 @@ export default class IncrementalBundler {
   constructor(config: ConfigT, options?: IncrementalBundlerOptions) {
     this._config = config;
     this._bundler = new Bundler(config, options);
-    this._deltaBundler = new DeltaBundler(this._bundler.getWatcher());
+    this._deltaBundler = new DeltaBundler(this._bundler.getWatcher(), {
+      onModulesReleased: sharesTransformResults(config)
+        ? released => this._bundler.releaseSharedTransformResults(released)
+        : null,
+      unstable_getInvalidatedModules: config.resolver
+        .unstable_incrementalResolution
+        ? changeEvent =>
+            this._bundler.unstable_getInvalidatedModules(changeEvent)
+        : null,
+    });
   }
 
   async end(): Promise<void> {
@@ -199,7 +209,10 @@ export default class IncrementalBundler {
       shallow: false,
       lazy: false,
     },
-  ): Promise<{+graph: OutputGraph, +prepend: ReadonlyArray<Module<>>}> {
+  ): Promise<{
+    readonly graph: OutputGraph,
+    readonly prepend: ReadonlyArray<Module<>>,
+  }> {
     const graph = await this.buildGraphForEntries(
       [entryFile],
       transformOptions,
@@ -346,17 +359,19 @@ export default class IncrementalBundler {
     await Promise.all(
       absoluteEntryFiles.map(
         (entryFile: string) =>
-          new Promise((resolve: void => void, reject: unknown => unknown) => {
-            // This should throw an error if the file doesn't exist.
-            // Using this instead of fs.exists to account for SimLinks.
-            fs.realpath(entryFile, err => {
-              if (err) {
-                reject(new ResourceNotFoundError(entryFile));
-              } else {
-                resolve();
-              }
-            });
-          }),
+          new Promise(
+            (resolve: () => void, reject: (reason: unknown) => unknown) => {
+              // This should throw an error if the file doesn't exist.
+              // Using this instead of fs.exists to account for SimLinks.
+              fs.realpath(entryFile, err => {
+                if (err) {
+                  reject(new ResourceNotFoundError(entryFile));
+                } else {
+                  resolve();
+                }
+              });
+            },
+          ),
       ),
     );
 

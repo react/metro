@@ -10,9 +10,16 @@
  */
 
 import type {NodePath, Scope} from '@babel/traverse';
-import type {Node as BabelNode, Program} from '@babel/types';
+import type {
+  Identifier,
+  JSXIdentifier,
+  JSXMemberExpression,
+  JSXNamespacedName,
+  Node,
+  Program,
+} from '@babel/types';
 
-import traverse from '@babel/traverse';
+import {traverse} from '@babel/core';
 import nullthrows from 'nullthrows';
 
 export type Options = {
@@ -20,16 +27,16 @@ export type Options = {
 };
 
 export default function normalizePseudoglobals(
-  ast: BabelNode,
+  ast: Node,
   options?: Options,
 ): ReadonlyArray<string> {
   const reservedNames = new Set<
     | void
     | string
-    | BabelNodeIdentifier
-    | BabelNodeJSXIdentifier
-    | BabelNodeJSXMemberExpression
-    | BabelNodeJSXNamespacedName,
+    | Identifier
+    | JSXIdentifier
+    | JSXMemberExpression
+    | JSXNamespacedName,
   >(options?.reservedNames ?? []);
   const renamedParamNames = [];
   traverse(ast, {
@@ -42,6 +49,7 @@ export default function normalizePseudoglobals(
         return;
       }
 
+      // $FlowFixMe[incompatible-type]
       const pseudoglobals: Array<string> = params
         .map(path => path.node.name)
         // $FlowFixMe[incompatible-type] Flow error uncovered by typing Babel more strictly

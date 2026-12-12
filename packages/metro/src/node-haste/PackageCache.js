@@ -9,117 +9,88 @@
  * @oncall react_native
  */
 
-import Package from './Package';
+import type {ResolutionObservations} from '../DeltaBundler/types';
+import type {PackageJson} from 'metro-resolver/private/types';
 
-type GetClosestPackageFn = (absoluteFilePath: string) => ?{
+import {readFileSync} from 'node:fs';
+import {dirname} from 'node:path';
+
+type GetClosestPackageFn = (
+  absoluteFilePath: string,
+  observations?: ?ResolutionObservations,
+) => ?{
   packageJsonPath: string,
   packageRelativePath: string,
 };
 
+type ReadPackageJsonFn = (absolutePackageJsonPath: string) => PackageJson;
+
+const readPackageJsonSync: ReadPackageJsonFn = absolutePackageJsonPath =>
+  JSON.parse(readFileSync(absolutePackageJsonPath, 'utf8'));
+
+type PackageForModule = Readonly<{
+  packageJson: PackageJson,
+  rootPath: string,
+  packageRelativePath: string,
+}>;
+
 export class PackageCache {
-  _getClosestPackage: GetClosestPackageFn;
-  _packageCache: {
-    [filePath: string]: Package,
-    __proto__: null,
-    ...
-  };
-  // Cache for "closest package.json" queries by module path.
-  _packagePathAndSubpathByModulePath: {
-    [filePath: string]: ?{
-      packageJsonPath: string,
-      packageRelativePath: string,
+  #getClosestPackage: GetClosestPackageFn;
+  #readPackageJson: ReadPackageJsonFn;
+  #packageCache: Map<
+    string,
+    {
+      rootPath: string,
+      packageJson: PackageJson,
     },
-    __proto__: null,
-    ...
-  };
-  // The inverse of _packagePathByModulePath.
-  _modulePathsByPackagePath: {
-    [filePath: string]: Set<string>,
-    __proto__: null,
-    ...
-  };
+  >;
 
-  constructor(options: {getClosestPackage: GetClosestPackageFn, ...}) {
-    this._getClosestPackage = options.getClosestPackage;
-    this._packageCache = Object.create(null);
-    this._packagePathAndSubpathByModulePath = Object.create(null);
-    this._modulePathsByPackagePath = Object.create(null);
+  constructor(options: {
+    getClosestPackage: GetClosestPackageFn,
+    readPackageJson?: ReadPackageJsonFn,
+    ...
+  }) {
+    this.#getClosestPackage = options.getClosestPackage;
+    this.#readPackageJson = options.readPackageJson ?? readPackageJsonSync;
+    this.#packageCache = new Map();
   }
 
-  getPackage(filePath: string): Package {
-    if (!this._packageCache[filePath]) {
-      this._packageCache[filePath] = new Package({
-        file: filePath,
-      });
-    }
-    return this._packageCache[filePath];
-  }
-
-  getPackageOf(
-    absoluteModulePath: string,
-  ): ?{pkg: Package, packageRelativePath: string} {
-    let packagePathAndSubpath =
-      this._packagePathAndSubpathByModulePath[absoluteModulePath];
-    if (
-      packagePathAndSubpath &&
-      this._packageCache[packagePathAndSubpath.packageJsonPath]
-    ) {
-      return {
-        pkg: this._packageCache[packagePathAndSubpath.packageJsonPath],
-        packageRelativePath: packagePathAndSubpath.packageRelativePath,
+  getPackage(filePath: string): Readonly<{
+    rootPath: string,
+    packageJson: PackageJson,
+  }> {
+    let cached = this.#packageCache.get(filePath);
+    if (cached == null) {
+      cached = {
+        rootPath: dirname(filePath),
+        packageJson: this.#readPackageJson(filePath),
       };
+      this.#packageCache.set(filePath, cached);
     }
+    return cached;
+  }
 
-    packagePathAndSubpath = this._getClosestPackage(absoluteModulePath);
-    if (!packagePathAndSubpath) {
+  /**
+   * The closest package is looked up on every call rather than remembered per
+   * module path. Only the parsed contents of each `package.json` are cached.
+   */
+  getPackageForModule(
+    absoluteModulePath: string,
+    observations?: ?ResolutionObservations,
+  ): ?PackageForModule {
+    const closest = this.#getClosestPackage(absoluteModulePath, observations);
+    if (closest == null) {
       return null;
     }
-
-    const packagePath = packagePathAndSubpath.packageJsonPath;
-
-    this._packagePathAndSubpathByModulePath[absoluteModulePath] =
-      packagePathAndSubpath;
-    const modulePaths =
-      this._modulePathsByPackagePath[packagePath] ?? new Set();
-    modulePaths.add(absoluteModulePath);
-    this._modulePathsByPackagePath[packagePath] = modulePaths;
-
+    const pkg = this.getPackage(closest.packageJsonPath);
     return {
-      pkg: this.getPackage(packagePath),
-      packageRelativePath: packagePathAndSubpath.packageRelativePath,
+      packageJson: pkg.packageJson,
+      packageRelativePath: closest.packageRelativePath,
+      rootPath: pkg.rootPath,
     };
   }
 
   invalidate(filePath: string) {
-    if (this._packageCache[filePath]) {
-      this._packageCache[filePath].invalidate();
-      delete this._packageCache[filePath];
-    }
-    const packagePathAndSubpath =
-      this._packagePathAndSubpathByModulePath[filePath];
-    if (packagePathAndSubpath) {
-      // filePath is a module inside a package.
-      const packagePath = packagePathAndSubpath.packageJsonPath;
-      delete this._packagePathAndSubpathByModulePath[filePath];
-      // This change doesn't invalidate any cached "closest package.json"
-      // queries for the package's other modules. Clean up only this module.
-      const modulePaths = this._modulePathsByPackagePath[packagePath];
-      if (modulePaths) {
-        modulePaths.delete(filePath);
-        if (modulePaths.size === 0) {
-          delete this._modulePathsByPackagePath[packagePath];
-        }
-      }
-    }
-    if (this._modulePathsByPackagePath[filePath]) {
-      // filePath is a package. This change invalidates all cached "closest
-      // package.json" queries for modules inside this package.
-      const modulePaths = this._modulePathsByPackagePath[filePath];
-      for (const modulePath of modulePaths) {
-        delete this._packagePathAndSubpathByModulePath[modulePath];
-      }
-      modulePaths.clear();
-      delete this._modulePathsByPackagePath[filePath];
-    }
+    this.#packageCache.delete(filePath);
   }
 }

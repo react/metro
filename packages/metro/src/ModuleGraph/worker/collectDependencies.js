@@ -8,26 +8,31 @@
  * @format
  */
 
-import type {ReadonlySourceLocation} from '../../shared/types';
-import type {NodePath} from '@babel/traverse';
-import type {
-  CallExpression,
-  File as BabelNodeFile,
-  Identifier,
-  StringLiteral,
-} from '@babel/types';
 import type {
   AllowOptionalDependencies,
   AsyncDependencyType,
-} from 'metro/private/DeltaBundler/types';
+} from '../../DeltaBundler/types';
+import type {ReadonlySourceLocation} from '../../shared/types';
+import type {NodePath} from '@babel/traverse';
+import type {
+  ArgumentPlaceholder,
+  CallExpression,
+  Expression,
+  File,
+  Identifier,
+  Node,
+  Program,
+  SpreadElement,
+  StringLiteral,
+} from '@babel/types';
 
+import {traverse} from '@babel/core';
 import generate from '@babel/generator';
 import template from '@babel/template';
-import traverse from '@babel/traverse';
 import * as types from '@babel/types';
 import {isImport, isProgram} from '@babel/types';
-import crypto from 'crypto';
 import invariant from 'invariant';
+import crypto from 'node:crypto';
 import nullthrows from 'nullthrows';
 
 type ImportDependencyOptions = Readonly<{
@@ -55,8 +60,14 @@ export type RequireContextParams = Readonly<{
 }>;
 
 export type ImportBinding =
-  | {type: 'default'}
-  | {type: 'named', name: string, as?: string}
+  | {type: 'unused'}
+  | {type: 'default', onlyUsedBy?: ReadonlyArray<string>}
+  | {
+      type: 'named',
+      name: string,
+      as?: string,
+      onlyUsedBy?: ReadonlyArray<string>,
+    }
   | {type: 'namespace'}
   | {type: 'sideEffectOnly'};
 
@@ -98,6 +109,7 @@ export type MutableInternalDependency = {
 export type InternalDependency = Readonly<MutableInternalDependency>;
 
 export type State = {
+  analyzeImportUsage: boolean,
   asyncRequireModulePathStringLiteral: ?StringLiteral,
   dependencyCalls: Set<string>,
   dependencyRegistry: DependencyRegistry,
@@ -108,10 +120,11 @@ export type State = {
   allowOptionalDependencies: AllowOptionalDependencies,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
   unstable_allowRequireContext: boolean,
-  unstable_isESMImportAtSource: ?(ReadonlySourceLocation) => boolean,
+  unstable_isESMImportAtSource: ?(location: ReadonlySourceLocation) => boolean,
 };
 
 export type Options = Readonly<{
+  analyzeImportUsage?: boolean,
   asyncRequireModulePath: string,
   dependencyMapName: ?string,
   dynamicRequires: DynamicRequiresBehavior,
@@ -121,11 +134,13 @@ export type Options = Readonly<{
   dependencyTransformer?: DependencyTransformer,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
   unstable_allowRequireContext: boolean,
-  unstable_isESMImportAtSource?: ?(ReadonlySourceLocation) => boolean,
+  unstable_isESMImportAtSource?: ?(location: ReadonlySourceLocation) => boolean,
 }>;
 
 export type CollectedDependencies = Readonly<{
-  ast: BabelNodeFile,
+  hasOnlyESMExports?: boolean,
+  hasImmutableDefault?: boolean,
+  ast: File,
   dependencyMapName: string,
   dependencies: ReadonlyArray<Dependency>,
 }>;
@@ -166,12 +181,15 @@ export type DynamicRequiresBehavior = 'throwAtRuntime' | 'reject';
  * The second argument is only provided for debugging purposes.
  */
 export default function collectDependencies(
-  ast: BabelNodeFile,
+  ast: File,
   options: Options,
 ): CollectedDependencies {
-  const visited = new WeakSet<BabelNodeCallExpression>();
+  const visited = new WeakSet<CallExpression>();
+  let hasOnlyESMExports;
+  let hasImmutableDefault;
 
   const state: State = {
+    analyzeImportUsage: options.analyzeImportUsage === true,
     asyncRequireModulePathStringLiteral: null,
     dependencyCalls: new Set(),
     dependencyRegistry: new DependencyRegistry(),
@@ -186,10 +204,7 @@ export default function collectDependencies(
   };
 
   const visitor = {
-    CallExpression(
-      path: NodePath<BabelNodeCallExpression>,
-      state: State,
-    ): void {
+    CallExpression(path: NodePath<CallExpression>, state: State): void {
       if (visited.has(path.node)) {
         return;
       }
@@ -275,10 +290,21 @@ export default function collectDependencies(
         return;
       }
 
+      // The generated namespace loader also needs the same dependency slot
+      // when it reads an import during cyclic initialization.
+      const dependencyCall =
+        callee.type === 'MemberExpression' &&
+        !callee.computed &&
+        callee.property.type === 'Identifier' &&
+        callee.property.name === 'early' &&
+        callee.object.type === 'Identifier' &&
+        callee.object.name !== 'require'
+          ? callee.object.name
+          : name;
       if (
-        name != null &&
-        state.dependencyCalls.has(name) &&
-        !path.scope.getBinding(name)
+        dependencyCall != null &&
+        state.dependencyCalls.has(dependencyCall) &&
+        !path.scope.getBinding(dependencyCall)
       ) {
         processRequireCall(path, state);
         visited.add(path.node);
@@ -289,7 +315,21 @@ export default function collectDependencies(
     ExportNamedDeclaration: collectImports,
     ExportAllDeclaration: collectImports,
 
-    Program(path: NodePath<BabelNodeProgram>, state: State) {
+    Program(path: NodePath<Program>, state: State) {
+      if (state.analyzeImportUsage) {
+        // Earlier transforms can replace references without updating bindings.
+        path.scope.crawl();
+        hasOnlyESMExports =
+          !path.scope.hasGlobal('exports') &&
+          !path.scope.hasGlobal('module') &&
+          !path.scope.hasGlobal('eval');
+        if (hasOnlyESMExports) {
+          hasImmutableDefault = hasConstantDefaultExport(path);
+        }
+        if (path.scope.hasGlobal('eval')) {
+          state.analyzeImportUsage = false;
+        }
+      }
       state.asyncRequireModulePathStringLiteral = types.stringLiteral(
         options.asyncRequireModulePath,
       );
@@ -347,7 +387,38 @@ export default function collectDependencies(
     ast,
     dependencies,
     dependencyMapName: nullthrows(state.dependencyMapIdentifier).name,
+    ...(hasOnlyESMExports == null
+      ? {}
+      : {hasOnlyESMExports, hasImmutableDefault}),
   };
+}
+
+function hasConstantDefaultExport(path: NodePath<Program>): boolean {
+  for (const node of path.node.body) {
+    if (node.type === 'ExportDefaultDeclaration') {
+      const decl = node.declaration;
+      // Expressions export their value once, not a live local binding.
+      return (
+        (decl.type !== 'FunctionDeclaration' &&
+          decl.type !== 'ClassDeclaration') ||
+        decl.id == null ||
+        path.scope.getBinding(decl.id.name)?.constant === true
+      );
+    }
+    if (node.type === 'ExportNamedDeclaration' && node.source == null) {
+      for (const spec of node.specifiers ?? []) {
+        if (
+          spec.type === 'ExportSpecifier' &&
+          types.isIdentifier(spec.exported, {name: 'default'})
+        ) {
+          const binding = path.scope.getBinding(spec.local.name);
+          // An import cannot be assigned here, but its provider can change it.
+          return binding?.constant === true && binding.kind !== 'module';
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /** Extract args passed to the `require.context` method. */
@@ -505,12 +576,75 @@ function processResolveWeakCall(
   );
 }
 
+function getNamespaceReads(
+  references: ReadonlyArray<NodePath<>>,
+): ?Set<string> {
+  const names = new Set<string>();
+  for (const reference of references) {
+    const member = reference.parentPath;
+    if (
+      member == null ||
+      member.node.type !== 'MemberExpression' ||
+      member.node.object !== reference.node
+    ) {
+      return null;
+    }
+    const parent = member.parent;
+    // Calling a method can expose the entire namespace via `this`.
+    if (
+      ((parent.type === 'CallExpression' ||
+        parent.type === 'OptionalCallExpression') &&
+        parent.callee === member.node) ||
+      (parent.type === 'TaggedTemplateExpression' && parent.tag === member.node)
+    ) {
+      return null;
+    }
+    const {computed, property} = member.node;
+    if (!computed && property.type === 'Identifier') {
+      names.add(property.name);
+    } else if (computed && property.type === 'StringLiteral') {
+      names.add(property.value);
+    } else {
+      return null;
+    }
+  }
+  return names;
+}
+
+// Only defer demand for functions that stripUnusedExports can remove in full.
+function getExportedFunctionOwners(
+  references: ReadonlyArray<NodePath<>>,
+): ?ReadonlyArray<string> {
+  const owners = new Set<string>();
+  for (const reference of references) {
+    const fn = reference.getFunctionParent();
+    if (
+      fn?.node.type !== 'FunctionDeclaration' ||
+      fn.node.id == null ||
+      fn.parentPath?.node.type !== 'ExportNamedDeclaration'
+    ) {
+      return null;
+    }
+    const name = fn.node.id.name;
+    const binding = fn.parentPath.scope.getBinding(name);
+    if (
+      binding == null ||
+      !binding.constant ||
+      binding.referencePaths.some(ref => ref.node !== fn.parent)
+    ) {
+      return null;
+    }
+    owners.add(name);
+  }
+  return [...owners];
+}
+
 function collectImports(path: NodePath<>, state: State): void {
   if (path.node.source) {
     invariant(
       path.node.source.type === 'StringLiteral',
       `Expected import source to be a string. Maybe you're using 'createImportExpressions', which is not currently supported.
-See: https://github.com/facebook/metro/pull/1343`,
+See: https://github.com/react/metro/pull/1343`,
     );
 
     const name = path.node.source.value;
@@ -540,8 +674,31 @@ See: https://github.com/facebook/metro/pull/1343`,
         importBindings.push({type: 'sideEffectOnly'});
       }
       for (const spec of specifiers) {
+        const binding =
+          state.analyzeImportUsage && spec.local != null
+            ? path.scope.getBinding(spec.local.name)
+            : null;
+        let owners;
+        if (binding != null && binding.constant) {
+          if (!binding.referenced) {
+            importBindings.push({type: 'unused'});
+            continue;
+          }
+          if (spec.type === 'ImportNamespaceSpecifier') {
+            const names = getNamespaceReads(binding.referencePaths);
+            if (names != null) {
+              for (const name of names) {
+                importBindings.push({type: 'named', name});
+              }
+              continue;
+            }
+          } else {
+            owners = getExportedFunctionOwners(binding.referencePaths);
+          }
+        }
+        const condition = owners?.length ? {onlyUsedBy: owners} : {};
         if (spec.type === 'ImportDefaultSpecifier') {
-          importBindings.push({type: 'default'});
+          importBindings.push({type: 'default', ...condition});
         } else if (spec.type === 'ImportNamespaceSpecifier') {
           importBindings.push({type: 'namespace'});
         } else if (spec.type === 'ImportSpecifier') {
@@ -550,15 +707,16 @@ See: https://github.com/facebook/metro/pull/1343`,
               ? spec.imported.value
               : spec.imported.name;
           if (imported === 'default') {
-            importBindings.push({type: 'default'});
+            importBindings.push({type: 'default', ...condition});
           } else if (imported !== spec.local.name) {
             importBindings.push({
               type: 'named',
               name: imported,
               as: spec.local.name,
+              ...condition,
             });
           } else {
-            importBindings.push({type: 'named', name: imported});
+            importBindings.push({type: 'named', name: imported, ...condition});
           }
         }
       }
@@ -708,7 +866,7 @@ function processRequireCall(
 }
 
 function getNearestLocFromPath(path: NodePath<>): ?ReadonlySourceLocation {
-  let current: ?(NodePath<> | NodePath<BabelNode>) = path;
+  let current: ?(NodePath<> | NodePath<Node>) = path;
   while (
     current &&
     !current.node.loc &&
@@ -771,9 +929,18 @@ function isOptionalDependency(
     return false;
   }
 
+  // Treat dynamic imports as optional when a rejection handler is attached
+  // close to the import call, e.g.
+  //   import('x').catch(handler)
+  //   import('x').then(handler, onReject)
+  //   import('x').then(...).catch(handler)
+  if (isInPromiseChainWithRejectionHandler(path)) {
+    return true;
+  }
+
   // Valid statement stack for single-level try-block: expressionStatement -> blockStatement -> tryStatement
   let sCount = 0;
-  let p: ?(NodePath<> | NodePath<BabelNode>) = path;
+  let p: ?(NodePath<> | NodePath<Node>) = path;
   while (p && sCount < 3) {
     if (p.isStatement()) {
       if (p.node.type === 'BlockStatement') {
@@ -791,6 +958,64 @@ function isOptionalDependency(
   }
 
   return false;
+}
+
+// Walk up a chain of `.then(...)` / `.catch(...)` member calls starting from
+// `path` (typically an `import()` CallExpression) and return true if any
+// chained call provides a rejection handler — either `.catch(handler)` or
+// `.then(_, handler)`. The chain must be unbroken: as soon as the parent is
+// not a member call applied to the previous expression, we stop. This keeps
+// the heuristic local to the import, matching the behaviour of the
+// try/catch heuristic above.
+function isInPromiseChainWithRejectionHandler(path: NodePath<>): boolean {
+  let current: NodePath<> = path;
+  while (current.parentPath != null) {
+    const member = current.parentPath;
+    if (
+      member.node.type !== 'MemberExpression' ||
+      member.node.object !== current.node ||
+      member.node.computed ||
+      member.node.property.type !== 'Identifier' ||
+      member.parentPath == null
+    ) {
+      return false;
+    }
+    const call = member.parentPath;
+    if (
+      call.node.type !== 'CallExpression' ||
+      call.node.callee !== member.node
+    ) {
+      return false;
+    }
+    const propertyName = member.node.property.name;
+    const args = call.node.arguments;
+    if (
+      propertyName === 'catch' &&
+      args.length >= 1 &&
+      isNonNullishCallbackArg(args[0])
+    ) {
+      return true;
+    }
+    if (
+      propertyName === 'then' &&
+      args.length >= 2 &&
+      isNonNullishCallbackArg(args[1])
+    ) {
+      return true;
+    }
+    current = call;
+  }
+  return false;
+}
+
+function isNonNullishCallbackArg(arg: Node): boolean {
+  if (arg.type === 'NullLiteral') {
+    return false;
+  }
+  if (arg.type === 'Identifier' && arg.name === 'undefined') {
+    return false;
+  }
+  return true;
 }
 
 function getModuleNameFromCallArgs(path: NodePath<CallExpression>): ?string {
@@ -880,13 +1105,13 @@ const DefaultDependencyTransformer: DependencyTransformer = {
   ): void {
     const moduleIDExpression = createModuleIDExpression(dependency, state);
     path.node.arguments = [moduleIDExpression] as Array<
-      | BabelNodeExpression
-      | BabelNodeSpreadElement
-      | BabelNodeArgumentPlaceholder,
+      Expression | SpreadElement | ArgumentPlaceholder,
     >;
     // Always add the debug name argument last
     if (state.keepRequireNames) {
-      path.node.arguments.push(types.stringLiteral(dependency.name));
+      path.node.arguments.push(
+        types.stringLiteral(getDebugName(dependency.name)),
+      );
     }
   },
 
@@ -971,7 +1196,7 @@ const DefaultDependencyTransformer: DependencyTransformer = {
 function createModuleIDExpression(
   dependency: InternalDependency,
   state: State,
-): BabelNodeExpression {
+): Expression {
   return types.memberExpression(
     nullthrows(state.dependencyMapIdentifier),
     types.numericLiteral(dependency.index),
@@ -980,7 +1205,27 @@ function createModuleIDExpression(
 }
 
 function createModuleNameLiteral(dependency: InternalDependency) {
-  return types.stringLiteral(dependency.name);
+  return types.stringLiteral(getDebugName(dependency.name));
+}
+
+const INLINE_MODULE_PREFIX = 'metro:inline';
+
+/**
+ * The name shown beside a dependency in development output. An inline module
+ * specifier carries a whole module in its payload, so only its header is kept.
+ */
+function getDebugName(name: string): string {
+  if (
+    name.length > INLINE_MODULE_PREFIX.length &&
+    name.slice(0, INLINE_MODULE_PREFIX.length).toLowerCase() ===
+      INLINE_MODULE_PREFIX
+  ) {
+    const commaIndex = name.indexOf(',');
+    if (commaIndex !== -1) {
+      return name.slice(0, commaIndex + 1) + '...';
+    }
+  }
+  return name;
 }
 
 /**

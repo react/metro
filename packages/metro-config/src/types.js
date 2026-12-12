@@ -10,19 +10,22 @@
  */
 
 import type {HandleFunction, Server} from 'connect';
-import type {CacheStore, MetroCache} from 'metro-cache';
-import type {CacheManagerFactory} from 'metro-file-map';
-import type {CustomResolver} from 'metro-resolver';
-import type {JsTransformerConfig} from 'metro-transform-worker';
 import type {
+  CustomResolver,
   DeltaResult,
+  JsTransformerConfig,
+  MetroServer,
   Module,
   ReadOnlyGraph,
+  Reporter,
   SerializerOptions,
   TransformResult,
-} from 'metro/private/DeltaBundler/types';
-import type {Reporter} from 'metro/private/lib/reporting';
-import type MetroServer from 'metro/private/Server';
+} from 'metro';
+import type {CacheStore, MetroCache} from 'metro-cache';
+import type {
+  CacheManagerFactory,
+  InputFileMapPlugin,
+} from 'metro/private/node-haste/DependencyGraph/createFileMap';
 import type {IntermediateStackFrame} from 'metro/private/Server/symbolicate';
 
 export type ExtraTransformOptions = Readonly<{
@@ -45,10 +48,6 @@ export type ExtraTransformOptions = Readonly<{
 
 export type GetTransformOptionsOpts = {
   dev: boolean,
-  /**
-   * @deprecated Always true
-   */
-  hot: true,
   platform: ?string,
 };
 
@@ -59,6 +58,11 @@ export type GetTransformOptions = (
 ) => Promise<Partial<ExtraTransformOptions>>;
 
 export type Middleware = HandleFunction;
+
+export type ServerMiddleware =
+  | Middleware
+  // Mounted with connect semantics: prefix match, stripped from `req.url`.
+  | Readonly<[path: string, handler: Middleware]>;
 
 type PerfAnnotations = Partial<{
   string: Readonly<{[key: string]: string}>,
@@ -102,25 +106,28 @@ export type PerfLoggerFactory = (
 type ResolverConfigT = {
   assetExts: ReadonlyArray<string>,
   assetResolutions: ReadonlyArray<string>,
-  blacklistRE?: RegExp | Array<RegExp>,
   blockList: RegExp | Array<RegExp>,
   disableHierarchicalLookup: boolean,
   dependencyExtractor: ?string,
   emptyModulePath: string,
   enableGlobalPackages: boolean,
-  extraNodeModules: {[name: string]: string, ...},
+  extraNodeModules: {[packageName: string]: string, ...},
   hasteImplModulePath: ?string,
   nodeModulesPaths: ReadonlyArray<string>,
   platforms: ReadonlyArray<string>,
   resolveRequest: ?CustomResolver,
   resolverMainFields: ReadonlyArray<string>,
+  schemeResolvers: Readonly<{[scheme: string]: CustomResolver}>,
   sourceExts: ReadonlyArray<string>,
+  unstable_allowVirtualModules: boolean,
+  unstable_applyBrowserSpecAfterExports: boolean,
   unstable_conditionNames: ReadonlyArray<string>,
   unstable_conditionsByPlatform: Readonly<{
     [platform: string]: ReadonlyArray<string>,
   }>,
   unstable_enablePackageExports: boolean,
   unstable_incrementalResolution: boolean,
+  unstable_resolveExportsFromPackageRoot: boolean,
   useWatchman: boolean,
   requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
   unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>,
@@ -139,7 +146,7 @@ type SerializerConfigT = {
     delta: DeltaResult<>,
   ) => unknown,
   getModulesRunBeforeMainModule: (entryFilePath: string) => Array<string>,
-  getPolyfills: ({platform: ?string, ...}) => ReadonlyArray<string>,
+  getPolyfills: (ctx: {platform: ?string, ...}) => ReadonlyArray<string>,
   getRunModuleStatement: (
     moduleId: number | string,
     globalPrefix: string,
@@ -147,14 +154,24 @@ type SerializerConfigT = {
   polyfillModuleNames: ReadonlyArray<string>,
   processModuleFilter: (modules: Module<>) => boolean,
   isThirdPartyModule: (module: Readonly<{path: string, ...}>) => boolean,
+  unstable_inlineDependencyMap: boolean,
+  // When true, the default bundle serializer emits modules inside a single
+  // segment definer (`__registerSegment(0, function (moduleId) { switch ... })`)
+  // so each `__d(...)` runs lazily on first require instead of eagerly at
+  // startup. Reduces startup registration cost and peak heap for large graphs.
+  // Experimental; source maps are supported. Does not affect delta/HMR.
+  unstable_lazilyDefineModules: boolean,
 };
 
 type TransformerConfigT = {
   ...JsTransformerConfig,
   getTransformOptions: GetTransformOptions,
   // TODO(moti): Remove this Meta-internal option from Metro's public config
-  transformVariants: {+[name: string]: Partial<ExtraTransformOptions>},
+  transformVariants: {readonly [name: string]: Partial<ExtraTransformOptions>},
   publicPath: string,
+  // Share one in-memory copy of each transform result between graphs with
+  // equal transform options. Experimental.
+  unstable_shareTransformResults: boolean,
   unstable_workerThreads: boolean,
   /** Enable tree shaking (production only). Default: false. */
   unstable_treeShake: boolean,
@@ -165,11 +182,13 @@ type MetalConfigT = {
   fileMapCacheDirectory?: string,
   hasteMapCacheDirectory?: string, // Deprecated, alias of fileMapCacheDirectory
   unstable_fileMapCacheManagerFactory?: CacheManagerFactory,
+  unstable_fileMapPlugins?: ReadonlyArray<InputFileMapPlugin>,
   maxWorkers: number,
   unstable_perfLoggerFactory?: ?PerfLoggerFactory,
   projectRoot: string,
   stickyWorkers: boolean,
   transformerPath: string,
+  unstable_hedgeCacheReadsAfterMs: ?number,
   reporter: Reporter,
   resetCache: boolean,
   watchFolders: ReadonlyArray<string>,
@@ -178,11 +197,25 @@ type MetalConfigT = {
 type CacheStoresConfigT = ReadonlyArray<CacheStore<TransformResult<>>>;
 
 type ServerConfigT = {
-  /** @deprecated */
-  enhanceMiddleware: (Middleware, MetroServer) => Middleware | Server,
+  /** @deprecated Use `unstable_middleware`, `unstable_priorityMiddleware`, or `unstable_onServerCreated` */
+  enhanceMiddleware: (
+    middleware: Middleware,
+    server: MetroServer,
+  ) => Middleware | Server,
   forwardClientLogs: boolean,
   port: number,
-  rewriteRequestUrl: string => string,
+  rewriteRequestUrl: (url: string) => string,
+  // Only receives requests that Metro endpoints did not handle.
+  // `runServer`'s `unstable_middleware` option runs after these handlers.
+  unstable_middleware: ReadonlyArray<ServerMiddleware>,
+  // Called with Metro's server instance before the HTTP server listens.
+  // `runServer`'s `unstable_onServerCreated` option is called after it.
+  unstable_onServerCreated: (metroServer: MetroServer) => void,
+  // Runs before Metro endpoints, which only receive a request if these
+  // handlers call `next()`.
+  // `runServer`'s `unstable_priorityMiddleware` option runs before these
+  // handlers.
+  unstable_priorityMiddleware: ReadonlyArray<ServerMiddleware>,
   unstable_serverRoot: ?string,
   useGlobalHotkey: boolean,
   verifyConnections: boolean,
@@ -197,16 +230,17 @@ type ServerConfigT = {
 };
 
 type SymbolicatorConfigT = {
-  customizeFrame: ({
-    +file: ?string,
-    +lineNumber: ?number,
-    +column: ?number,
-    +methodName: ?string,
+  customizeFrame: (frame: {
+    readonly file: ?string,
+    readonly lineNumber: ?number,
+    readonly column: ?number,
+    readonly methodName: ?string,
     ...
-  }) => ?{+collapse?: boolean} | Promise<?{+collapse?: boolean}>,
+  }) =>
+    ?{readonly collapse?: boolean} | Promise<?{readonly collapse?: boolean}>,
   customizeStack: (
-    Array<IntermediateStackFrame>,
-    unknown,
+    symbolicatedStack: Array<IntermediateStackFrame>,
+    extraData: unknown,
   ) => Array<IntermediateStackFrame> | Promise<Array<IntermediateStackFrame>>,
 };
 
@@ -229,45 +263,40 @@ type WatcherConfigT = {
 };
 
 export type InputConfigT = Partial<
-  Readonly<
-    MetalConfigT & {
-      cacheStores: CacheStoresConfigT | (MetroCache => CacheStoresConfigT),
-      resolver: Readonly<Partial<ResolverConfigT>>,
-      server: Readonly<Partial<ServerConfigT>>,
-      serializer: Readonly<Partial<SerializerConfigT>>,
-      symbolicator: Readonly<Partial<SymbolicatorConfigT>>,
-      transformer: Readonly<Partial<TransformerConfigT>>,
-      watcher: Partial<
-        Readonly<
-          Omit<
-            WatcherConfigT,
-            'healthCheck' | 'unstable_autoSaveCache' | 'watchman',
-          > & {
-            healthCheck: Partial<Readonly<WatcherConfigT['healthCheck']>>,
-            unstable_autoSaveCache: Partial<
-              Readonly<WatcherConfigT['unstable_autoSaveCache']>,
-            >,
-            watchman: Partial<Readonly<WatcherConfigT['watchman']>>,
-          },
+  Readonly<{
+    ...MetalConfigT,
+    cacheStores:
+      CacheStoresConfigT | ((metroCache: MetroCache) => CacheStoresConfigT),
+    resolver: Readonly<Partial<ResolverConfigT>>,
+    server: Readonly<Partial<ServerConfigT>>,
+    serializer: Readonly<Partial<SerializerConfigT>>,
+    symbolicator: Readonly<Partial<SymbolicatorConfigT>>,
+    transformer: Readonly<Partial<TransformerConfigT>>,
+    watcher: Partial<
+      Readonly<{
+        ...WatcherConfigT,
+        healthCheck: Partial<Readonly<WatcherConfigT['healthCheck']>>,
+        unstable_autoSaveCache: Partial<
+          Readonly<WatcherConfigT['unstable_autoSaveCache']>,
         >,
-      >,
-    },
-  >,
+        watchman: Partial<Readonly<WatcherConfigT['watchman']>>,
+      }>,
+    >,
+  }>,
 >;
 
 export type MetroConfig = InputConfigT;
 
-export type ConfigT = Readonly<
-  MetalConfigT & {
-    cacheStores: CacheStoresConfigT,
-    resolver: Readonly<ResolverConfigT>,
-    server: Readonly<ServerConfigT>,
-    serializer: Readonly<SerializerConfigT>,
-    symbolicator: Readonly<SymbolicatorConfigT>,
-    transformer: Readonly<TransformerConfigT>,
-    watcher: Readonly<WatcherConfigT>,
-  },
->;
+export type ConfigT = Readonly<{
+  ...MetalConfigT,
+  cacheStores: CacheStoresConfigT,
+  resolver: Readonly<ResolverConfigT>,
+  server: Readonly<ServerConfigT>,
+  serializer: Readonly<SerializerConfigT>,
+  symbolicator: Readonly<SymbolicatorConfigT>,
+  transformer: Readonly<TransformerConfigT>,
+  watcher: Readonly<WatcherConfigT>,
+}>;
 
 export type YargArguments = Readonly<{
   config?: string,

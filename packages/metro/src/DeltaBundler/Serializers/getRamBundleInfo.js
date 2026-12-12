@@ -19,8 +19,8 @@ import getAppendScripts from '../../lib/getAppendScripts';
 import getTransitiveDependencies from './helpers/getTransitiveDependencies';
 import {isJsModule, wrapModule} from './helpers/js';
 import {sourceMapObject} from './sourceMapObject';
+import path from 'node:path';
 import nullthrows from 'nullthrows';
-import path from 'path';
 
 type Options = Readonly<{
   ...SerializerOptions,
@@ -30,7 +30,7 @@ type Options = Readonly<{
 }>;
 
 export type RamBundleInfo = {
-  getDependencies: string => Set<string>,
+  getDependencies: (filePath: string) => Set<string>,
   startupModules: ReadonlyArray<ModuleTransportLike>,
   lazyModules: ReadonlyArray<ModuleTransportLike>,
   groups: Map<number, Set<number>>,
@@ -139,11 +139,11 @@ async function _getRamOptions(
     platform: ?string,
     ...
   },
-  getDependencies: string => Iterable<string>,
+  getDependencies: (filePath: string) => Iterable<string>,
   getTransformOptions: ?GetTransformOptions,
 ): Promise<
   Readonly<{
-    preloadedModules: Readonly<{[string]: true, ...}>,
+    preloadedModules: Readonly<{[key: string]: true, ...}>,
     ramGroups: ReadonlyArray<string>,
   }>,
 > {
@@ -156,16 +156,15 @@ async function _getRamOptions(
 
   const {preloadedModules, ramGroups} = await getTransformOptions(
     [entryFile],
-    {dev: options.dev, hot: true, platform: options.platform},
-    /* $FlowFixMe[incompatible-type](>=0.99.0 site=react_native_fb) This comment suppresses an
-     * error found when Flow v0.99 was deployed. To see the error, delete this
-     * comment and run Flow. */
-    async (x: string) => Array.from(getDependencies),
+    {dev: options.dev, platform: options.platform},
+    async (x: string) => Array.from(getDependencies(x)),
   );
 
   return {
-    // $FlowFixMe[sketchy-null-bool]
-    preloadedModules: preloadedModules || {},
+    preloadedModules:
+      preloadedModules != null && preloadedModules !== false
+        ? preloadedModules
+        : {},
     ramGroups: ramGroups || [],
   };
 }

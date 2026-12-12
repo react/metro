@@ -9,229 +9,241 @@
  * @oncall react_native
  */
 
-import type {
-  CanonicalPath,
-  Console,
-  CrawlerOptions,
-  FileData,
-  IgnoreMatcher,
-} from '../../flow-types';
+import type {CrawlerOptions, CrawlResult, FileData} from '../../flow-types';
 
-import {RootPathUtils} from '../../lib/RootPathUtils';
-import hasNativeFindSupport from './hasNativeFindSupport';
-import {spawn} from 'child_process';
-import * as fs from 'graceful-fs';
-import {platform} from 'os';
-import * as path from 'path';
+import H from '../../constants';
+import hasIncludedExtension from '../../lib/hasIncludedExtension';
+import {RootPathUtils, joinNormalPath} from '../../lib/RootPathUtils';
+import fs from 'node:fs';
+import * as path from 'node:path';
 
-// eslint-disable-next-line import/no-commonjs
-const debug = require('debug')('Metro:NodeCrawler');
+/**
+ * Watches a root as the crawl lists it, instead of walking it itself.
+ */
+export type CrawlWatcher = Readonly<{
+  // Called with each directory just before it is listed, so that it can be
+  // watched first.
+  onDirectory: (absolutePath: string) => void,
+  // Called with each directory the crawl skips as ignored, which the watcher
+  // may still need to watch. The crawl waits for the returned promise.
+  onSkippedDirectory: (absolutePath: string) => Promise<void>,
+  // Called with each symlink found, whether or not the crawl includes it.
+  onSymlink: (absolutePath: string) => void,
+}>;
 
-type Callback = (result: FileData) => void;
-
-function find(
-  roots: ReadonlyArray<string>,
-  extensions: ReadonlyArray<string>,
-  ignore: IgnoreMatcher,
-  includeSymlinks: boolean,
-  rootDir: string,
-  console: Console,
-  callback: Callback,
-): void {
+async function find(
+  options: CrawlerOptions,
+  watchers: ?ReadonlyArray<?CrawlWatcher>,
+): Promise<FileData> {
+  const {
+    additionalBasenames = [],
+    additionalFiles = [],
+    console,
+    extensions,
+    ignore,
+    includeSymlinks,
+    rootDir,
+    roots,
+    subpath,
+  } = options;
+  // A recrawl while watching diffs against the live file system, whose
+  // consumers (e.g. a package.json cache) may hold contents read without a
+  // stat, so it stats every file.
+  const statRegularFiles = subpath != null;
+  const skippedDirectoryWalks: Array<Promise<void>> = [];
   const result: FileData = new Map();
-  let activeCalls = 0;
   const pathUtils = new RootPathUtils(rootDir);
+  const exts = new Set(extensions);
+  const additionalFileSet = new Set(additionalFiles);
+  const additionalBasenameSet = new Set(additionalBasenames);
 
-  function search(directory: string): void {
-    activeCalls++;
-    fs.readdir(directory, {withFileTypes: true}, (err, entries) => {
-      activeCalls--;
-      if (err) {
-        console.warn(
-          `Error "${err.code ?? err.message}" reading contents of "${directory}", skipping. Add this directory to your ignore list to exclude it.`,
-        );
-      } else {
-        entries.forEach((entry: fs.Dirent) => {
-          const file = path.join(directory, entry.name.toString());
+  await new Promise<void>(resolve => {
+    let activeCalls = 0;
+    const resolveIfDone = () => {
+      if (activeCalls === 0) {
+        resolve();
+      }
+    };
 
-          if (ignore(file)) {
-            return;
-          }
+    // `dirPrefix` is `directory` with a trailing separator, which only a root
+    // may already have (a filesystem root, '/' or 'C:\\').
+    function search(
+      directory: string,
+      dirPrefix: string,
+      dirNormal: string,
+      isWithinRoot: boolean,
+      watcher: ?CrawlWatcher,
+    ): void {
+      activeCalls++;
+      watcher?.onDirectory(directory);
+      fs.readdir(directory, {withFileTypes: true}, (err, entries) => {
+        activeCalls--;
+        if (err) {
+          console.warn(
+            `Error "${err.code ?? err.message}" reading contents of "${directory}", skipping. Add this directory to your ignore list to exclude it.`,
+          );
+        } else {
+          for (const entry of entries) {
+            const name = entry.name.toString();
+            const file = dirPrefix + name;
 
-          if (entry.isSymbolicLink() && !includeSymlinks) {
-            return;
-          }
+            const isSymbolicLink = entry.isSymbolicLink();
+            if (isSymbolicLink) {
+              watcher?.onSymlink(file);
+            }
+            if (ignore(file)) {
+              if (watcher != null && entry.isDirectory()) {
+                skippedDirectoryWalks.push(watcher.onSkippedDirectory(file));
+              }
+              continue;
+            }
+            if (!includeSymlinks && isSymbolicLink) {
+              continue;
+            }
 
-          if (entry.isDirectory()) {
-            search(file);
-            return;
-          }
+            // Within rootDir, a child's normal path is its parent's plus its
+            // name. Outside rootDir, normal paths begin with '..' and can
+            // collapse into rootDir, so derive them with absoluteToNormal
+            // until the walk enters rootDir itself.
+            const childNormal = !isWithinRoot
+              ? pathUtils.absoluteToNormal(file)
+              : joinNormalPath(dirNormal, name);
 
-          activeCalls++;
+            if (entry.isDirectory()) {
+              search(
+                file,
+                file + path.sep,
+                childNormal,
+                isWithinRoot || childNormal === '',
+                watcher,
+              );
+              continue;
+            }
 
-          fs.lstat(file, (err, stat) => {
-            activeCalls--;
+            if (
+              !isSymbolicLink &&
+              !hasIncludedExtension(exts, name) &&
+              (additionalBasenameSet.size === 0 ||
+                !additionalBasenameSet.has(name)) &&
+              // Checking the size first avoids hashing every excluded path.
+              (additionalFileSet.size === 0 || !additionalFileSet.has(file))
+            ) {
+              continue;
+            }
 
-            if (!err && stat) {
-              const ext = path.extname(file).substr(1);
-              if (stat.isSymbolicLink() || extensions.includes(ext)) {
-                result.set(pathUtils.absoluteToNormal(file), [
+            if (!isSymbolicLink && !statRegularFiles) {
+              // Not stat'd (see `FileMetadata`). Those that were stat'd before
+              // are stat'd once the difference is known, by
+              // `dropUnmodifiedFiles`.
+              result.set(childNormal, [null, null, 0, null, 0]);
+              continue;
+            }
+
+            activeCalls++;
+            fs.lstat(file, (err, stat) => {
+              activeCalls--;
+
+              if (!err && stat) {
+                result.set(childNormal, [
                   stat.mtime.getTime(),
                   stat.size,
                   0,
                   null,
-                  stat.isSymbolicLink() ? 1 : 0,
-                  null,
+                  isSymbolicLink ? 1 : 0,
                 ]);
               }
-            }
-
-            if (activeCalls === 0) {
-              callback(result);
-            }
-          });
-        });
-      }
-
-      if (activeCalls === 0) {
-        callback(result);
-      }
-    });
-  }
-
-  if (roots.length > 0) {
-    roots.forEach(search);
-  } else {
-    callback(result);
-  }
-}
-
-function findNative(
-  roots: ReadonlyArray<string>,
-  extensions: ReadonlyArray<string>,
-  ignore: IgnoreMatcher,
-  includeSymlinks: boolean,
-  rootDir: string,
-  console: Console,
-  callback: Callback,
-): void {
-  // Examples:
-  // ( ( -type f ( -iname *.js ) ) )
-  // ( ( -type f ( -iname *.js -o -iname *.ts ) ) )
-  // ( ( -type f ( -iname *.js ) ) -o -type l )
-  // ( ( -type f ) -o -type l )
-  const extensionClause = extensions.length
-    ? `( ${extensions.map(ext => `-iname *.${ext}`).join(' -o ')} )`
-    : ''; // Empty inner expressions eg "( )" are not allowed
-  const expression = `( ( -type f ${extensionClause} ) ${
-    includeSymlinks ? '-o -type l ' : ''
-  })`;
-
-  const pathUtils = new RootPathUtils(rootDir);
-
-  const child = spawn('find', roots.concat(expression.split(' ')));
-  let stdout = '';
-  if (child.stdout == null) {
-    throw new Error(
-      'stdout is null - this should never happen. Please open up an issue at https://github.com/facebook/metro',
-    );
-  }
-  child.stdout.setEncoding('utf-8');
-  child.stdout.on('data', data => (stdout += data));
-
-  child.stdout.on('close', () => {
-    const lines = stdout
-      .trim()
-      .split('\n')
-      .filter(x => !ignore(x));
-    const result: FileData = new Map();
-    let count = lines.length;
-    if (!count) {
-      callback(new Map());
-    } else {
-      lines.forEach(path => {
-        fs.lstat(path, (err, stat) => {
-          if (!err && stat) {
-            result.set(pathUtils.absoluteToNormal(path), [
-              stat.mtime.getTime(),
-              stat.size,
-              0,
-              null,
-              stat.isSymbolicLink() ? 1 : 0,
-              null,
-            ]);
+              resolveIfDone();
+            });
           }
-          if (--count === 0) {
-            callback(result);
-          }
-        });
+        }
+        resolveIfDone();
       });
     }
+
+    for (const [rootIndex, givenRoot] of roots.entries()) {
+      // Paths are built by concatenation, so the root must be normalised.
+      const root = path.resolve(givenRoot);
+      const rootNormal = pathUtils.absoluteToNormal(root);
+      const isWithinRoot =
+        rootNormal !== '..' && !rootNormal.startsWith('..' + path.sep);
+      search(
+        root,
+        root.endsWith(path.sep) ? root : root + path.sep,
+        rootNormal,
+        isWithinRoot,
+        watchers?.[rootIndex],
+      );
+    }
+    // Resolve now if there were no roots to search.
+    resolveIfDone();
   });
+  await Promise.all(skippedDirectoryWalks);
+  return result;
 }
 
-export default async function nodeCrawl(options: CrawlerOptions): Promise<{
-  removedFiles: Set<CanonicalPath>,
-  changedFiles: FileData,
-}> {
-  const {
-    console,
-    previousState,
-    extensions,
-    forceNodeFilesystemAPI,
-    ignore,
-    rootDir,
-    includeSymlinks,
-    perfLogger,
-    roots,
-    abortSignal,
-  } = options;
+export default async function nodeCrawl(
+  options: CrawlerOptions,
+  // If given, a watcher for each of `options.roots`, in order.
+  watchers?: ?ReadonlyArray<?CrawlWatcher>,
+): Promise<CrawlResult> {
+  const {abortSignal, perfLogger, previousState, subpath} = options;
 
   abortSignal?.throwIfAborted();
 
   perfLogger?.point('nodeCrawl_start');
-  const useNativeFind =
-    !forceNodeFilesystemAPI &&
-    platform() !== 'win32' &&
-    (await hasNativeFindSupport());
 
-  debug('Using system find: %s', useNativeFind);
+  const fileData = await find(options, watchers);
 
-  return new Promise((resolve, reject) => {
-    const callback: Callback = fileData => {
-      const difference = previousState.fileSystem.getDifference(fileData);
+  abortSignal?.throwIfAborted();
 
-      perfLogger?.point('nodeCrawl_end');
+  const {changedFiles, removedFiles, filesToStat} =
+    previousState.fileSystem.getDifference(fileData, {subpath});
+  await dropUnmodifiedFiles(options.rootDir, changedFiles, filesToStat);
 
-      try {
-        // TODO: Use AbortSignal.reason directly when Flow supports it
-        abortSignal?.throwIfAborted();
-      } catch (e) {
-        reject(e);
-      }
-      resolve(difference);
-    };
+  perfLogger?.point('nodeCrawl_end');
+  return {changedFiles, removedFiles};
+}
 
-    if (useNativeFind) {
-      findNative(
-        roots,
-        extensions,
-        ignore,
-        includeSymlinks,
-        rootDir,
-        console,
-        callback,
-      );
-    } else {
-      find(
-        roots,
-        extensions,
-        ignore,
-        includeSymlinks,
-        rootDir,
-        console,
-        callback,
-      );
+/**
+ * Changed files crawled without a stat that were stat'd before may have data
+ * derived from what they held then. Stat those, drop any whose mtime matches,
+ * and record the stats of the rest.
+ */
+async function dropUnmodifiedFiles(
+  rootDir: string,
+  changedFiles: FileData,
+  // Each with the mtime it had before
+  filesToStat: ReadonlyMap<string, number>,
+): Promise<void> {
+  // None if the previous file map is empty, as on a cold start
+  if (filesToStat.size === 0) {
+    return;
+  }
+  const pathUtils = new RootPathUtils(rootDir);
+  const stats: Array<Promise<void>> = [];
+  for (const [normalPath, metadata] of changedFiles) {
+    const modifiedTime = filesToStat.get(normalPath);
+    if (modifiedTime == null) {
+      continue;
     }
-  });
+    stats.push(
+      new Promise(resolve => {
+        fs.lstat(pathUtils.normalToAbsolute(normalPath), (err, stat) => {
+          if (!err && stat) {
+            const mtime = stat.mtime.getTime();
+            if (mtime === modifiedTime) {
+              changedFiles.delete(normalPath);
+            } else {
+              metadata[H.MTIME] = mtime;
+              metadata[H.SIZE] = stat.size;
+            }
+          }
+          // Otherwise deleted since it was crawled, which processing will
+          // discover.
+          resolve();
+        });
+      }),
+    );
+  }
+  await Promise.all(stats);
 }

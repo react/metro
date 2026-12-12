@@ -12,16 +12,31 @@
 import type {FBSourceFunctionMap} from './source-map';
 import type {PluginObj} from '@babel/core';
 import type {NodePath} from '@babel/traverse';
-import type {Node as BabelNode} from '@babel/types';
-import type {MetroBabelFileMetadata} from 'metro-babel-transformer';
+import type {
+  CallExpression as BabelNodeCallExpression,
+  Class as BabelNodeClass,
+  Function as BabelNodeFunction,
+  Identifier as BabelNodeIdentifier,
+  JSXIdentifier as BabelNodeJSXIdentifier,
+  JSXMemberExpression as BabelNodeJSXMemberExpression,
+  MemberExpression as BabelNodeMemberExpression,
+  NewExpression as BabelNodeNewExpression,
+  Node as BabelNode,
+  OptionalCallExpression as BabelNodeOptionalCallExpression,
+  OptionalMemberExpression as BabelNodeOptionalMemberExpression,
+  Program as BabelNodeProgram,
+  SourceLocation as BabelNodeSourceLocation,
+} from '@babel/types';
 
 import B64Builder from './B64Builder';
-import traverse from '@babel/traverse';
+import {traverse} from '@babel/core';
 import * as t from '@babel/types';
 import {
   isAssignmentExpression,
   isClassBody,
   isClassMethod,
+  isClassPrivateMethod,
+  isClassPrivateProperty,
   isClassProperty,
   isExportDefaultDeclaration,
   isIdentifier,
@@ -35,6 +50,7 @@ import {
   isObjectExpression,
   isObjectMethod,
   isObjectProperty,
+  isPrivateName,
   isProgram,
   isRegExpLiteral,
   isTemplateLiteral,
@@ -42,8 +58,15 @@ import {
   isVariableDeclarator,
 } from '@babel/types';
 import invariant from 'invariant';
+import fsPath from 'node:path';
 import nullthrows from 'nullthrows';
-import fsPath from 'path';
+
+// The part of Babel file metadata this plugin writes, which
+// metro-babel-transformer reads back as `MetroBabelFileMetadata`.
+type FunctionMapFileMetadata = {
+  metro?: ?{functionMap?: ?FBSourceFunctionMap, ...},
+  ...
+};
 
 type Position = {
   line: number,
@@ -57,16 +80,14 @@ type RangeMapping = {
 };
 type FunctionMapVisitor = {
   enter: (
-    path:
-      | NodePath<BabelNodeProgram>
-      | NodePath<BabelNodeFunction>
-      | NodePath<BabelNodeClass>,
+    path: | NodePath<BabelNodeProgram>
+    | NodePath<BabelNodeFunction>
+    | NodePath<BabelNodeClass>,
   ) => void,
   exit: (
-    path:
-      | NodePath<BabelNodeProgram>
-      | NodePath<BabelNodeFunction>
-      | NodePath<BabelNodeClass>,
+    path: | NodePath<BabelNodeProgram>
+    | NodePath<BabelNodeFunction>
+    | NodePath<BabelNodeClass>,
   ) => void,
 };
 export type Context = {filename?: ?string, ...};
@@ -121,8 +142,6 @@ function functionMapBabelPlugin(): PluginObj<> {
         path && t.isProgram(path.node),
         'path missing or not a program node',
       );
-      // $FlowFixMe[prop-missing] checked above
-      // $FlowFixMe[incompatible-type-arg] checked above
       const programPath: NodePath<BabelNodeProgram> = path as $FlowFixMe;
 
       visitor.enter(programPath);
@@ -133,7 +152,7 @@ function functionMapBabelPlugin(): PluginObj<> {
       visitor.exit(programPath);
 
       // $FlowFixMe[incompatible-type] Babel `File` is not generically typed
-      const metroMetadata: MetroBabelFileMetadata = metadata;
+      const metroMetadata: FunctionMapFileMetadata = metadata;
 
       const functionMap = encoder.getResult();
 
@@ -149,7 +168,7 @@ function functionMapBabelPlugin(): PluginObj<> {
 
 function getFunctionMapVisitor(
   context: ?Context,
-  pushMapping: RangeMapping => void,
+  pushMapping: (mapping: RangeMapping) => void,
 ): FunctionMapVisitor {
   const nameStack: Array<{loc: BabelNodeSourceLocation, name: string}> = [];
   let tailPos = {line: 1, column: 0};
@@ -213,7 +232,7 @@ function getFunctionMapVisitor(
 function forEachMapping(
   ast: BabelNode,
   context: ?Context,
-  pushMapping: RangeMapping => void,
+  pushMapping: (mapping: RangeMapping) => void,
 ) {
   const visitor = getFunctionMapVisitor(context, pushMapping);
 
@@ -249,7 +268,11 @@ function getNameForPath(path: NodePath<>): string {
   let kind: ?string;
 
   // Find or construct an AST node that names the current node.
-  if (isObjectMethod(node) || isClassMethod(node)) {
+  if (
+    isObjectMethod(node) ||
+    isClassMethod(node) ||
+    isClassPrivateMethod(node)
+  ) {
     // ({ foo() {} });
     id = node.key;
     if (node.kind !== 'method' && node.kind !== 'constructor') {
@@ -259,7 +282,11 @@ function getNameForPath(path: NodePath<>): string {
     // Also store the path to the property so we can find its context
     // (object/class) later and add _its_ name to the result.
     propertyPath = path;
-  } else if (isObjectProperty(parent) || isClassProperty(parent)) {
+  } else if (
+    isObjectProperty(parent) ||
+    isClassProperty(parent) ||
+    isClassPrivateProperty(parent)
+  ) {
     // ({ foo: function() {} });
     id = parent.key;
     // Also store the path to the property so we can find its context
@@ -444,6 +471,9 @@ function getNamePartsFromId(id: BabelNode): ReadonlyArray<string> {
 
   if (isImport(id)) {
     name = 'import';
+  } else if (isPrivateName(id)) {
+    // class C { #m() {} }
+    name = '#' + id.id.name;
   }
 
   if (name != null) {

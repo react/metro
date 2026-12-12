@@ -230,8 +230,7 @@ describe('Cache', () => {
 
   describe('disabled cache', () => {
     test('returns null for reads', async () => {
-      // $FlowFixMe[missing-empty-array-annot]
-      const cache = new Cache([]);
+      const cache = new Cache<string>([]);
 
       const result = await cache.get(Buffer.from('foo'));
 
@@ -239,8 +238,7 @@ describe('Cache', () => {
     });
 
     test('ignores writes', async () => {
-      // $FlowFixMe[missing-empty-array-annot]
-      const cache = new Cache([]);
+      const cache = new Cache<string>([]);
 
       await cache.set(Buffer.from('foo'), 'value');
       const result = await cache.get(Buffer.from('foo'));
@@ -249,13 +247,70 @@ describe('Cache', () => {
     });
 
     test('logs nothing', async () => {
-      // $FlowFixMe[missing-empty-array-annot]
-      const cache = new Cache([]);
+      const cache = new Cache<string>([]);
 
       await cache.set(Buffer.from('foo'), 'value');
       await cache.get(Buffer.from('foo'));
 
       expect(log).toEqual([]);
+    });
+  });
+  describe('set while a get of the same key is under way', () => {
+    function deferred<T>(): {promise: Promise<T>, resolve: (value: T) => void} {
+      let resolve: (value: T) => void = () => {};
+      const promise = new Promise<T>(r => {
+        resolve = r;
+      });
+      return {promise, resolve};
+    }
+
+    async function flush() {
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+    }
+
+    test('does not write to the store that then hits', async () => {
+      const local = createStore();
+      const remote = createStore();
+      const remoteRead = deferred<?string>();
+      remote.get.mockImplementation(() => remoteRead.promise);
+      const cache = new Cache([local, remote]);
+      const key = Buffer.from('foo');
+
+      const read = cache.get(key);
+      await flush();
+      const write = cache.set(key, 'computed');
+      await flush();
+
+      // The store the read has missed is written at once.
+      expect(local.set).toHaveBeenCalledWith(key, 'computed');
+      expect(remote.set).not.toHaveBeenCalled();
+
+      remoteRead.resolve('cached');
+      expect(await read).toBe('cached');
+      await write;
+      expect(remote.set).not.toHaveBeenCalled();
+    });
+
+    test('writes the rest once the read misses', async () => {
+      const local = createStore();
+      const remote = createStore();
+      const remoteRead = deferred<?string>();
+      remote.get.mockImplementation(() => remoteRead.promise);
+      const cache = new Cache([local, remote]);
+      const key = Buffer.from('foo');
+
+      const read = cache.get(key);
+      await flush();
+      const write = cache.set(key, 'computed');
+      await flush();
+      expect(remote.set).not.toHaveBeenCalled();
+
+      remoteRead.resolve(null);
+      expect(await read).toBe(null);
+      await write;
+      expect(remote.set).toHaveBeenCalledWith(key, 'computed');
     });
   });
 });

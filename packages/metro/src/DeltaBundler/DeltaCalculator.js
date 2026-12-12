@@ -10,15 +10,33 @@
  */
 
 import type {DeltaResult, Options} from './types';
-import type {RootPerfLogger} from 'metro-config';
 import type {ChangeEvent} from 'metro-file-map';
 
+import {deriveVirtualModulePath} from '../lib/modulePath';
 import {Graph} from './Graph';
-import EventEmitter from 'events';
-import path from 'path';
+import debugModule from 'debug';
+import crypto from 'node:crypto';
+import EventEmitter from 'node:events';
+import path from 'node:path';
 
-// eslint-disable-next-line import/no-commonjs
-const debug = require('debug')('Metro:DeltaCalculator');
+const debug = debugModule('Metro:DeltaCalculator');
+
+/**
+ * Assigns a unique, stable `changeId` to each `ChangeEvent` from the file
+ * watcher. Since all `DeltaCalculator` instances share the same
+ * `ChangeEvent` object reference per file system change, the `WeakMap`
+ * ensures each gets the same `changeId`.
+ */
+const changeEventIds: WeakMap<ChangeEvent, string> = new WeakMap();
+
+/**
+ * Returns the modules that a change event invalidates other than by naming
+ * them, e.g. those whose dependencies may now resolve differently, by the path
+ * each resolves from.
+ */
+export type GetInvalidatedModules = (
+  changeEvent: ChangeEvent,
+) => ?Iterable<string>;
 
 /**
  * This class is in charge of calculating the delta of changed modules that
@@ -35,6 +53,11 @@ export default class DeltaCalculator<T> extends EventEmitter {
   _modifiedFiles: Set<string> = new Set();
   _addedFiles: Set<string> = new Set();
   _requiresReset: boolean = false;
+  readonly #getInvalidatedModules: ?GetInvalidatedModules;
+  // What `#getInvalidatedModules` has returned since the last build. These
+  // don't go through the file transitions, so an invalidation never undoes a
+  // deletion, including one restored after a failed build.
+  #invalidatedModules: Set<string> = new Set();
 
   _graph: Graph<T>;
 
@@ -42,11 +65,13 @@ export default class DeltaCalculator<T> extends EventEmitter {
     entryPoints: ReadonlySet<string>,
     changeEventSource: EventEmitter,
     options: Options<T>,
+    unstable_getInvalidatedModules?: ?GetInvalidatedModules,
   ) {
     super();
 
     this._options = options;
     this._changeEventSource = changeEventSource;
+    this.#getInvalidatedModules = unstable_getInvalidatedModules;
 
     this._graph = new Graph({
       entryPoints,
@@ -75,6 +100,7 @@ export default class DeltaCalculator<T> extends EventEmitter {
     this._modifiedFiles = new Set();
     this._deletedFiles = new Set();
     this._addedFiles = new Set();
+    this.#invalidatedModules = new Set();
   }
 
   /**
@@ -92,7 +118,8 @@ export default class DeltaCalculator<T> extends EventEmitter {
     debug('Calculating delta (reset: %s, shallow: %s)', reset, shallow);
     // If there is already a build in progress, wait until it finish to start
     // processing a new one (delta server doesn't support concurrent builds).
-    if (this._currentBuildPromise) {
+    // Another request waiting on the same build may start the next one first.
+    while (this._currentBuildPromise) {
       await this._currentBuildPromise;
     }
 
@@ -107,18 +134,27 @@ export default class DeltaCalculator<T> extends EventEmitter {
     this._addedFiles = new Set();
     const requiresReset = this._requiresReset;
     this._requiresReset = false;
+    const invalidatedModules = this.#invalidatedModules;
+    this.#invalidatedModules = new Set();
 
+    const markModified = (file: string) => {
+      if (!addedFiles.has(file) && !deletedFiles.has(file)) {
+        modifiedFiles.add(file);
+      }
+    };
     // Revisit all files if changes require a graph reset - resolutions may be
     // invalidated but we don't yet know which. This should be optimized in the
     // future.
     if (requiresReset) {
-      const markModified = (file: string) => {
-        if (!addedFiles.has(file) && !deletedFiles.has(file)) {
-          modifiedFiles.add(file);
-        }
-      };
       this._graph.dependencies.forEach((_, key) => markModified(key));
       this._graph.entryPoints.forEach(markModified);
+    }
+    // Revisit the modules that changes invalidated without naming them, e.g.
+    // the importer of `foo` once there is a `foo.ios.js`.
+    for (const sourcePath of invalidatedModules) {
+      markModified(sourcePath);
+      // A virtual module resolves from its virtual path.
+      markModified(deriveVirtualModulePath(sourcePath));
     }
 
     // Concurrent requests should reuse the same bundling process. To do so,
@@ -139,9 +175,17 @@ export default class DeltaCalculator<T> extends EventEmitter {
       // processed (since we haven't actually created any delta). If we do not
       // do so, asking for a delta after an error will produce an empty Delta,
       // which is not correct.
-      modifiedFiles.forEach((file: string) => this._modifiedFiles.add(file));
-      deletedFiles.forEach((file: string) => this._deletedFiles.add(file));
-      addedFiles.forEach((file: string) => this._addedFiles.add(file));
+      // Changes that arrived while this delta was being built happened after
+      // the ones it took, so they are applied on top of them.
+      const laterAddedFiles = this._addedFiles;
+      const laterModifiedFiles = this._modifiedFiles;
+      const laterDeletedFiles = this._deletedFiles;
+      this._addedFiles = addedFiles;
+      this._modifiedFiles = modifiedFiles;
+      this._deletedFiles = deletedFiles;
+      laterAddedFiles.forEach((file: string) => this.#markAdded(file));
+      laterModifiedFiles.forEach((file: string) => this.#markModified(file));
+      laterDeletedFiles.forEach((file: string) => this.#markDeleted(file));
 
       throw error;
     } finally {
@@ -172,76 +216,95 @@ export default class DeltaCalculator<T> extends EventEmitter {
     return this._graph;
   }
 
-  _handleMultipleFileChanges = (changeEvent: ChangeEvent) => {
-    changeEvent.eventsQueue.forEach(eventInfo => {
-      this._handleFileChange(eventInfo, changeEvent.logger);
-    });
-  };
+  #shouldReset(
+    canonicalPath: string,
+    metadata: {readonly isSymlink: boolean, ...},
+  ): boolean {
+    if (metadata.isSymlink) {
+      return true;
+    }
 
-  /**
-   * Handles a single file change. To avoid doing any work before it's needed,
-   * the listener only stores the modified file, which will then be used later
-   * when the delta needs to be calculated.
-   */
-  _handleFileChange = (
-    {type, filePath, metadata}: ChangeEvent['eventsQueue'][number],
-    logger: ?RootPerfLogger,
-  ): unknown => {
-    debug('Handling %s: %s (type: %s)', type, filePath, metadata.type);
     if (
-      metadata.type === 'l' ||
-      (this._options.unstable_enablePackageExports &&
-        filePath.endsWith(path.sep + 'package.json'))
+      this._options.unstable_enablePackageExports &&
+      (canonicalPath === 'package.json' ||
+        canonicalPath.endsWith(path.sep + 'package.json'))
     ) {
-      this._requiresReset = true;
-      this.emit('change', {logger});
-    }
-    let state: void | 'deleted' | 'modified' | 'added';
-    if (this._deletedFiles.has(filePath)) {
-      state = 'deleted';
-    } else if (this._modifiedFiles.has(filePath)) {
-      state = 'modified';
-    } else if (this._addedFiles.has(filePath)) {
-      state = 'added';
+      return true;
     }
 
-    let nextState: 'deleted' | 'modified' | 'added';
-    if (type === 'delete') {
-      nextState = 'deleted';
-    } else if (type === 'add') {
-      // A deleted+added file is modified
-      nextState = state === 'deleted' ? 'modified' : 'added';
+    return false;
+  }
+
+  // Deleted+added = modified, otherwise added.
+  #markAdded(absolutePath: string): void {
+    if (this._deletedFiles.has(absolutePath)) {
+      this._deletedFiles.delete(absolutePath);
+      this._modifiedFiles.add(absolutePath);
     } else {
-      // type === 'change'
-      // An added+modified file is added
-      nextState = state === 'added' ? 'added' : 'modified';
+      this._addedFiles.add(absolutePath);
+      this._modifiedFiles.delete(absolutePath);
+    }
+  }
+
+  // Added+modified stays added, otherwise modified.
+  #markModified(absolutePath: string): void {
+    if (!this._addedFiles.has(absolutePath)) {
+      this._modifiedFiles.add(absolutePath);
+    }
+    this._deletedFiles.delete(absolutePath);
+  }
+
+  // Added+deleted = no change, otherwise deleted.
+  #markDeleted(absolutePath: string): void {
+    if (this._addedFiles.has(absolutePath)) {
+      this._addedFiles.delete(absolutePath);
+    } else {
+      this._deletedFiles.add(absolutePath);
+      this._modifiedFiles.delete(absolutePath);
+    }
+  }
+
+  _handleMultipleFileChanges = (changeEvent: ChangeEvent) => {
+    const {changes, logger, rootDir} = changeEvent;
+
+    const invalidatedModules = this.#getInvalidatedModules?.(changeEvent);
+    if (invalidatedModules != null) {
+      for (const sourcePath of invalidatedModules) {
+        this.#invalidatedModules.add(sourcePath);
+      }
     }
 
-    switch (nextState) {
-      case 'deleted':
-        this._deletedFiles.add(filePath);
-        this._modifiedFiles.delete(filePath);
-        this._addedFiles.delete(filePath);
-        break;
-      case 'added':
-        this._addedFiles.add(filePath);
-        this._deletedFiles.delete(filePath);
-        this._modifiedFiles.delete(filePath);
-        break;
-      case 'modified':
-        this._modifiedFiles.add(filePath);
-        this._deletedFiles.delete(filePath);
-        this._addedFiles.delete(filePath);
-        break;
-      default:
-        nextState as empty;
+    for (const [canonicalPath, metadata] of changes.addedFiles) {
+      debug('Handling add: %s', canonicalPath);
+      if (this.#shouldReset(canonicalPath, metadata)) {
+        this._requiresReset = true;
+      }
+      this.#markAdded(path.join(rootDir, canonicalPath));
     }
 
-    // Notify users that there is a change in some of the bundle files. This
-    // way the client can choose to refetch the bundle.
-    this.emit('change', {
-      logger,
-    });
+    for (const [canonicalPath, metadata] of changes.modifiedFiles) {
+      debug('Handling change: %s', canonicalPath);
+      if (this.#shouldReset(canonicalPath, metadata)) {
+        this._requiresReset = true;
+      }
+      this.#markModified(path.join(rootDir, canonicalPath));
+    }
+
+    for (const [canonicalPath, metadata] of changes.removedFiles) {
+      debug('Handling delete: %s', canonicalPath);
+      if (this.#shouldReset(canonicalPath, metadata)) {
+        this._requiresReset = true;
+      }
+      this.#markDeleted(path.resolve(rootDir, canonicalPath));
+    }
+
+    let changeId = changeEventIds.get(changeEvent);
+    if (changeId == null) {
+      changeId = crypto.randomUUID();
+      changeEventIds.set(changeEvent, changeId);
+    }
+
+    this.emit('change', {logger, changeId});
   };
 
   async _getChangedDependencies(
@@ -273,6 +336,16 @@ export default class DeltaCalculator<T> extends EventEmitter {
         if (!deletedFiles.has(modifiedModulePath)) {
           modifiedFiles.add(modifiedModulePath);
         }
+      }
+    });
+
+    // An added file the graph already holds was deleted and recreated during
+    // a build, so its module is stale. It is modified, not added, since it
+    // never left the graph.
+    addedFiles.forEach((filePath: string) => {
+      if (this._graph.dependencies.has(filePath)) {
+        addedFiles.delete(filePath);
+        modifiedFiles.add(filePath);
       }
     });
 

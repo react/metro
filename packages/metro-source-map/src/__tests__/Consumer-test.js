@@ -133,6 +133,33 @@ describe('basic maps', () => {
         }
       `);
     });
+
+    test('a column before the first mapping on its line is unmapped', () => {
+      const consumer = new Consumer({
+        version: 3,
+        mappings: 'AAAA;KAAC',
+        names: [],
+        sources: ['source0'],
+      });
+      expect(
+        consumer.originalPositionFor({line: add1(1), column: add0(4)}),
+      ).toEqual({source: null, name: null, line: null, column: null});
+      expect(
+        consumer.originalPositionFor({line: add1(1), column: add0(5)}),
+      ).toEqual({source: 'source0', name: null, line: 1, column: 1});
+    });
+
+    test('mappings at the same generated column resolve to the last', () => {
+      const consumer = new Consumer({
+        version: 3,
+        mappings: 'AAAA,AACA',
+        names: [],
+        sources: ['source0'],
+      });
+      expect(
+        consumer.originalPositionFor({line: add1(0), column: add0(0)}),
+      ).toEqual({source: 'source0', name: null, line: 2, column: 0});
+    });
   });
 
   describe('generatedMappings()', () => {
@@ -216,6 +243,64 @@ describe('basic maps', () => {
           },
         ]
       `);
+    });
+
+    test('multi-digit and negative deltas, empty segments and lines', () => {
+      expect([
+        ...new Consumer({
+          version: 3,
+          mappings: 'AAAU,gBCoBHC,,w+B;;KDjBg9D',
+          names: ['name0', 'name1'],
+          sources: ['source0', 'source1'],
+        }).generatedMappings(),
+      ]).toEqual([
+        {
+          generatedLine: 1,
+          generatedColumn: 0,
+          source: 'source0',
+          name: null,
+          originalLine: 1,
+          originalColumn: 10,
+        },
+        {
+          generatedLine: 1,
+          generatedColumn: 16,
+          source: 'source1',
+          name: 'name1',
+          originalLine: 21,
+          originalColumn: 7,
+        },
+        {
+          generatedLine: 1,
+          generatedColumn: 1016,
+          source: null,
+          name: null,
+          originalLine: null,
+          originalColumn: null,
+        },
+        {
+          generatedLine: 3,
+          generatedColumn: 5,
+          source: 'source0',
+          name: null,
+          originalLine: 4,
+          originalColumn: 2007,
+        },
+      ]);
+    });
+
+    test.each([
+      ['AA', 'Invalid original line delta'],
+      ['AAAA,AAA', 'Invalid original column delta'],
+      ['AAAA,A!AA', undefined],
+    ])('throws on malformed mappings %s', (mappings, message) => {
+      const consumer = new Consumer({
+        version: 3,
+        mappings,
+        names: [],
+        sources: ['source0'],
+      });
+      expect(() => [...consumer.generatedMappings()]).toThrow(message);
     });
   });
 
@@ -527,6 +612,48 @@ describe('indexed (sectioned) maps', () => {
     });
   });
 
+  describe('generatedMappings()', () => {
+    test('applies the section offset to generated positions', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {
+              version: 3,
+              names: [],
+              sources: ['section0_source0'],
+              mappings: 'AAAA',
+            },
+          },
+          {
+            offset: {line: 0, column: 4},
+            map: {
+              version: 3,
+              names: [],
+              sources: ['section1_source0'],
+              mappings: 'CAAA;AACA',
+            },
+          },
+        ],
+      });
+      expect(
+        [...consumer.generatedMappings()].map(mapping => [
+          mapping.generatedLine,
+          mapping.generatedColumn,
+          mapping.source,
+        ]),
+      ).toEqual([
+        [1, 0, 'section0_source0'],
+        // Unmapped from the start of section 1 until its first mapping
+        [1, 4, null],
+        [1, 5, 'section1_source0'],
+        // The column offset only applies to the first line of a section
+        [2, 0, 'section1_source0'],
+      ]);
+    });
+  });
+
   describe('sourceContentFor', () => {
     test('empty map', () => {
       const consumer = new Consumer({
@@ -577,6 +704,169 @@ describe('indexed (sectioned) maps', () => {
               names: [],
               sources: ['a.js'],
               sourcesContent: ['content of a.js'],
+            },
+          },
+        ],
+      });
+      expect(consumer.sourceContentFor('a.js', true)).toBe('content of a.js');
+    });
+
+    test('uses the first section with content', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['a.js'],
+              sourcesContent: ['content in section 0'],
+            },
+          },
+          {
+            offset: {line: 1, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['./a.js'],
+              sourcesContent: ['content in section 1'],
+            },
+          },
+        ],
+      });
+      expect(consumer.sourceContentFor('a.js', true)).toBe(
+        'content in section 0',
+      );
+    });
+
+    test('skips sections without sourcesContent', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {version: 3, mappings: '', names: [], sources: ['a.js']},
+          },
+          {
+            offset: {line: 1, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['a.js'],
+              sourcesContent: ['content of a.js'],
+            },
+          },
+        ],
+      });
+      expect(consumer.sourceContentFor('a.js', true)).toBe('content of a.js');
+      expect(consumer.sourceContentFor('missing.js', true)).toBeNull();
+    });
+
+    test('uses the first entry for a source repeated within a section', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['a.js', './a.js'],
+              sourcesContent: [null, 'second entry in section 1'],
+            },
+          },
+          {
+            offset: {line: 1, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['a.js'],
+              sourcesContent: ['content of a.js'],
+            },
+          },
+        ],
+      });
+      expect(consumer.sourceContentFor('a.js', true)).toBe('content of a.js');
+    });
+
+    test('normalizes the requested source', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['a.js'],
+              sourcesContent: ['content of a.js'],
+            },
+          },
+        ],
+      });
+      expect(consumer.sourceContentFor('./a.js', true)).toBe('content of a.js');
+    });
+
+    test('found in a map with a sourceRoot section', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sources: ['b.js'],
+              sourcesContent: ['content of b.js'],
+            },
+          },
+          {
+            offset: {line: 1, column: 0},
+            map: {
+              version: 3,
+              mappings: '',
+              names: [],
+              sourceRoot: '/root',
+              sources: ['/root/a.js'],
+              sourcesContent: ['content of a.js'],
+            },
+          },
+        ],
+      });
+      expect(consumer.sourceContentFor('/root/a.js', true)).toBe(
+        'content of a.js',
+      );
+      expect(consumer.sourceContentFor('b.js', true)).toBe('content of b.js');
+    });
+
+    test('found in a nested section', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: {
+              version: 3,
+              sections: [
+                {
+                  offset: {line: 0, column: 0},
+                  map: {
+                    version: 3,
+                    mappings: '',
+                    names: [],
+                    sources: ['a.js'],
+                    sourcesContent: ['content of a.js'],
+                  },
+                },
+              ],
             },
           },
         ],

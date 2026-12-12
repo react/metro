@@ -13,7 +13,6 @@ import type {
   Console,
   DuplicatesIndex,
   DuplicatesSet,
-  FileMapDelta,
   FileMapPlugin,
   FileMapPluginInitOptions,
   FileMapPluginWorker,
@@ -24,6 +23,7 @@ import type {
   HTypeValue,
   Path,
   PerfLogger,
+  ReadonlyFileSystemChanges,
 } from '../flow-types';
 
 import H from '../constants';
@@ -32,9 +32,9 @@ import {chainComparators, compareStrings} from '../lib/sorting';
 import {DuplicateHasteCandidatesError} from './haste/DuplicateHasteCandidatesError';
 import getPlatformExtension from './haste/getPlatformExtension';
 import {HasteConflictsError} from './haste/HasteConflictsError';
-import path from 'path';
+import path from 'node:path';
 
-const EMPTY_OBJ: Readonly<{[string]: HasteMapItemMetadata}> = {};
+const EMPTY_OBJ: Readonly<{[key: string]: HasteMapItemMetadata}> = {};
 const EMPTY_MAP: ReadonlyMap<string, DuplicatesSet> = new Map();
 const PACKAGE_JSON = /(?:[/\\]|^)package\.json$/;
 
@@ -52,22 +52,28 @@ export type HasteMapOptions = Readonly<{
   failValidationOnConflicts: boolean,
 }>;
 
-export default class HastePlugin
-  implements HasteMap, FileMapPlugin<null, string | null>
-{
-  +name: 'haste' = 'haste';
+/** What `HastePlugin` reports via `getPluginChanges`. */
+export type HasteChanges = Readonly<{
+  // Names whose lookup may have changed, on any platform, duplicates included
+  changedNames: ReadonlySet<string>,
+}>;
 
-  +#console: ?Console;
-  +#duplicates: DuplicatesIndex = new Map();
-  +#enableHastePackages: boolean;
-  +#failValidationOnConflicts: boolean;
-  #getModuleNameByPath: string => ?string;
-  +#hasteImplModulePath: ?string;
-  +#map: Map<string, HasteMapItem> = new Map();
-  +#pathUtils: RootPathUtils;
-  +#perfLogger: ?PerfLogger;
-  +#platforms: ReadonlySet<string>;
-  +#rootDir: Path;
+export default class HastePlugin
+  implements HasteMap, FileMapPlugin<null, string | null, HasteChanges | void>
+{
+  readonly name: 'haste' = 'haste';
+
+  readonly #console: ?Console;
+  readonly #duplicates: DuplicatesIndex = new Map();
+  readonly #enableHastePackages: boolean;
+  readonly #failValidationOnConflicts: boolean;
+  #getModuleNameByPath: (mixedPath: string) => ?string;
+  readonly #hasteImplModulePath: ?string;
+  readonly #map: Map<string, HasteMapItem> = new Map();
+  readonly #pathUtils: RootPathUtils;
+  readonly #perfLogger: ?PerfLogger;
+  readonly #platforms: ReadonlySet<string>;
+  readonly #rootDir: Path;
 
   constructor(options: HasteMapOptions) {
     this.#console = options.console ?? global.console;
@@ -80,10 +86,11 @@ export default class HastePlugin
     this.#failValidationOnConflicts = options.failValidationOnConflicts;
   }
 
-  async initialize({
-    files,
-  }: FileMapPluginInitOptions<null, string | null>): Promise<void> {
+  async initialize(
+    opts: FileMapPluginInitOptions<null, string | null>,
+  ): Promise<void> {
     this.#perfLogger?.point('constructHasteMap_start');
+    const files = opts.files;
     let hasteFiles = 0;
     for (const {
       baseName,
@@ -108,11 +115,11 @@ export default class HastePlugin
       }
     }
     this.#getModuleNameByPath = mixedPath => {
-      const result = files.lookup(mixedPath);
+      const result = opts.getOrComputeFileData(mixedPath);
       return result.exists &&
         result.type === 'f' &&
-        typeof result.pluginData === 'string'
-        ? result.pluginData
+        typeof result.data === 'string'
+        ? result.data
         : null;
     };
     this.#perfLogger?.point('constructHasteMap_end');
@@ -138,8 +145,6 @@ export default class HastePlugin
       platform,
       !!supportsNativePlatform,
     );
-    /* $FlowFixMe[invalid-compare] Error discovered during Constant Condition
-     * roll out. See https://fburl.com/workplace/4oq3zi07. */
     if (module && module[H.TYPE] === (type ?? H.MODULE)) {
       const modulePath = module[H.PATH];
       return modulePath && this.#pathUtils.normalToAbsolute(modulePath);
@@ -237,26 +242,40 @@ export default class HastePlugin
     );
   }
 
-  bulkUpdate(delta: FileMapDelta<?string>): void {
+  onChanged(delta: ReadonlyFileSystemChanges<?string>): HasteChanges | void {
+    let changedNames: ?Set<string> = null;
+    const onNameChanged = (name: string) => {
+      if (changedNames == null) {
+        changedNames = new Set<string>();
+      }
+      changedNames.add(name);
+    };
     // Process removals first so that moves aren't treated as duplicates.
-    for (const [normalPath, maybeHasteId] of delta.removed) {
-      this.onRemovedFile(normalPath, maybeHasteId);
+    for (const [canonicalPath, maybeHasteId] of delta.removedFiles) {
+      this.#onRemovedFile(canonicalPath, maybeHasteId);
+      if (maybeHasteId != null) {
+        onNameChanged(maybeHasteId);
+      }
     }
-    for (const [normalPath, maybeHasteId] of delta.addedOrModified) {
-      this.onNewOrModifiedFile(normalPath, maybeHasteId);
+    for (const [canonicalPath, maybeHasteId] of delta.addedFiles) {
+      this.#onNewFile(canonicalPath, maybeHasteId);
+      if (maybeHasteId != null) {
+        onNameChanged(maybeHasteId);
+      }
     }
+    return changedNames != null ? {changedNames} : undefined;
   }
 
-  onNewOrModifiedFile(relativeFilePath: string, id: ?string) {
+  #onNewFile(canonicalPath: string, id: ?string) {
     if (id == null) {
       // Not a Haste module or package
       return;
     }
 
     const module: HasteMapItemMetadata = [
-      relativeFilePath,
+      canonicalPath,
       this.#enableHastePackages &&
-      path.basename(relativeFilePath) === 'package.json'
+      path.basename(canonicalPath) === 'package.json'
         ? H.PACKAGE
         : H.MODULE,
     ];
@@ -324,14 +343,14 @@ export default class HastePlugin
     hasteMapItem[platform] = module;
   }
 
-  onRemovedFile(relativeFilePath: string, moduleName: ?string) {
+  #onRemovedFile(canonicalPath: string, moduleName: ?string) {
     if (moduleName == null) {
       // Not a Haste module or package
       return;
     }
 
     const platform =
-      getPlatformExtension(relativeFilePath, this.#platforms) ||
+      getPlatformExtension(canonicalPath, this.#platforms) ||
       H.GENERIC_PLATFORM;
 
     const hasteMapItem = this.#map.get(moduleName);
@@ -344,7 +363,7 @@ export default class HastePlugin
       }
     }
 
-    this.#recoverDuplicates(moduleName, relativeFilePath);
+    this.#recoverDuplicates(moduleName, canonicalPath);
   }
 
   assertValid(): void {

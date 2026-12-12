@@ -19,6 +19,8 @@
 
 .heroButtons {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
   justify-content: center
 }
 

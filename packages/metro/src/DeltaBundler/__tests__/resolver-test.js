@@ -21,23 +21,22 @@ const {
   DuplicateHasteCandidatesError,
   default: {H: Haste},
 } = require('metro-file-map');
-const path = require('path');
+const path = require('node:path');
 
 const mockPlatform = process.platform;
 
 jest.useRealTimers();
 jest
   // It's noticeably faster to prevent running watchman from FileWatcher.
-  .mock('child_process', () => ({}))
-  .mock('os', () => ({
-    ...jest.requireActual('os'),
+  .mock('node:child_process', () => ({}))
+  .mock('node:os', () => ({
+    ...jest.requireActual('node:os'),
     platform: () => 'test',
     tmpdir: () => (mockPlatform === 'win32' ? 'C:\\tmp' : '/tmp'),
     hostname: () => 'testhost',
     endianness: () => 'LE',
     release: () => '',
   }))
-  .mock('graceful-fs', () => require('fs'))
   .spyOn(console, 'warn')
   .mockImplementation(() => {});
 
@@ -79,13 +78,13 @@ function dep(name: string): TransformResultDependency {
     for (const entName in desc) {
       const ent = desc[entName];
 
-      const entPath = require('path').join(dirPath, entName);
+      const entPath = jest.requireMock('node:path').join(dirPath, entName);
       if (typeof ent === 'string') {
         fs.writeFileSync(entPath, ent);
         continue;
       }
       if (typeof ent !== 'object') {
-        throw new Error(require('util').format('invalid entity:', ent));
+        throw new Error(require('node:util').format('invalid entity:', ent));
       }
       fs.mkdirSync(entPath);
       mockDir(entPath, ent);
@@ -126,7 +125,7 @@ function dep(name: string): TransformResultDependency {
         from: string,
         dependency: TransformResultDependency,
         resolverOptions?: ResolverInputOptions = {dev: true},
-        options: void | {assumeFlatNodeModules: boolean},
+        options?: {assumeFlatNodeModules: boolean},
       ) =>
         dependencyGraph.resolveDependency(
           from,
@@ -162,20 +161,31 @@ function dep(name: string): TransformResultDependency {
 
       if (osPlatform === 'win32') {
         const mockPath = jest.requireActual<{win32: unknown}>('path');
-        jest.mock('path', () => mockPath.win32);
+        jest.mock('node:path', () => mockPath.win32);
         jest.mock(
-          'fs',
+          'node:fs',
           () => new (require('metro-memory-fs'))({platform: 'win32'}),
         );
       } else {
-        jest.mock('path', () => jest.requireActual('path'));
-        jest.mock('fs', () => new (require('metro-memory-fs'))());
+        const mockPath = jest.requireActual<{posix: unknown}>('path');
+        jest.mock('node:path', () => mockPath.posix);
+        jest.mock('node:fs', () => new (require('metro-memory-fs'))());
       }
 
-      // $FlowFixMe[cannot-write]
-      require('os').tmpdir = () => p('/tmp');
+      jest.requireMock('node:os').tmpdir = () => p('/tmp');
 
-      fs = require('fs');
+      // Node resolves Metro's own metro-runtime and `@babel/runtime` to paths
+      // on the host, which are not valid for the platform under test.
+      jest.doMock('../../lib/metroRuntime', () => ({
+        getMetroRuntimePackageJsonPath: () =>
+          p('/root/node_modules/metro-runtime/package.json'),
+      }));
+      jest.doMock('../../lib/metroBabelRuntime', () => ({
+        getMetroBabelRuntimePackageJsonPath: () =>
+          p('/root/node_modules/@babel/runtime/package.json'),
+      }));
+
+      fs = jest.requireMock('node:fs');
       originalError = console.error;
       // $FlowFixMe[cannot-write]
       console.error = jest.fn((...args) => {
@@ -186,6 +196,7 @@ function dep(name: string): TransformResultDependency {
         ) {
           return;
         }
+        // $FlowFixMe[incompatible-type]
         originalError(...args);
       });
     });
@@ -440,6 +451,42 @@ function dep(name: string): TransformResultDependency {
       });
     });
 
+    describe('blockList config param', () => {
+      test('hides files matching a pattern in a blockList array', async () => {
+        setMockFileSystem({
+          'index.js': '',
+          'a.js': '',
+          'blocked.js': '',
+        });
+
+        resolver = await createResolver({
+          resolver: {blockList: [/blocked\.js$/]},
+        });
+
+        expect(resolver.resolve(p('/root/index.js'), dep('./a'))).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/a.js'),
+        });
+        expect(() =>
+          resolver.resolve(p('/root/index.js'), dep('./blocked')),
+        ).toThrow(/Unable to resolve module \.\/blocked/);
+      });
+
+      test('does not hide any file with an empty blockList array', async () => {
+        setMockFileSystem({
+          'index.js': '',
+          'a.js': '',
+        });
+
+        resolver = await createResolver({resolver: {blockList: []}});
+
+        expect(resolver.resolve(p('/root/index.js'), dep('./a'))).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/a.js'),
+        });
+      });
+    });
+
     describe('absolute paths', () => {
       test('supports requiring absolute paths', async () => {
         setMockFileSystem({
@@ -548,7 +595,31 @@ function dep(name: string): TransformResultDependency {
         });
       });
 
-      test('finds the appropiate node_modules folder', async () => {
+      test.each([
+        ['foo/.', 'lib/m.js'],
+        ['foo/lib/.', 'lib/index.js'],
+      ])(
+        'resolves %s, a package subpath ending in "."',
+        async (name, expected) => {
+          setMockFileSystem({
+            'index.js': '',
+            node_modules: {
+              foo: {
+                'package.json': JSON.stringify({name: 'foo', main: 'lib/m.js'}),
+                lib: {'m.js': '', 'index.js': ''},
+              },
+            },
+          });
+
+          resolver = await createResolver();
+          expect(resolver.resolve(p('/root/index.js'), dep(name))).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/node_modules/foo/' + expected),
+          });
+        },
+      );
+
+      test('finds the appropriate node_modules folder', async () => {
         setMockFileSystem({
           node_modules: {
             foo: {
@@ -1370,6 +1441,233 @@ function dep(name: string): TransformResultDependency {
           filePath: p('/root/node_modules/aPackage/main-custom.js'),
         });
       });
+
+      // These pin which package's "browser" field applies to files reached
+      // through a symlink. A symlinked directory's target is checked before
+      // continuing up from the link's parent, and a symlinked file is scoped
+      // by where the link is. This behavior isn't covered by any spec.
+      //
+      // The tests map `.ios.js` files because a "browser" key for a `.js` or
+      // `.json` file also matches the extensionless path, which is redirected
+      // separately. Platform-specific keys are only matched per candidate
+      // extension.
+      describe('package scope of files reached through a symlink', () => {
+        test.each([
+          [true, '/root/store/pkg/dist/sub.js'],
+          [false, '/root/store/pkg/sub/legacy.js'],
+        ])(
+          'a symlinked package with a nested package.json, with unstable_resolveExportsFromPackageRoot: %s',
+          async (unstable_resolveExportsFromPackageRoot, expected) => {
+            setMockFileSystem({
+              'index.js': '',
+              node_modules: {},
+              store: {
+                pkg: {
+                  'package.json': JSON.stringify({
+                    name: 'pkg',
+                    exports: {'./sub': './dist/sub.js'},
+                  }),
+                  dist: {'sub.js': ''},
+                  sub: {
+                    'package.json': JSON.stringify({main: './legacy.js'}),
+                    'legacy.js': '',
+                  },
+                },
+              },
+            });
+            fs.symlinkSync(p('/root/store/pkg'), p('/root/node_modules/pkg'));
+
+            resolver = await createResolver(
+              {
+                resolver: {
+                  unstable_enablePackageExports: true,
+                  unstable_resolveExportsFromPackageRoot,
+                },
+              },
+              'ios',
+            );
+            expect(
+              resolver.resolve(p('/root/index.js'), dep('pkg/sub')),
+            ).toEqual({
+              type: 'sourceFile',
+              filePath: p(expected),
+            });
+          },
+        );
+
+        test.each([
+          [
+            '"exports"',
+            {exports: {'./sub': './image.png/'}},
+            'pkg/sub',
+            'node_modules/pkg/index.js',
+          ],
+          [
+            '"imports"',
+            {imports: {'#sub': './image.png/'}},
+            '#sub',
+            'node_modules/pkg/index.js',
+          ],
+        ])(
+          'an asset target with a trailing slash in %s',
+          async (_, manifest, specifier, origin) => {
+            setMockFileSystem({
+              'index.js': '',
+              node_modules: {
+                pkg: {
+                  'package.json': JSON.stringify({name: 'pkg', ...manifest}),
+                  'index.js': '',
+                  'image.png': '',
+                },
+              },
+            });
+
+            resolver = await createResolver(
+              {resolver: {unstable_enablePackageExports: true}},
+              'ios',
+            );
+            expect(() =>
+              resolver.resolve(p('/root/' + origin), dep(specifier)),
+            ).toThrow();
+          },
+        );
+
+        test('a "browser" spec redirection in a symlinked package with no root package.json', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            node_modules: {},
+            store: {
+              pkg: {
+                sub: {
+                  'package.json': JSON.stringify({
+                    browser: {'./a.js': './b.js'},
+                    exports: {'./b.js': './from-exports.js'},
+                  }),
+                  'a.js': '',
+                  'b.js': '',
+                  'from-exports.js': '',
+                },
+              },
+            },
+          });
+          fs.symlinkSync(p('/root/store/pkg'), p('/root/node_modules/pkg'));
+
+          resolver = await createResolver(
+            {
+              resolver: {
+                unstable_enablePackageExports: true,
+                unstable_resolveExportsFromPackageRoot: true,
+              },
+            },
+            'ios',
+          );
+          expect(
+            resolver.resolve(p('/root/index.js'), dep('pkg/sub/a.js')),
+          ).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/store/pkg/sub/b.js'),
+          });
+        });
+
+        test('a node_modules symlink to a package root', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            store: {
+              deps: {
+                'package.json': JSON.stringify({
+                  name: 'deps',
+                  browser: {'./foo.ios.js': './foo-browser.js'},
+                }),
+                'foo.ios.js': '',
+                'foo-browser.js': '',
+              },
+            },
+          });
+          fs.symlinkSync(p('/root/store/deps'), p('/root/node_modules'));
+
+          resolver = await createResolver({}, 'ios');
+          expect(resolver.resolve(p('/root/index.js'), dep('foo'))).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/store/deps/foo-browser.js'),
+          });
+        });
+
+        test('a symlink to a node_modules directory', async () => {
+          setMockFileSystem({
+            'package.json': JSON.stringify({
+              name: 'app',
+              browser: {'./vendor/bar.ios.js': false},
+            }),
+            'index.js': '',
+            other: {node_modules: {'bar.ios.js': ''}},
+          });
+          fs.symlinkSync(p('/root/other/node_modules'), p('/root/vendor'));
+
+          resolver = await createResolver({}, 'ios');
+          expect(
+            resolver.resolve(p('/root/index.js'), dep('./vendor/bar')),
+          ).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/other/node_modules/bar.ios.js'),
+          });
+        });
+
+        test('a file symlink into another package, mapped by its target package', async () => {
+          setMockFileSystem({
+            'package.json': JSON.stringify({name: 'app'}),
+            'index.js': '',
+            other: {
+              pkg: {
+                'package.json': JSON.stringify({
+                  name: 'pkg',
+                  browser: {'./lib/foo.ios.js': './lib/foo-browser.js'},
+                }),
+                lib: {'foo.ios.js': '', 'foo-browser.js': ''},
+              },
+            },
+          });
+          fs.symlinkSync(
+            p('/root/other/pkg/lib/foo.ios.js'),
+            p('/root/foo.ios.js'),
+          );
+
+          resolver = await createResolver({}, 'ios');
+          expect(resolver.resolve(p('/root/index.js'), dep('./foo'))).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/other/pkg/lib/foo.ios.js'),
+          });
+        });
+
+        test('a file symlink into another package, mapped by the package of the link', async () => {
+          setMockFileSystem({
+            'package.json': JSON.stringify({
+              name: 'app',
+              browser: {'./foo.ios.js': false},
+            }),
+            'index.js': '',
+            'empty.js': '',
+            other: {
+              pkg: {
+                'package.json': JSON.stringify({name: 'pkg'}),
+                lib: {'foo.ios.js': ''},
+              },
+            },
+          });
+          fs.symlinkSync(
+            p('/root/other/pkg/lib/foo.ios.js'),
+            p('/root/foo.ios.js'),
+          );
+
+          resolver = await createResolver(
+            {resolver: {emptyModulePath: p('/root/empty.js')}},
+            'ios',
+          );
+          expect(resolver.resolve(p('/root/index.js'), dep('./foo'))).toEqual({
+            type: 'sourceFile',
+            filePath: p('/root/empty.js'),
+          });
+        });
+      });
     });
 
     describe('platforms', () => {
@@ -1646,6 +1944,45 @@ function dep(name: string): TransformResultDependency {
         ).toEqual({
           type: 'sourceFile',
           filePath: p('/root/node_modules/foo/asset.png'),
+        });
+      });
+
+      test('resolves a package whose name ends in an asset extension', async () => {
+        setMockFileSystem({
+          'index.js': '',
+          node_modules: {
+            'lodash.zip': {
+              'package.json': JSON.stringify({name: 'lodash.zip'}),
+              'index.js': '',
+            },
+          },
+        });
+
+        resolver = await createResolver({
+          resolver: {assetExts: ['png', 'zip']},
+        });
+
+        expect(
+          resolver.resolve(p('/root/index.js'), dep('lodash.zip')),
+        ).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/node_modules/lodash.zip/index.js'),
+        });
+      });
+
+      test('resolves a directory whose name ends in an asset extension', async () => {
+        setMockFileSystem({
+          'index.js': '',
+          'icons.png': {'index.js': ''},
+        });
+
+        resolver = await createResolver();
+
+        expect(
+          resolver.resolve(p('/root/index.js'), dep('./icons.png')),
+        ).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/icons.png/index.js'),
         });
       });
     });
@@ -2566,26 +2903,122 @@ function dep(name: string): TransformResultDependency {
       beforeEach(() => {
         resolveRequest = jest.fn().mockReturnValue({
           type: 'sourceFile',
-          filePath: p('/root/overriden.js'),
+          filePath: p('/root/overridden.js'),
         });
+      });
+
+      test('throws a descriptive error if emptyModulePath itself resolves to empty', async () => {
+        setMockFileSystem({'index.js': ''});
+        resolver = await createResolver({
+          resolver: {
+            emptyModulePath: 'metro:runtime/modules/empty-module',
+            resolveRequest: () => ({type: 'empty'}),
+          },
+        });
+
+        expect(() =>
+          resolver.resolve(p('/root/index.js'), dep('anything')),
+        ).toThrow(
+          "`resolver.emptyModulePath` ('metro:runtime/modules/empty-module') resolved to an empty module.",
+        );
+      });
+
+      test('resolves to a virtual module at the given virtual path', async () => {
+        setMockFileSystem({'index.js': ''});
+        resolveRequest.mockReturnValue({
+          type: 'virtualModule',
+          virtualPath: p('/root/index.js'),
+          source: 'export default 1;',
+        });
+
+        resolver = await createResolver({
+          resolver: {resolveRequest, unstable_allowVirtualModules: true},
+        });
+
+        expect(resolver.resolve(p('/root/index.js'), dep('virtual'))).toEqual({
+          type: 'virtualModule',
+          filePath: 'virtual:' + p('/root/index.js'),
+          source: Buffer.from('export default 1;'),
+          sha1: expect.stringMatching(/^[0-9a-f]{40}$/),
+        });
+      });
+
+      test('accepts the virtual module source as a Buffer, with the same identity as the text', async () => {
+        setMockFileSystem({'index.js': ''});
+        resolveRequest.mockReturnValue({
+          type: 'virtualModule',
+          virtualPath: p('/root/index.js'),
+          source: 'export default 1;',
+        });
+        resolver = await createResolver({
+          resolver: {resolveRequest, unstable_allowVirtualModules: true},
+        });
+        const fromText = resolver.resolve(p('/root/index.js'), dep('virtual'));
+
+        resolveRequest.mockReturnValue({
+          type: 'virtualModule',
+          virtualPath: p('/root/index.js'),
+          source: Buffer.from('export default 1;'),
+        });
+        resolver = await createResolver({
+          resolver: {resolveRequest, unstable_allowVirtualModules: true},
+        });
+
+        expect(resolver.resolve(p('/root/index.js'), dep('virtual'))).toEqual(
+          fromText,
+        );
+      });
+
+      test('rejects a virtual module with no virtual path, which is not yet supported', async () => {
+        setMockFileSystem({'index.js': ''});
+        resolveRequest.mockReturnValue({
+          type: 'virtualModule',
+          virtualPath: null,
+          source: 'export default 1;',
+        });
+
+        resolver = await createResolver({
+          resolver: {resolveRequest, unstable_allowVirtualModules: true},
+        });
+
+        expect(() =>
+          resolver.resolve(p('/root/index.js'), dep('virtual')),
+        ).toThrow(
+          'Virtual modules without a virtualPath are not yet supported.',
+        );
+      });
+
+      test('rejects a virtual module unless virtual modules are allowed', async () => {
+        setMockFileSystem({'index.js': ''});
+        resolveRequest.mockReturnValue({
+          type: 'virtualModule',
+          virtualPath: p('/root/index.js'),
+          source: 'export default 1;',
+        });
+
+        resolver = await createResolver({resolver: {resolveRequest}});
+
+        expect(() =>
+          resolver.resolve(p('/root/index.js'), dep('virtual')),
+        ).toThrow('`resolver.unstable_allowVirtualModules`');
       });
 
       test('overrides relative paths', async () => {
         setMockFileSystem({
           'index.js': '',
           myFolder: {'foo.js': ''},
-          'overriden.js': '',
+          'overridden.js': '',
         });
 
         resolver = await createResolver({resolver: {resolveRequest}});
 
         expect(
           resolver.resolve(p('/root/index.js'), dep('./myFolder/foo')),
-        ).toEqual({type: 'sourceFile', filePath: p('/root/overriden.js')});
+        ).toEqual({type: 'sourceFile', filePath: p('/root/overridden.js')});
         expect(resolver.resolve(p('/root/index.js'), dep('./invalid'))).toEqual(
           {
             type: 'sourceFile',
-            filePath: p('/root/overriden.js'),
+            filePath: p('/root/overridden.js'),
           },
         );
       });
@@ -2599,14 +3032,14 @@ function dep(name: string): TransformResultDependency {
               'index.js': '',
             },
           },
-          'overriden.js': '',
+          'overridden.js': '',
         });
 
         resolver = await createResolver({resolver: {resolveRequest}});
 
         expect(resolver.resolve(p('/root/index.js'), dep('aPackage'))).toEqual({
           type: 'sourceFile',
-          filePath: p('/root/overriden.js'),
+          filePath: p('/root/overridden.js'),
         });
       });
 
@@ -2617,14 +3050,14 @@ function dep(name: string): TransformResultDependency {
             'package.json': JSON.stringify({name: 'aPackage'}),
             'index.js': '',
           },
-          'overriden.js': '',
+          'overridden.js': '',
         });
 
         resolver = await createResolver({resolver: {resolveRequest}});
 
         expect(resolver.resolve(p('/root/index.js'), dep('aPackage'))).toEqual({
           type: 'sourceFile',
-          filePath: p('/root/overriden.js'),
+          filePath: p('/root/overridden.js'),
         });
       });
 
@@ -2632,7 +3065,7 @@ function dep(name: string): TransformResultDependency {
         setMockFileSystem({
           'index.js': '',
           'aPackage.js': '@providesModule aPackage',
-          'overriden.js': '',
+          'overridden.js': '',
         });
 
         resolver = await createResolver({
@@ -2647,7 +3080,7 @@ function dep(name: string): TransformResultDependency {
 
         expect(resolver.resolve(p('/root/index.js'), dep('aPackage'))).toEqual({
           type: 'sourceFile',
-          filePath: p('/root/overriden.js'),
+          filePath: p('/root/overridden.js'),
         });
       });
 
@@ -2655,7 +3088,7 @@ function dep(name: string): TransformResultDependency {
         setMockFileSystem({
           'index.js': '',
           'foo.js': '',
-          'overriden.js': '',
+          'overridden.js': '',
         });
 
         resolver = await createResolver({resolver: {resolveRequest}}, 'ios');
@@ -2845,6 +3278,432 @@ function dep(name: string): TransformResultDependency {
           }),
         ).toEqual({type: 'sourceFile', filePath: p('/target1.js')});
         expect(resolveRequest).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('unstable_incrementalResolution', () => {
+      const incremental: InputConfigT = {
+        resolver: {unstable_incrementalResolution: true},
+      };
+      // Canonical paths: root-relative, with system separators.
+      const canonical = (...posixPaths: Array<string>) =>
+        new Set(posixPaths.map(posixPath => joinPath(...posixPath.split('/'))));
+
+      test('resolutions carry no observations by default', async () => {
+        setMockFileSystem({'index.js': '', 'a.js': ''});
+        resolver = await createResolver();
+        expect(
+          resolver.resolve(p('/root/index.js'), dep('./a')),
+        ).not.toHaveProperty('unstable_observations');
+      });
+
+      test('records every candidate probed for a relative import', async () => {
+        setMockFileSystem({'index.js': '', 'a.js': ''});
+        resolver = await createResolver(incremental, 'ios');
+        expect(resolver.resolve(p('/root/index.js'), dep('./a'))).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/a.js'),
+          unstable_observations: {
+            // A more specific candidate appearing changes the result
+            existence: canonical(
+              'a',
+              'a.ios.js',
+              'a.native.js',
+              'a.js',
+              'package.json',
+              '../package.json',
+            ),
+            content: new Set(),
+            haste: null,
+          },
+        });
+      });
+
+      test('records each level probed for a package', async () => {
+        setMockFileSystem({
+          deep: {dir: {'index.js': ''}},
+          node_modules: {
+            pkg: {
+              'package.json': JSON.stringify({name: 'pkg', main: 'main.js'}),
+              'main.js': '',
+            },
+          },
+        });
+        resolver = await createResolver(incremental, 'ios');
+        expect(
+          resolver.resolve(p('/root/deep/dir/index.js'), dep('pkg')),
+        ).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/node_modules/pkg/main.js'),
+          unstable_observations: {
+            existence: canonical(
+              // The closest package to the origin
+              'deep/dir/index.js',
+              'deep/dir/package.json',
+              'deep/package.json',
+              'package.json',
+              '../package.json',
+              // Each node_modules on the way up, recorded once
+              'deep/dir/node_modules',
+              'deep/node_modules',
+              'node_modules',
+              // The package scope of the files directly in node_modules
+              'node_modules/package.json',
+              // A file is preferred to a package of the same name
+              'node_modules/pkg.ios.js',
+              'node_modules/pkg.native.js',
+              'node_modules/pkg.js',
+              'node_modules/pkg.ios.json',
+              'node_modules/pkg.native.json',
+              'node_modules/pkg.json',
+              'node_modules/pkg',
+              'node_modules/pkg/package.json',
+              'node_modules/pkg/main.js',
+            ),
+            // The package's manifest
+            content: canonical('node_modules/pkg/package.json'),
+            haste: null,
+          },
+        });
+      });
+
+      test('records a traversed symlink as content, and lookups by real path', async () => {
+        setMockFileSystem({'index.js': '', real: {'x.js': ''}});
+        fs.symlinkSync(p('/root/real'), p('/root/link'));
+        resolver = await createResolver(incremental, 'ios');
+        expect(resolver.resolve(p('/root/index.js'), dep('./link/x'))).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/real/x.js'),
+          unstable_observations: {
+            existence: canonical(
+              'real/x',
+              'real/x.ios.js',
+              'real/x.native.js',
+              'real/x.js',
+              'real/package.json',
+              'package.json',
+              '../package.json',
+            ),
+            // Retargeting the link changes what every path through it means
+            content: canonical('link'),
+            haste: null,
+          },
+        });
+      });
+
+      test('records every asset variant probed', async () => {
+        setMockFileSystem({
+          'index.js': '',
+          'asset.png': '',
+          'asset@2x.png': '',
+        });
+        resolver = await createResolver(incremental, 'ios');
+        expect(
+          resolver.resolve(p('/root/index.js'), dep('./asset.png'))
+            .unstable_observations,
+        ).toEqual({
+          existence: canonical(
+            'asset.png',
+            'asset@1x.png',
+            'asset@1.5x.png',
+            'asset@2x.png',
+            'asset@3x.png',
+            'asset@4x.png',
+            'package.json',
+            '../package.json',
+          ),
+          content: new Set(),
+          haste: null,
+        });
+      });
+
+      test('a resolution landing on the empty module includes what resolving the empty module observed', async () => {
+        setMockFileSystem({
+          'empty.js': '',
+          withBrowser: {
+            'package.json': JSON.stringify({
+              name: 'with-browser',
+              browser: {'./gone.js': false},
+            }),
+            'index.js': '',
+            'gone.js': '',
+          },
+        });
+        resolver = await createResolver(
+          {
+            resolver: {
+              emptyModulePath: p('/root/empty.js'),
+              unstable_incrementalResolution: true,
+            },
+          },
+          'ios',
+        );
+        expect(
+          resolver.resolve(p('/root/withBrowser/index.js'), dep('./gone')),
+        ).toEqual({
+          type: 'sourceFile',
+          filePath: p('/root/empty.js'),
+          unstable_observations: {
+            existence: canonical(
+              // What led to the empty module
+              'withBrowser/gone',
+              'withBrowser/package.json',
+              // What resolving the empty module observed
+              'empty.js',
+              'package.json',
+              '../package.json',
+            ),
+            // The closest package's manifest, read for its `browser` map
+            content: canonical('withBrowser/package.json'),
+            haste: null,
+          },
+        });
+      });
+
+      test('origins sharing a cached resolution share its observations', async () => {
+        setMockFileSystem({'index.js': '', 'other.js': '', 'a.js': ''});
+        resolver = await createResolver(incremental, 'ios');
+        const first = resolver.resolve(p('/root/index.js'), dep('./a'));
+        const second = resolver.resolve(p('/root/other.js'), dep('./a'));
+        expect(second).toBe(first);
+        expect(second.unstable_observations?.existence.size).toBeGreaterThan(0);
+      });
+      describe('a custom resolver reading manifests', () => {
+        const files = {
+          'index.js': '',
+          'a.js': '',
+          included: {'package.json': JSON.stringify({name: 'included'})},
+          excluded: {'package.json': JSON.stringify({name: 'excluded'})},
+        };
+        const config = (
+          read: Array<?string>,
+          unstable_incrementalResolution: boolean,
+        ): InputConfigT => ({
+          resolver: {
+            blockList: [/excluded/],
+            unstable_incrementalResolution,
+            resolveRequest: (context, moduleName, platform) => {
+              // Through `map`, so each call also gets an index and the array
+              read.push(
+                ...['included', 'excluded']
+                  .map(name => p(`/root/${name}/package.json`))
+                  .map(context.getPackage)
+                  .map(pkg => pkg?.name),
+              );
+              return context.resolveRequest(context, moduleName, platform);
+            },
+          },
+        });
+
+        test('reads through the file map, and observes what it read', async () => {
+          setMockFileSystem(files);
+          const read: Array<?string> = [];
+          resolver = await createResolver(config(read, true), 'ios');
+          const {unstable_observations: observations} = resolver.resolve(
+            p('/root/index.js'),
+            dep('./a'),
+          );
+          // The blocklisted manifest is missing, and recorded as such
+          expect(read).toEqual(['included', undefined]);
+          expect(observations?.content).toEqual(
+            canonical('included/package.json'),
+          );
+          expect(observations?.existence).toContain('excluded');
+        });
+
+        test('reads any manifest from disk without the flag', async () => {
+          setMockFileSystem(files);
+          const read: Array<?string> = [];
+          resolver = await createResolver(config(read, false), 'ios');
+          resolver.resolve(p('/root/index.js'), dep('./a'));
+          expect(read).toEqual(['included', 'excluded']);
+        });
+      });
+
+      describe('Haste names', () => {
+        const withHaste: InputConfigT = {
+          resolver: {
+            hasteImplModulePath: path.join(
+              __dirname,
+              '../__fixtures__/hasteImpl.js',
+            ),
+            unstable_incrementalResolution: true,
+          },
+        };
+
+        test('are not observed when no file can be given one', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            node_modules: {pkg: {'index.js': ''}},
+          });
+          resolver = await createResolver(incremental, 'ios');
+          // Bare specifiers go to the Haste map, which stays empty
+          expect(
+            resolver.resolve(p('/root/index.js'), dep('pkg'))
+              .unstable_observations?.haste,
+          ).toBe(null);
+        });
+
+        test('includes names a custom resolver consulted for the empty module', async () => {
+          setMockFileSystem({'index.js': '', 'empty.js': ''});
+          resolver = await createResolver(
+            {
+              resolver: {
+                ...withHaste.resolver,
+                emptyModulePath: p('/root/empty.js'),
+                resolveRequest: (context, moduleName, platform) => {
+                  if (moduleName === './gone') {
+                    return {type: 'empty'};
+                  }
+                  if (moduleName === p('/root/empty.js')) {
+                    context.resolveHasteModule('EmptyOverride');
+                  }
+                  return context.resolveRequest(context, moduleName, platform);
+                },
+              },
+            },
+            'ios',
+          );
+          expect(
+            resolver.resolve(p('/root/index.js'), dep('./gone'))
+              .unstable_observations?.haste,
+          ).toEqual(new Set(['EmptyOverride']));
+        });
+
+        test('records a name that is found', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            'hasteModule.js': '@providesModule hasteModule',
+          });
+          resolver = await createResolver(withHaste, 'ios');
+          const resolution = resolver.resolve(
+            p('/root/index.js'),
+            dep('hasteModule'),
+          );
+          expect(resolution.filePath).toBe(p('/root/hasteModule.js'));
+          expect(resolution.unstable_observations?.haste).toEqual(
+            new Set(['hasteModule']),
+          );
+        });
+
+        test('records a name that is not found, since it may appear later', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            node_modules: {pkg: {'index.js': ''}},
+          });
+          resolver = await createResolver(withHaste, 'ios');
+          const resolution = resolver.resolve(p('/root/index.js'), dep('pkg'));
+          expect(resolution.filePath).toBe(
+            p('/root/node_modules/pkg/index.js'),
+          );
+          expect(resolution.unstable_observations?.haste).toEqual(
+            new Set(['pkg']),
+          );
+        });
+
+        test('records only the package name of a deep import', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            node_modules: {pkg: {lib: {'thing.js': ''}}},
+          });
+          resolver = await createResolver(withHaste, 'ios');
+          expect(
+            resolver.resolve(p('/root/index.js'), dep('pkg/lib/thing'))
+              .unstable_observations?.haste,
+          ).toEqual(new Set(['pkg']));
+        });
+
+        test('records nothing for a relative import, which does not consult Haste', async () => {
+          setMockFileSystem({'index.js': '', 'a.js': ''});
+          resolver = await createResolver(withHaste, 'ios');
+          expect(
+            resolver.resolve(p('/root/index.js'), dep('./a'))
+              .unstable_observations?.haste,
+          ).toBe(null);
+        });
+
+        test('records a global package name', async () => {
+          setMockFileSystem({
+            'index.js': '',
+            aPackage: {
+              'package.json': JSON.stringify({name: 'aPackage'}),
+              'index.js': '',
+            },
+          });
+          resolver = await createResolver(
+            {
+              resolver: {
+                enableGlobalPackages: true,
+                unstable_incrementalResolution: true,
+              },
+            },
+            'ios',
+          );
+          const resolution = resolver.resolve(
+            p('/root/index.js'),
+            dep('aPackage'),
+          );
+          expect(resolution.filePath).toBe(p('/root/aPackage/index.js'));
+          expect(resolution.unstable_observations?.haste).toEqual(
+            new Set(['aPackage']),
+          );
+        });
+      });
+    });
+
+    describe('schemeResolvers', () => {
+      test('config schemeResolvers are applied to scheme-prefixed specifiers', async () => {
+        setMockFileSystem({'index.js': '', 'a.js': ''});
+
+        resolver = await createResolver({
+          resolver: {
+            schemeResolvers: {
+              'my-scheme': (context, specifier, platform) =>
+                context.resolveRequest(context, './a', platform),
+            },
+          },
+        });
+
+        expect(
+          resolver.resolve(p('/root/index.js'), dep('my-scheme:anything')),
+        ).toEqual({type: 'sourceFile', filePath: p('/root/a.js')});
+        // The built-in is still registered.
+        expect(() =>
+          resolver.resolve(p('/root/index.js'), dep('metro:not-a-thing')),
+        ).toThrow(/Unsupported 'metro:' pathname/);
+      });
+
+      test('registers built-in scheme resolvers without any configuration', async () => {
+        setMockFileSystem({'index.js': ''});
+
+        resolver = await createResolver();
+
+        // `metro:` is registered by Metro when it builds the resolution
+        // context, not via metro-config's defaults. An unsupported `metro:`
+        // pathname therefore surfaces the built-in resolver's own error
+        // rather than a generic resolution failure.
+        expect(() =>
+          resolver.resolve(p('/root/index.js'), dep('metro:not-a-thing')),
+        ).toThrow(/Unsupported 'metro:' pathname/);
+      });
+
+      test('config schemeResolvers override a built-in for the same scheme', async () => {
+        setMockFileSystem({'index.js': '', 'a.js': ''});
+
+        resolver = await createResolver({
+          resolver: {
+            schemeResolvers: {
+              metro: (context, specifier, platform) =>
+                context.resolveRequest(context, './a', platform),
+            },
+          },
+        });
+
+        // Would throw "Unsupported 'metro:' pathname" if the built-in were
+        // still registered for this scheme.
+        expect(
+          resolver.resolve(p('/root/index.js'), dep('metro:not-a-thing')),
+        ).toEqual({type: 'sourceFile', filePath: p('/root/a.js')});
       });
     });
   });

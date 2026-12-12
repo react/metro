@@ -1,6 +1,6 @@
 {
   "name": "metro-minify-terser",
-  "version": "0.84.2",
+  "version": "0.88.2",
   "description": "🚇 Minifier for Metro based on Terser.",
   "main": "src/index.js",
   "exports": {
@@ -10,7 +10,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/facebook/metro.git",
+    "url": "git+https://github.com/react/metro.git",
     "directory": "packages/metro-minify-terser"
   },
   "scripts": {
@@ -23,6 +23,6 @@
     "terser": "^5.15.0"
   },
   "engines": {
-    "node": "^20.19.4 || ^22.13.0 || ^24.3.0 || >= 25.0.0"
+    "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
   }
 }

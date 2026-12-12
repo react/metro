@@ -9,136 +9,63 @@
  * @oncall react_native
  */
 
-import type {
-  FileMapDelta,
-  FileMapPlugin,
-  FileMapPluginInitOptions,
-  FileMapPluginWorker,
-  Path,
-} from '../flow-types';
+import type {Path} from '../flow-types';
+
+import excludedExtensions from '../workerExclusionList';
+import FileDataPlugin from './FileDataPlugin';
 
 export type DependencyPluginOptions = Readonly<{
   /** Path to custom dependency extractor module */
   dependencyExtractor: ?string,
   /** Whether to compute dependencies (performance optimization) */
   computeDependencies: boolean,
-  rootDir: Path,
 }>;
 
-export default class DependencyPlugin
-  implements FileMapPlugin<null, ReadonlyArray<string> | null>
-{
-  +name: 'dependencies' = 'dependencies';
-
-  #dependencyExtractor: ?string;
-  #computeDependencies: boolean;
-  #getDependencies: Path => ?ReadonlyArray<string>;
-  #rootDir: Path;
-
+export default class DependencyPlugin extends FileDataPlugin<ReadonlyArray<string> | null> {
   constructor(options: DependencyPluginOptions) {
-    this.#dependencyExtractor = options.dependencyExtractor;
-    this.#computeDependencies = options.computeDependencies;
-    this.#rootDir = options.rootDir;
-  }
+    const {dependencyExtractor, computeDependencies} = options;
 
-  async initialize(
-    initOptions: FileMapPluginInitOptions<null, ReadonlyArray<string> | null>,
-  ): Promise<void> {
-    const {files} = initOptions;
-    // Create closure to access dependencies from file metadata plugin data
-    this.#getDependencies = (mixedPath: Path) => {
-      const result = files.lookup(mixedPath);
-      if (result.exists && result.type === 'f') {
-        // Backwards compatibility: distinguish an extant file that we've not
-        // run the worker on (probably because it fails the extension filter)
-        // from a missing file. Non-source files are expected to have empty
-        // dependencies.
-        return result.pluginData ?? [];
-      }
-      return null;
-    };
-  }
-
-  getSerializableSnapshot(): null {
-    // Dependencies stored in plugin data, no separate serialization needed
-    return null;
-  }
-
-  bulkUpdate(delta: FileMapDelta<?ReadonlyArray<string>>): void {
-    // No-op: Worker already populated plugin data
-    // Plugin data is write-only from worker
-  }
-
-  onNewOrModifiedFile(
-    relativeFilePath: string,
-    pluginData: ?ReadonlyArray<string>,
-  ): void {
-    // No-op: Dependencies already in plugin data
-  }
-
-  onRemovedFile(
-    relativeFilePath: string,
-    pluginData: ?ReadonlyArray<string>,
-  ): void {
-    // No-op
-  }
-
-  assertValid(): void {
-    // No validation needed
-  }
-
-  getCacheKey(): string {
-    if (this.#dependencyExtractor != null) {
-      // Dynamic require to get extractor's cache key
+    let cacheKey: string;
+    if (dependencyExtractor != null) {
       // $FlowFixMe[unsupported-syntax] - dynamic require
-      const extractor = require(this.#dependencyExtractor);
-      return JSON.stringify({
-        extractorKey: extractor.getCacheKey?.() ?? null,
-        extractorPath: this.#dependencyExtractor,
-      });
+      const mod = require(dependencyExtractor);
+      let getCacheKey = mod?.getCacheKey; // CJS export or ESM named export
+      // Allow for getCacheKey as a prop of an ESM default export
+      if (getCacheKey == null && mod?.__esModule === true) {
+        getCacheKey = mod.default?.getCacheKey;
+      }
+      cacheKey = getCacheKey?.() ?? dependencyExtractor;
+    } else {
+      cacheKey = 'default-dependency-extractor';
     }
-    return 'default-dependency-extractor';
-  }
 
-  getWorker(): FileMapPluginWorker {
-    const excludedExtensions = require('../workerExclusionList');
-
-    return {
+    super({
+      name: 'dependencies',
+      cacheKey,
       worker: {
         modulePath: require.resolve('./dependencies/worker.js'),
         setupArgs: {
-          dependencyExtractor: this.#dependencyExtractor ?? null,
+          dependencyExtractor: dependencyExtractor ?? null,
         },
       },
       filter: ({normalPath, isNodeModules}) => {
-        // Respect computeDependencies flag
-        if (!this.#computeDependencies) {
+        if (!computeDependencies) {
           return false;
         }
-
-        // Never process node_modules
         if (isNodeModules) {
           return false;
         }
-
-        // Skip excluded extensions
         const ext = normalPath.substr(normalPath.lastIndexOf('.'));
         return !excludedExtensions.has(ext);
       },
-    };
+    });
   }
 
-  /**
-   * Get the list of dependencies for a given file.
-   * @param mixedPath Absolute or project-relative path to the file
-   * @returns Array of dependency module names, or null if the file doesn't exist
-   */
   getDependencies(mixedPath: Path): ?ReadonlyArray<string> {
-    if (this.#getDependencies == null) {
-      throw new Error(
-        'DependencyPlugin has not been initialized before getDependencies',
-      );
+    const result = this.getOrComputeFileData(mixedPath);
+    if (result.exists && result.type === 'f') {
+      return result.data ?? [];
     }
-    return this.#getDependencies(mixedPath);
+    return null;
   }
 }

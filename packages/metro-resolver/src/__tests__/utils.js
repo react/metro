@@ -12,13 +12,13 @@
 import type {ResolutionContext} from '../index';
 import type {PackageJson} from '../types';
 
-import path from 'path';
+import path from 'node:path';
 
 /**
  * Data structure approximating a file tree. Should be populated with complete
  * paths mapping to file contents.
  */
-type MockFileMap = Readonly<{
+export type MockFileMap = Readonly<{
   [path: string]: ?(string | Readonly<{realPath: ?string}>),
 }>;
 
@@ -47,12 +47,6 @@ export function createResolutionContext(
     assetExts: new Set(['jpg', 'png']),
     customResolverOptions: {},
     disableHierarchicalLookup: false,
-    doesFileExist: (filePath: string) =>
-      // Should return false unless realpath(filePath) exists. We mock shallow
-      // dereferencing.
-      fileMap[filePath] != null &&
-      (typeof fileMap[filePath] === 'string' ||
-        typeof fileMap[filePath].realPath === 'string'),
     extraNodeModules: null,
     fileSystemLookup: inputPath => {
       // Normalise and remove any trailing slash.
@@ -80,18 +74,19 @@ export function createResolutionContext(
     mainFields: ['browser', 'main'],
     nodeModulesPaths: [],
     preferNativePlatform: false,
-    redirectModulePath: (filePath: string) => filePath,
     resolveAsset: (filePath: string) => null,
     resolveHasteModule: (name: string) => null,
     resolveHastePackage: (name: string) => null,
+    schemeResolvers: {},
     sourceExts: ['js', 'jsx', 'json', 'ts', 'tsx'],
+    unstable_applyBrowserSpecAfterExports: true,
     unstable_conditionNames: ['require'],
     unstable_conditionsByPlatform: {
       web: ['browser'],
     },
     unstable_enablePackageExports: false,
-    unstable_incrementalResolution: false,
     unstable_logWarning: () => {},
+    unstable_resolveExportsFromPackageRoot: true,
     ...createPackageAccessors(fileMap),
   };
 }
@@ -101,7 +96,9 @@ export function createResolutionContext(
  * `ResolutionContext` based on the input mock file/package.json map.
  */
 export function createPackageAccessors(
-  fileOrPackageJsonMap: MockFileMap | {[path: string]: PackageJson},
+  fileOrPackageJsonMap: Readonly<{
+    [path: string]: ?(string | Readonly<{realPath: ?string}> | PackageJson),
+  }>,
 ): Readonly<{
   getPackage: ResolutionContext['getPackage'],
   getPackageForModule: ResolutionContext['getPackageForModule'],
@@ -123,6 +120,7 @@ export function createPackageAccessors(
     const parsedPath = path.parse(modulePath);
     const root = parsedPath.root;
     let dir = path.join(parsedPath.dir, parsedPath.base);
+    let prevDir;
 
     do {
       if (path.basename(dir) === 'node_modules') {
@@ -139,8 +137,11 @@ export function createPackageAccessors(
         };
       }
 
+      prevDir = dir;
       dir = path.dirname(dir);
-    } while (dir !== '.' && dir !== root);
+      // `root` may use different separators to `dir` (e.g. '/' vs '\' on
+      // Windows), so also stop once `dirname` no longer changes the path.
+    } while (dir !== '.' && dir !== root && dir !== prevDir);
 
     return null;
   };
@@ -151,7 +152,7 @@ export function createPackageAccessors(
   };
 }
 
-export const posixToSystemPath: string => string =
+export const posixToSystemPath: (filePath: string) => string =
   process.platform === 'win32'
     ? filePath => filePath.replaceAll('/', '\\').replace(/^\\/, 'C:\\')
     : filePath => filePath;

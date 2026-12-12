@@ -17,15 +17,17 @@ import type {
 } from '../../flow-types';
 
 import {DiskCacheManager} from '../DiskCacheManager';
-import EventEmitter from 'events';
-import * as path from 'path';
-import {serialize} from 'v8';
+import EventEmitter from 'node:events';
+import * as path from 'node:path';
+import {serialize} from 'node:v8';
 
+const mockMkdir = jest.fn();
 const mockReadFile = jest.fn();
 const mockWriteFile = jest.fn();
 
-jest.mock('fs', () => ({
+jest.mock('node:fs', () => ({
   promises: {
+    mkdir: (...args) => mockMkdir(...args),
     readFile: (...args) => mockReadFile(...args),
     writeFile: (...args) => mockWriteFile(...args),
   },
@@ -33,16 +35,17 @@ jest.mock('fs', () => ({
 
 // We're explicitly using node:timers, which Jest doesn't automatically mock
 // with useFakeTimers. Global timers are mocked.
-jest.mock('timers', () => ({
+jest.mock('node:timers', () => ({
   setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout,
 }));
 
 const buildParameters: BuildParameters = {
+  additionalBasenames: [],
+  additionalFiles: [],
   cacheBreaker: '',
   computeSha1: true,
   enableSymlinks: false,
-  forceNodeFilesystemAPI: true,
   ignorePattern: /ignored/,
   retainAllFiles: false,
   extensions: ['js', 'json'],
@@ -72,6 +75,30 @@ describe('cacheManager', () => {
         ? /^\\file-prefix-.*$/
         : /^\/file-prefix-.*$/,
     );
+  });
+
+  test('creates different cache file paths under Bun', () => {
+    const nodePath = DiskCacheManager.getCacheFilePath(
+      buildParameters,
+      'file-prefix',
+      '/',
+    );
+    // `process.versions` is read-only, but its properties can be defined.
+    Object.defineProperty(process.versions, 'bun', {
+      configurable: true,
+      value: '1.3.0',
+    });
+    let bunPath;
+    try {
+      bunPath = DiskCacheManager.getCacheFilePath(
+        buildParameters,
+        'file-prefix',
+        '/',
+      );
+    } finally {
+      delete process.versions.bun;
+    }
+    expect(bunPath).toBe(nodePath + '-bun');
   });
 
   test('creates different cache file paths for different roots', () => {
@@ -105,7 +132,7 @@ describe('cacheManager', () => {
     let pluginCacheKey = 'foo';
     const plugin: FileMapPlugin<> = {
       name: 'foo',
-      bulkUpdate() {},
+      onChanged() {},
       async initialize() {},
       assertValid() {},
       getSerializableSnapshot() {
@@ -114,8 +141,6 @@ describe('cacheManager', () => {
       getWorker() {
         return null;
       },
-      onNewOrModifiedFile() {},
-      onRemovedFile() {},
       getCacheKey() {
         return pluginCacheKey;
       },
@@ -190,6 +215,85 @@ describe('cacheManager', () => {
       cacheManager.getCacheFilePath(),
       serialize(getSnapshot()),
     );
+  });
+
+  test('serialises the snapshot before anything can change it', async () => {
+    const cacheManager = new DiskCacheManager({buildParameters}, defaultConfig);
+    // The file map's own state, which may change at the next `await`.
+    const fileSystemData = new Map<string, unknown>();
+    const snapshot: CacheData = {
+      clocks: new Map(),
+      fileSystemData,
+      plugins: new Map(),
+    };
+    const written = serialize(snapshot);
+    const getSnapshot = () => {
+      queueMicrotask(() => {
+        fileSystemData.set('later.js', [0, 0, 0, null, 0]);
+      });
+      return snapshot;
+    };
+    await cacheManager.write(getSnapshot, {
+      changedSinceCacheRead: true,
+      eventSource: {onChange: () => () => {}},
+      onWriteError: () => {},
+    });
+    expect(mockWriteFile).toHaveBeenCalledWith(
+      cacheManager.getCacheFilePath(),
+      written,
+    );
+  });
+
+  test('creates the cache directory if it does not exist', async () => {
+    const cacheManager = new DiskCacheManager({buildParameters}, defaultConfig);
+    const getSnapshot = jest.fn(
+      () =>
+        ({
+          clocks: new Map([['foo', 'bar']]),
+          fileSystemData: new Map(),
+          plugins: new Map(),
+        }) as CacheData,
+    );
+    mockWriteFile.mockRejectedValueOnce({code: 'ENOENT'});
+    const onWriteError = jest.fn();
+    await cacheManager.write(getSnapshot, {
+      changedSinceCacheRead: true,
+      eventSource: {onChange: () => () => {}},
+      onWriteError,
+    });
+    expect(mockMkdir).toHaveBeenCalledWith(
+      path.dirname(cacheManager.getCacheFilePath()),
+      {recursive: true},
+    );
+    expect(mockWriteFile).toHaveBeenCalledTimes(2);
+    expect(mockWriteFile).toHaveBeenLastCalledWith(
+      cacheManager.getCacheFilePath(),
+      serialize(getSnapshot()),
+    );
+    expect(onWriteError).not.toHaveBeenCalled();
+  });
+
+  test('reports other write errors without retrying', async () => {
+    const cacheManager = new DiskCacheManager({buildParameters}, defaultConfig);
+    const error = {code: 'EACCES'};
+    mockWriteFile.mockRejectedValueOnce(error);
+    const onWriteError = jest.fn();
+    await cacheManager.write(
+      () =>
+        ({
+          clocks: new Map(),
+          fileSystemData: new Map(),
+          plugins: new Map(),
+        }) as CacheData,
+      {
+        changedSinceCacheRead: true,
+        eventSource: {onChange: () => () => {}},
+        onWriteError,
+      },
+    );
+    expect(mockMkdir).not.toHaveBeenCalled();
+    expect(mockWriteFile).toHaveBeenCalledTimes(1);
+    expect(onWriteError).toHaveBeenCalledWith(error);
   });
 
   test('does not write when there have been no changes', async () => {

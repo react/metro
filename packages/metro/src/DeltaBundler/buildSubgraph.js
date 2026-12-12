@@ -16,28 +16,37 @@ import type {
   ResolveFn,
   TransformFn,
   TransformResultDependency,
+  VirtualSource,
 } from './types';
 
 import {deriveAbsolutePathFromContext} from '../lib/contextModule';
 import {isResolvedDependency} from '../lib/isResolvedDependency';
-import path from 'path';
+import {getModuleSourcePath} from '../lib/modulePath';
+import path from 'node:path';
 
 type Parameters<T> = Readonly<{
   resolve: ResolveFn,
   transform: TransformFn<T>,
-  shouldTraverse: ResolvedDependency => boolean,
+  shouldTraverse: (
+    dependency: ResolvedDependency,
+    virtualSource: ?VirtualSource,
+  ) => boolean,
 }>;
+
+// The source hash seen for each virtual module, to catch edges that disagree.
+type VirtualSourceHashes = Map<string, {sha1: string, parentPath: string}>;
 
 function resolveDependencies(
   parentPath: string,
   dependencies: ReadonlyArray<TransformResultDependency>,
   resolve: ResolveFn,
+  virtualSourceHashes: VirtualSourceHashes,
 ): {
   dependencies: Map<string, Dependency>,
-  resolvedContexts: Map<string, RequireContext>,
+  virtualSources: Map<string, VirtualSource>,
 } {
   const maybeResolvedDeps = new Map<string, Dependency>();
-  const resolvedContexts = new Map<string, RequireContext>();
+  const virtualSources = new Map<string, VirtualSource>();
 
   for (const dep of dependencies) {
     let maybeResolvedDep: Dependency;
@@ -61,39 +70,54 @@ function resolveDependencies(
         recursive: contextParams.recursive,
       };
 
-      resolvedContexts.set(key, resolvedContext);
+      virtualSources.set(key, {
+        type: 'requireContext',
+        requireContext: resolvedContext,
+      });
 
       maybeResolvedDep = {
         absolutePath,
         data: dep,
       };
     } else {
+      let resolution;
       try {
-        const resolution = resolve(parentPath, dep);
-        const resolvedDep: {
-          absolutePath: string,
-          data: TransformResultDependency,
-          sideEffects?: boolean | ReadonlyArray<string>,
-          sideEffectsRoot?: string,
-        } = {
-          absolutePath: resolution.filePath,
-          data: dep,
-        };
-        if (resolution.sideEffects != null) {
-          resolvedDep.sideEffects = resolution.sideEffects;
-        }
-        if (resolution.sideEffectsRoot != null) {
-          resolvedDep.sideEffectsRoot = resolution.sideEffectsRoot;
-        }
-        maybeResolvedDep = resolvedDep;
+        resolution = resolve(parentPath, dep);
       } catch (error) {
         // Ignore unavailable optional dependencies. They are guarded
         // with a try-catch block and will be handled during runtime.
         if (dep.data.isOptional !== true) {
           throw error;
         }
+      }
+      if (resolution == null) {
+        maybeResolvedDep = {data: dep};
+      } else {
+        if (resolution.type === 'virtualModule') {
+          const {filePath, source, sha1} = resolution;
+          const previous = virtualSourceHashes.get(filePath);
+          if (previous != null && previous.sha1 !== sha1) {
+            throw new Error(
+              `Virtual module '${filePath}' was resolved with different ` +
+                `contents from '${previous.parentPath}' and '${parentPath}'. ` +
+                'A resolver must produce the same source for the same ' +
+                'virtual path.',
+            );
+          }
+          virtualSourceHashes.set(filePath, {sha1, parentPath});
+          // The source travels with the edge that produced it, so it lives
+          // exactly as long as the module is reachable.
+          virtualSources.set(key, {type: 'buffer', source, sha1});
+        }
         maybeResolvedDep = {
+          absolutePath: resolution.filePath,
           data: dep,
+          ...(resolution.type === 'sourceFile' && resolution.sideEffects != null
+            ? {
+                sideEffects: resolution.sideEffects,
+                sideEffectsRoot: resolution.sideEffectsRoot,
+              }
+            : null),
         };
       }
     }
@@ -108,13 +132,13 @@ function resolveDependencies(
 
   return {
     dependencies: maybeResolvedDeps,
-    resolvedContexts,
+    virtualSources,
   };
 }
 
 export async function buildSubgraph<T>(
   entryPaths: ReadonlySet<string>,
-  resolvedContexts: ReadonlyMap<string, ?RequireContext>,
+  virtualSources: ReadonlyMap<string, ?VirtualSource>,
   {resolve, transform, shouldTraverse}: Parameters<T>,
 ): Promise<{
   moduleData: Map<string, ModuleData<T>>,
@@ -122,26 +146,64 @@ export async function buildSubgraph<T>(
 }> {
   const moduleData: Map<string, ModuleData<T>> = new Map();
   const errors: Map<string, Error> = new Map();
-  const visitedPaths: Set<string> = new Set();
+  // Visited paths, with the SHA-1 of the source a virtual module was last
+  // visited with.
+  const visitedPaths: Map<string, ?string> = new Map();
+  const virtualSourceHashes: VirtualSourceHashes = new Map();
+
+  // Whether an edge supplies a source other than the one this path was visited
+  // with. Entry paths are visited first, with the stored source, so the edge's
+  // source is newer.
+  function differsFromVisitedSource(
+    absolutePath: string,
+    virtualSource: ?VirtualSource,
+  ): boolean {
+    return (
+      virtualSource?.type === 'buffer' &&
+      visitedPaths.get(absolutePath) !== virtualSource.sha1
+    );
+  }
 
   async function visit(
     absolutePath: string,
-    requireContext: ?RequireContext,
+    virtualSource: ?VirtualSource,
     sideEffects?: boolean | ReadonlyArray<string>,
     sideEffectsRoot?: string,
   ): Promise<void> {
     if (visitedPaths.has(absolutePath)) {
+      if (!differsFromVisitedSource(absolutePath, virtualSource)) {
+        return;
+      }
+      // Discard what the superseded visit has recorded. The modules it
+      // discovered stay visited, because their results don't depend on how
+      // they were reached.
+      moduleData.delete(absolutePath);
+      errors.delete(absolutePath);
+    }
+    visitedPaths.set(
+      absolutePath,
+      virtualSource?.type === 'buffer' ? virtualSource.sha1 : null,
+    );
+    // A virtual module, i.e. one with a buffer source, is transformed as, and
+    // resolves its dependencies from, its virtual path.
+    const sourcePath =
+      virtualSource?.type === 'buffer'
+        ? getModuleSourcePath(absolutePath)
+        : absolutePath;
+    const transformResult = await transform(sourcePath, virtualSource);
+
+    if (differsFromVisitedSource(absolutePath, virtualSource)) {
+      // Superseded while the transform was in flight.
       return;
     }
-    visitedPaths.add(absolutePath);
-    const transformResult = await transform(absolutePath, requireContext);
 
     // Get the absolute path of all sub-dependencies (some of them could have been
     // moved but maintain the same relative path).
     const resolutionResult = resolveDependencies(
-      absolutePath,
+      sourcePath,
       transformResult.dependencies,
       resolve,
+      virtualSourceHashes,
     );
 
     let moduleRecord: ModuleData<T> = {
@@ -163,28 +225,57 @@ export async function buildSubgraph<T>(
 
     moduleData.set(absolutePath, moduleRecord);
 
-    await Promise.all(
-      [...resolutionResult.dependencies.values()]
-        .filter(
-          dependency =>
-            isResolvedDependency(dependency) && shouldTraverse(dependency),
-        )
-        .map(dependency =>
-          visit(
+    const visitPromises: Array<Promise<void>> = [];
+    for (const dependency of resolutionResult.dependencies.values()) {
+      if (!isResolvedDependency(dependency)) {
+        continue;
+      }
+      const dependencyVirtualSource = resolutionResult.virtualSources.get(
+        dependency.data.data.key,
+      );
+      if (
+        shouldTraverse(dependency, dependencyVirtualSource) &&
+        (!visitedPaths.has(dependency.absolutePath) ||
+          differsFromVisitedSource(
             dependency.absolutePath,
-            resolutionResult.resolvedContexts.get(dependency.data.data.key),
+            dependencyVirtualSource,
+          ))
+      ) {
+        visitPromises.push(
+          visitAndCollectErrors(
+            dependency.absolutePath,
+            dependencyVirtualSource,
             dependency.sideEffects,
             dependency.sideEffectsRoot,
-          ).catch(error => errors.set(dependency.absolutePath, error)),
-        ),
-    );
+          ),
+        );
+      }
+    }
+    await Promise.all(visitPromises);
+  }
+
+  function visitAndCollectErrors(
+    absolutePath: string,
+    virtualSource: ?VirtualSource,
+    sideEffects?: boolean | ReadonlyArray<string>,
+    sideEffectsRoot?: string,
+  ): Promise<void> {
+    return visit(
+      absolutePath,
+      virtualSource,
+      sideEffects,
+      sideEffectsRoot,
+    ).catch(error => {
+      // An error from a superseded visit is not an error in the module.
+      if (!differsFromVisitedSource(absolutePath, virtualSource)) {
+        errors.set(absolutePath, error);
+      }
+    });
   }
 
   await Promise.all(
     [...entryPaths].map(absolutePath =>
-      visit(absolutePath, resolvedContexts.get(absolutePath)).catch(error =>
-        errors.set(absolutePath, error),
-      ),
+      visitAndCollectErrors(absolutePath, virtualSources.get(absolutePath)),
     ),
   );
 

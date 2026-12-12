@@ -10,23 +10,59 @@
  */
 
 type MetroRequire = {
-  (number): unknown,
-  importAll: <T>(number) => T,
+  (moduleID: number): unknown,
+  importAll: <T>(moduleID: number) => T,
   ...
 };
 
 declare var require: MetroRequire;
 
-type DependencyMapPaths = ?Readonly<{[moduleID: number | string]: unknown}>;
+// When using `unstable_getAsyncDependencyPath`, path values may be any
+// JSON-serialisable value. By default, they are string URLs - otherwise a
+// custom `__loadBundleAsync` implementation must be provided.
+type ReadonlyJsonData =
+  | null
+  | boolean
+  | number
+  | string
+  | ReadonlyArray<ReadonlyJsonData>
+  | Readonly<{[key: string]: ReadonlyJsonData}>;
+
+type DependencyMapPaths = ?Readonly<{
+  [moduleID: number | string]: ReadonlyJsonData,
+}>;
+
+type AsyncRequire = {
+  <T>(
+    moduleID: number,
+    paths: DependencyMapPaths,
+    moduleName?: string,
+  ): Promise<T>,
+  unstable_importMaybeSync<T>(
+    moduleID: number,
+    paths: DependencyMapPaths,
+  ): Promise<T> | T,
+  prefetch(
+    moduleID: number,
+    paths: DependencyMapPaths,
+    moduleName?: string,
+  ): void,
+  ...
+};
 
 declare var __METRO_GLOBAL_PREFIX__: string;
+
+// A later bundle in the same realm (e.g. a Module Federation remote) may
+// reassign `__METRO_GLOBAL_PREFIX__`. Read it once, so that this module keeps
+// using its own bundle's loader.
+const GLOBAL_PREFIX: string = __METRO_GLOBAL_PREFIX__;
 
 function maybeLoadBundle(
   moduleID: number,
   paths: DependencyMapPaths,
 ): void | Promise<void> {
   const loadBundle: (bundlePath: unknown) => Promise<void> =
-    global[`${__METRO_GLOBAL_PREFIX__}__loadBundleAsync`];
+    global[`${GLOBAL_PREFIX}__loadBundleAsync`];
 
   if (loadBundle != null) {
     const stringModuleID = String(moduleID);
@@ -84,4 +120,5 @@ asyncRequire.prefetch = function (
   );
 };
 
-module.exports = asyncRequire;
+// The explicit type carries the statics through to generated type definitions.
+module.exports = asyncRequire as AsyncRequire;

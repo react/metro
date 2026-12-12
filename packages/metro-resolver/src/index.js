@@ -14,7 +14,6 @@ export type {
   CustomResolutionContext,
   CustomResolver,
   CustomResolverOptions,
-  DoesFileExist,
   FileAndDirCandidates,
   FileCandidates,
   FileResolution,
@@ -23,6 +22,7 @@ export type {
   Resolution,
   ResolveAsset,
   Result,
+  VirtualResolution,
 } from './types';
 
 import FailedToResolveNameError from './errors/FailedToResolveNameError';
@@ -33,21 +33,6 @@ import InvalidPackageError from './errors/InvalidPackageError';
 import resolve from './resolve';
 
 export {
-  FailedToResolveNameError,
-  FailedToResolvePathError,
-  FailedToResolveUnsupportedError,
-  formatFileCandidates,
-  InvalidPackageError,
-  resolve,
-};
-
-/**
- * Backwards-compatibility with CommonJS consumers using interopRequireDefault.
- * Do not add to this list.
- *
- * @deprecated Default import from 'metro-resolver' is deprecated, use named exports.
- */
-export default {
   FailedToResolveNameError,
   FailedToResolvePathError,
   FailedToResolveUnsupportedError,

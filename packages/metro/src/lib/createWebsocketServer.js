@@ -9,17 +9,17 @@
  * @oncall react_native
  */
 
-import {clearInterval, setInterval} from 'timers';
+import {clearInterval, setInterval} from 'node:timers';
 import ws from 'ws';
 
 type WebsocketServiceInterface<T> = interface {
-  +onClientConnect: (
+  readonly onClientConnect: (
     url: string,
     sendFn: (data: string) => void,
   ) => Promise<?T>,
-  +onClientDisconnect?: (client: T) => unknown,
-  +onClientError?: (client: T, e: Error) => unknown,
-  +onClientMessage?: (
+  readonly onClientDisconnect?: (client: T) => unknown,
+  readonly onClientError?: (client: T, e: Error) => unknown,
+  readonly onClientMessage?: (
     client: T,
     message: string | Buffer | ArrayBuffer | Array<Buffer>,
     sendFn: (data: string) => void,
@@ -84,9 +84,16 @@ export default function createWebsocketServer<TClient>({
       connected = false;
     });
 
-    ws.on('message', message => {
-      websocketServer.onClientMessage &&
-        websocketServer.onClientMessage(client, message, sendFn);
+    ws.on('message', async message => {
+      try {
+        await websocketServer.onClientMessage?.(client, message, sendFn);
+      } catch (error) {
+        // Don't let a failed message become an unhandled rejection, which
+        // would exit the process. Close the socket, because the service may
+        // have stopped serving this client.
+        websocketServer.onClientError?.(client, error);
+        ws.close(1011);
+      }
     });
   });
 

@@ -1,6 +1,6 @@
 {
   "name": "metro-cache-key",
-  "version": "0.84.2",
+  "version": "0.88.2",
   "description": "🚇 Cache key utility.",
   "main": "src/index.js",
   "exports": {
@@ -10,7 +10,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/facebook/metro.git",
+    "url": "git+https://github.com/react/metro.git",
     "directory": "packages/metro-cache-key"
   },
   "scripts": {
@@ -25,6 +25,6 @@
     "flow-enums-runtime": "^0.0.6"
   },
   "engines": {
-    "node": "^20.19.4 || ^22.13.0 || ^24.3.0 || >= 25.0.0"
+    "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
   }
 }

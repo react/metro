@@ -10,7 +10,7 @@
 
 import TreeFS from '../../lib/TreeFS';
 
-const path = require('path');
+const path = require('node:path');
 
 jest.useRealTimers();
 
@@ -118,9 +118,9 @@ describe('watchman watch', () => {
     };
 
     mockFiles = createMap({
-      [MELON_RELATIVE]: [33, 43, 0, null, 0, null],
-      [STRAWBERRY_RELATIVE]: [30, 40, 0, null, 0, null],
-      [TOMATO_RELATIVE]: [31, 41, 0, null, 0, null],
+      [MELON_RELATIVE]: [33, 43, 0, null, 0],
+      [STRAWBERRY_RELATIVE]: [30, 40, 0, null, 0],
+      [TOMATO_RELATIVE]: [31, 41, 0, null, 0],
     });
   });
 
@@ -223,11 +223,67 @@ describe('watchman watch', () => {
 
     expect(changedFiles).toEqual(
       createMap({
-        [KIWI_RELATIVE]: [42, 40, 0, null, 0, null],
+        [KIWI_RELATIVE]: [42, 40, 0, null, 0],
       }),
     );
 
     expect(removedFiles).toEqual(new Set([TOMATO_RELATIVE]));
+  });
+
+  test('queries by the last segment of each extension and keeps files with a listed one', async () => {
+    const file = (name, type = 'f') => ({
+      exists: true,
+      mtime_ms: {toNumber: () => 42},
+      name,
+      size: 40,
+      type,
+    });
+    mockResponse = {
+      query: {
+        [ROOT_MOCK]: {
+          clock: 'c:fake-clock:2',
+          files: [
+            file('fruits/.env'),
+            file('fruits/.env.local'),
+            file('fruits/kiwi.js'),
+            file('fruits/KIWI.JS'),
+            file('fruits/link', 'l'),
+            file('fruits/types.d.ts'),
+            file('fruits/types.ts'),
+            {exists: false, mtime_ms: null, name: 'fruits/OLD.JS', size: 0},
+          ],
+          is_fresh_instance: false,
+          version: '4.5.0',
+        },
+      },
+      'watch-project': WATCH_PROJECT_MOCK,
+    };
+
+    const {changedFiles, removedFiles} = await watchmanCrawl({
+      previousState: {
+        clocks: createMap({
+          '': 'c:fake-clock:1',
+        }),
+        fileSystem: getFS(new Map()),
+      },
+      extensions: ['js', 'env', 'd.ts'],
+      ignore: pearMatcher,
+      includeSymlinks: true,
+      rootDir: ROOT_MOCK,
+      roots: ROOTS,
+    });
+
+    const query = watchman.Client.mock.instances[0].command.mock.calls[2][0];
+    expect(JSON.stringify(query[2].expression)).toContain(
+      JSON.stringify(['suffix', ['js', 'env', 'ts']]),
+    );
+    expect([...changedFiles.keys()].sort()).toEqual(
+      ['fruits/.env', 'fruits/kiwi.js', 'fruits/link', 'fruits/types.d.ts'].map(
+        p => path.join(...p.split('/')),
+      ),
+    );
+    // Removals aren't filtered, so that a stale entry is removed.
+    expect(removedFiles).toEqual(new Set([path.join('fruits', 'OLD.JS')]));
   });
 
   test('resets the file map and tracks removedFiles when watchman is fresh', async () => {
@@ -296,7 +352,7 @@ describe('watchman watch', () => {
     // banana is not included because it is unchanged
     expect(changedFiles).toEqual(
       createMap({
-        [KIWI_RELATIVE]: [42, 52, 0, null, 0, null],
+        [KIWI_RELATIVE]: [42, 52, 0, null, 0],
         [TOMATO_RELATIVE]: [76, 41, 1, mockTomatoSha1, 0, 'Tomato'],
       }),
     );
@@ -373,7 +429,7 @@ describe('watchman watch', () => {
     // Melon is not included because it is unchanged.
     expect(changedFiles).toEqual(
       createMap({
-        [KIWI_RELATIVE]: [42, 52, 0, null, 0, null],
+        [KIWI_RELATIVE]: [42, 52, 0, null, 0],
       }),
     );
 
@@ -542,7 +598,7 @@ describe('watchman watch', () => {
 
     expect(changedFiles).toEqual(
       createMap({
-        [KIWI_RELATIVE]: [42, 40, 0, null, 0, null],
+        [KIWI_RELATIVE]: [42, 40, 0, null, 0],
       }),
     );
 

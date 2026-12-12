@@ -19,18 +19,43 @@ export function planQuery({
   since,
   directoryFilters,
   extensions,
+  additionalFiles = [],
+  additionalBasenames = [],
   includeSha1,
   includeSymlinks,
 }: Readonly<{
   since: ?WatchmanQuerySince,
   directoryFilters: ReadonlyArray<string>,
   extensions: ReadonlyArray<string>,
+  // Posix paths, relative to the watch root, of regular files to include
+  // whatever their extension.
+  additionalFiles?: ReadonlyArray<string>,
+  // Basenames of regular files to include regardless of extension.
+  additionalBasenames?: ReadonlyArray<string>,
   includeSha1: boolean,
   includeSymlinks: boolean,
 }>): {
   query: WatchmanQuery,
   queryGenerator: string,
 } {
+  // Watchman's `suffix` term matches case-insensitively, and given 3 or more
+  // suffixes it compares only the segment after the last dot[1], so it can't
+  // match a multi-part extension such as `d.ts`. Querying by the last segment
+  // of each extension matches a superset of the files the crawler includes,
+  // and the crawler filters the results by the full extension.
+  // [1] https://github.com/facebook/watchman/blob/11b116546968a285c10386fb7048fd68a7b26c29/watchman/query/suffix.cpp#L29-L42
+  const suffixes = [
+    ...new Set(extensions.map(ext => ext.slice(ext.lastIndexOf('.') + 1))),
+  ];
+
+  // A basename that a suffix already matches, such as `package.json`, needs no
+  // term of its own, and so doesn't rule out the `suffix` generator.
+  const suffixSet = new Set(suffixes.map(suffix => suffix.toLowerCase()));
+  const basenames = additionalBasenames.filter(basename => {
+    const dot = basename.lastIndexOf('.');
+    return dot === -1 || !suffixSet.has(basename.slice(dot + 1).toLowerCase());
+  });
+
   const fields = ['name', 'exists', 'mtime_ms', 'size'];
   if (includeSha1) {
     fields.push('content.sha1hex');
@@ -53,14 +78,21 @@ export function planQuery({
     fields.push('type');
   }
 
+  // Include regular files that match a suffix, a path, or a basename.
+  const includedFileTerms: Array<WatchmanExpression> = [['suffix', suffixes]];
+  if (additionalFiles.length > 0) {
+    includedFileTerms.push(['name', additionalFiles, 'wholename']);
+  }
+  if (basenames.length > 0) {
+    includedFileTerms.push(['name', basenames, 'basename']);
+  }
+  const includedFileTerm: WatchmanExpression =
+    includedFileTerms.length > 1
+      ? ['anyof', ...includedFileTerms]
+      : ['suffix', suffixes];
+
   const allOfTerms: Array<WatchmanExpression> = includeSymlinks
-    ? [
-        [
-          'anyof',
-          ['allof', ['type', 'f'], ['suffix', extensions]],
-          ['type', 'l'],
-        ],
-      ]
+    ? [['anyof', ['allof', ['type', 'f'], includedFileTerm], ['type', 'l']]]
     : [['type', 'f']];
 
   const query: WatchmanQuery = {fields};
@@ -109,21 +141,26 @@ export function planQuery({
     query.glob = directoryFilters.map(directory => `${directory}/**`);
     query.glob_includedotfiles = true;
     queryGenerator = 'glob';
-  } else if (!includeSymlinks) {
+  } else if (
+    !includeSymlinks &&
+    additionalFiles.length === 0 &&
+    basenames.length === 0
+  ) {
     // Use the `suffix` generator with no path/extension filtering, as long
-    // as we don't need (suffixless) directory symlinks.
-    query.suffix = extensions;
+    // as we don't need (suffixless) directory symlinks, listed files or files
+    // included by basename.
+    query.suffix = suffixes;
     queryGenerator = 'suffix';
   } else {
-    // Fall back to `all` if we need symlinks and don't have a clock or
-    // directory filters.
+    // Fall back to `all` if we need symlinks or matches by path or basename
+    // and don't have a clock or directory filters.
     queryGenerator = 'all';
   }
 
   // `includeSymlinks` implies we need (suffixless) directory links. In the
   // case of the `suffix` generator, a suffix expression would be redundant.
   if (!includeSymlinks && queryGenerator !== 'suffix') {
-    allOfTerms.push(['suffix', extensions]);
+    allOfTerms.push(includedFileTerm);
   }
 
   // If we only have one "all of" expression we can use it directly, otherwise

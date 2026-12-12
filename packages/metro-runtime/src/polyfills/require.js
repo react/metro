@@ -20,9 +20,10 @@ declare var __METRO_GLOBAL_PREFIX__: string;
 // A simpler $ArrayLike<T>. Not iterable and doesn't have a `length`.
 // This is compatible with actual arrays as well as with objects that look like
 // {0: 'value', 1: '...'}
-type ArrayIndexable<T> = interface {
-  +[indexer: number]: T,
-};
+type ArrayIndexable<T> = Readonly<{
+  [indexer: number]: T,
+  ...
+}>;
 type DependencyMap = Readonly<
   ArrayIndexable<ModuleID> & {
     paths?: {[id: ModuleID]: string},
@@ -31,7 +32,7 @@ type DependencyMap = Readonly<
 type InverseDependencyMap = {[key: ModuleID]: Array<ModuleID>, ...};
 type Exports = any;
 type FactoryFn = (
-  global: Object,
+  global: any,
   require: RequireFn,
   metroImportDefault: RequireFn,
   metroImportAll: RequireFn,
@@ -61,6 +62,7 @@ type ModuleDefinition = {
   hasError: boolean,
   hot?: HotModuleReloadingData,
   importedAll: any,
+  earlyNamespace?: Exports,
   importedDefault: any,
   isInitialized: boolean,
   path?: string,
@@ -80,10 +82,16 @@ export type DefineFn = (
 type VerboseModuleNameForDev = string;
 type ModuleDefiner = (moduleId: ModuleID) => void;
 
-global.__r = metroRequire as RequireFn;
-global[`${__METRO_GLOBAL_PREFIX__}__d`] = define as DefineFn;
-global.__c = clear;
-global.__registerSegment = registerSegment;
+// The bundle's prelude declares `__METRO_GLOBAL_PREFIX__` as a global
+// immediately before this runs, and any later bundle in the same realm (e.g.
+// a Module Federation remote) reassigns it. Read it once, so that this module
+// system keeps addressing its own globals.
+const GLOBAL_PREFIX: string = __METRO_GLOBAL_PREFIX__;
+
+global[`${GLOBAL_PREFIX}__r`] = metroRequire as RequireFn;
+global[`${GLOBAL_PREFIX}__d`] = define as DefineFn;
+global[`${GLOBAL_PREFIX}__c`] = clear;
+global[`${GLOBAL_PREFIX}__registerSegment`] = registerSegment;
 
 var modules = clear();
 
@@ -133,7 +141,12 @@ function define(
       // If the module has already been defined and the define method has been
       // called with inverseDependencies, we can hot reload it.
       if (inverseDependencies) {
-        global.__accept(moduleId, factory, dependencyMap, inverseDependencies);
+        global[`${GLOBAL_PREFIX}__accept`](
+          moduleId,
+          factory,
+          dependencyMap,
+          inverseDependencies,
+        );
       }
     }
 
@@ -223,8 +236,7 @@ function metroRequire(
 // We print require cycles unless they match a pattern in the
 // `requireCycleIgnorePatterns` configuration.
 function shouldPrintRequireCycle(modules: ReadonlyArray<?string>): boolean {
-  const regExps =
-    global[__METRO_GLOBAL_PREFIX__ + '__requireCycleIgnorePatterns'];
+  const regExps = global[GLOBAL_PREFIX + '__requireCycleIgnorePatterns'];
   if (!Array.isArray(regExps)) {
     return true;
   }
@@ -270,7 +282,7 @@ metroRequire.importDefault = metroImportDefault;
 
 function metroImportAll(
   moduleId: ModuleID | VerboseModuleNameForDev | number,
-): any | Exports | {[string]: any} {
+): any | Exports | {[key: string]: any} {
   if (__DEV__ && typeof moduleId === 'string') {
     const verboseName = moduleId;
     moduleId = getModuleIdForVerboseName(verboseName);
@@ -282,16 +294,19 @@ function metroImportAll(
   const maybeInitializedModule = modules.get(moduleIdReallyIsNumber);
 
   if (maybeInitializedModule && maybeInitializedModule.importedAll !== EMPTY) {
-    return maybeInitializedModule.importedAll;
+    return (
+      maybeInitializedModule.earlyNamespace ??
+      maybeInitializedModule.importedAll
+    );
   }
 
   const exports: Exports = metroRequire(moduleIdReallyIsNumber);
-  let importedAll: Exports | {[string]: any};
+  let importedAll: Exports | {[key: string]: any};
 
   if (exports && exports.__esModule) {
     importedAll = exports;
   } else {
-    importedAll = {} as {[string]: any};
+    importedAll = {} as {[key: string]: any};
 
     // Refrain from using Object.assign, it has to work in ES3 environments.
     if (exports) {
@@ -309,8 +324,55 @@ function metroImportAll(
   const initializedModule: ModuleDefinition = modules.get(
     moduleIdReallyIsNumber,
   );
-  return (initializedModule.importedAll = importedAll);
+  initializedModule.importedAll = importedAll;
+  return initializedModule.earlyNamespace ?? importedAll;
 }
+// A hoisted function may see a namespace before its dependency's turn to
+// execute. Keep the same namespace object, but don't start the factory early.
+metroImportAll.early = function (id: ModuleID): Exports {
+  const module = modules.get(id);
+  if (module == null || module.isInitialized) {
+    return metroImportAll(id);
+  }
+  if (module.earlyNamespace == null) {
+    function resolve(): Exports {
+      if (!module.isInitialized) {
+        return module.publicModule.exports;
+      }
+      if (module.importedAll === EMPTY) {
+        metroImportAll(id);
+      }
+      return module.importedAll;
+    }
+    module.earlyNamespace = new Proxy(
+      {},
+      {
+        get(_target, key) {
+          if (!module.isInitialized) {
+            throw new ReferenceError(
+              'Cannot access export before initialization',
+            );
+          }
+          return resolve()[key];
+        },
+        ownKeys() {
+          return Reflect.ownKeys(resolve());
+        },
+        getOwnPropertyDescriptor(_target, key) {
+          const descriptor = Object.getOwnPropertyDescriptor(resolve(), key);
+          if (descriptor != null) {
+            descriptor.configurable = true;
+          }
+          return descriptor;
+        },
+        has(_target, key) {
+          return key in resolve();
+        },
+      },
+    );
+  }
+  return module.earlyNamespace;
+};
 metroRequire.importAll = metroImportAll;
 
 // The `require.context()` syntax is never executed in the runtime because it is converted
@@ -472,8 +534,7 @@ function loadModuleImplementation(
         const RefreshRuntime = Refresh;
         global.$RefreshReg$ = (type, id) => {
           // prefix the id with global prefix to enable multiple HMR clients
-          const prefixedModuleId =
-            __METRO_GLOBAL_PREFIX__ + ' ' + moduleId + ' ' + id;
+          const prefixedModuleId = GLOBAL_PREFIX + ' ' + moduleId + ' ' + id;
           RefreshRuntime.register(type, prefixedModuleId);
         };
         global.$RefreshSig$ =
@@ -482,7 +543,7 @@ function loadModuleImplementation(
     }
     moduleObject.id = moduleId;
 
-    // keep args in sync with with defineModuleCode in
+    // keep args in sync with defineModuleCode in
     // metro/src/Resolver/index.js
     // and metro/src/ModuleGraph/worker.js
     factory(
@@ -508,7 +569,7 @@ function loadModuleImplementation(
 
       if (Refresh != null) {
         // prefix the id with global prefix to enable multiple HMR clients
-        const prefixedModuleId = __METRO_GLOBAL_PREFIX__ + ' ' + moduleId;
+        const prefixedModuleId = GLOBAL_PREFIX + ' ' + moduleId;
         registerExportsForReactRefresh(
           Refresh,
           moduleObject.exports,
@@ -575,7 +636,24 @@ if (__DEV__) {
     return hot;
   };
 
-  let reactRefreshTimeout: null | TimeoutID = null;
+  let reactRefreshTimeout: null | ReturnType<typeof setTimeout> = null;
+
+  // When a module is defined lazily via a segment definer, modules that
+  // have not been required yet are absent from `modules`, and can't be walked
+  // by Fast Refresh. This materialises an absent module definition on demand
+  // by invoking its segment definer, which only *defines* the module
+  // (registers its factory) without executing it. No-op if already defined.
+  const ensureModuleRegistered = function (moduleId: ModuleID): void {
+    if (modules.has(moduleId) || moduleDefinersBySegmentID.length === 0) {
+      return;
+    }
+    const segmentId = definingSegmentByModuleID.get(moduleId) ?? 0;
+    const definer = moduleDefinersBySegmentID[segmentId];
+    if (definer != null) {
+      definer(moduleId);
+      definingSegmentByModuleID.delete(moduleId);
+    }
+  };
 
   const metroHotUpdateModule = function (
     id: ModuleID,
@@ -600,7 +678,7 @@ if (__DEV__) {
     // specifying patterns for modules that should trigger a full refresh
     // instead of attempting hot reload.
     const forceFullRefreshPatterns =
-      global[__METRO_GLOBAL_PREFIX__ + '__unstable_forceFullRefreshPatterns'];
+      global[GLOBAL_PREFIX + '__unstable_forceFullRefreshPatterns'];
 
     if (
       forceFullRefreshPatterns != null &&
@@ -650,6 +728,9 @@ if (__DEV__) {
       updatedModuleIDs = topologicalSort(
         [id], // Start with the changed module and go upwards
         pendingID => {
+          // Modules delivered by a lazy segment definer are not present in
+          // `modules` until first required - ensure they are defined.
+          ensureModuleRegistered(pendingID);
           const pendingModule = modules.get(pendingID);
           if (pendingModule == null) {
             // Nothing to do.
@@ -778,6 +859,7 @@ if (__DEV__) {
           // Schedule all parent refresh boundaries to re-run in this loop.
           for (let j = 0; j < parentIDs.length; j++) {
             const parentID = parentIDs[j];
+            ensureModuleRegistered(parentID);
             const parentMod = modules.get(parentID);
             if (parentMod == null) {
               throw new Error('[Refresh] Expected to find parent module.');
@@ -817,8 +899,8 @@ if (__DEV__) {
 
   const topologicalSort = function <T>(
     roots: Array<T>,
-    getEdges: T => Array<T>,
-    earlyStop: T => boolean,
+    getEdges: (node: T) => Array<T>,
+    earlyStop: (node: T) => boolean,
   ): Array<T> {
     const result = [];
     const visited = new Set<unknown>();
@@ -884,6 +966,7 @@ if (__DEV__) {
     mod.hasError = false;
     mod.error = undefined;
     mod.importedAll = EMPTY;
+    mod.earlyNamespace = undefined;
     mod.importedDefault = EMPTY;
     mod.isInitialized = false;
     const prevExports = mod.publicModule.exports;
@@ -933,7 +1016,6 @@ if (__DEV__) {
     if (
       typeof window !== 'undefined' &&
       window.location != null &&
-      // $FlowFixMe[method-unbinding]
       typeof window.location.reload === 'function'
     ) {
       window.location.reload();
@@ -1061,7 +1143,7 @@ if (__DEV__) {
     }
   };
 
-  global.__accept = metroHotUpdateModule;
+  global[`${GLOBAL_PREFIX}__accept`] = metroHotUpdateModule;
 }
 
 if (__DEV__) {
@@ -1074,18 +1156,18 @@ if (__DEV__) {
   var requireSystrace = function requireSystrace() {
     return (
       // $FlowFixMe[prop-missing]
-      global[__METRO_GLOBAL_PREFIX__ + '__SYSTRACE'] || metroRequire.Systrace
+      global[GLOBAL_PREFIX + '__SYSTRACE'] || metroRequire.Systrace
     );
   };
 
   var requireRefresh = function requireRefresh() {
-    // __METRO_GLOBAL_PREFIX__ and global.__METRO_GLOBAL_PREFIX__ differ from
-    // each other when multiple module systems are used - e.g, in the context
-    // of Module Federation, the first one would refer to the local prefix
-    // defined at the top of the bundle, while the other always refers to the
-    // one coming from the Host
+    // GLOBAL_PREFIX and global.__METRO_GLOBAL_PREFIX__ differ from each other
+    // when multiple module systems are used - e.g, in the context of Module
+    // Federation, the first one would refer to the local prefix defined at the
+    // top of the bundle, while the other always refers to the one coming from
+    // the Host
     return (
-      global[__METRO_GLOBAL_PREFIX__ + '__ReactRefresh'] ||
+      global[GLOBAL_PREFIX + '__ReactRefresh'] ||
       global[global.__METRO_GLOBAL_PREFIX__ + '__ReactRefresh'] ||
       // $FlowFixMe[prop-missing]
       metroRequire.Refresh

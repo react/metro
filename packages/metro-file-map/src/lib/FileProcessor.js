@@ -13,6 +13,7 @@ import type {
   FileMapPluginWorker,
   FileMetadata,
   PerfLogger,
+  V8Serializable,
   WorkerMessage,
   WorkerMetadata,
   WorkerSetupArgs,
@@ -21,11 +22,11 @@ import type {
 import H from '../constants';
 import {Worker} from '../worker';
 import {RootPathUtils} from './RootPathUtils';
+import debugModule from 'debug';
 import {Worker as JestWorker} from 'jest-worker';
-import {sep} from 'path';
+import {sep} from 'node:path';
 
-// eslint-disable-next-line import/no-commonjs
-const debug = require('debug')('Metro:FileMap');
+const debug = debugModule('Metro:FileMap');
 
 type ProcessFileRequest = Readonly<{
   /**
@@ -40,8 +41,8 @@ type ProcessFileRequest = Readonly<{
 }>;
 
 interface AsyncWorker {
-  +processFile: WorkerMessage => Promise<WorkerMetadata>;
-  +end: () => Promise<void>;
+  readonly processFile: (message: WorkerMessage) => Promise<WorkerMetadata>;
+  readonly end: () => Promise<void>;
 }
 
 interface MaybeCodedError extends Error {
@@ -52,6 +53,8 @@ const NODE_MODULES_SEP = 'node_modules' + sep;
 const MAX_FILES_PER_WORKER = 100;
 
 export class FileProcessor {
+  // Indices of the plugins whose workers run on a batch, rather than on demand.
+  #eagerPluginIdxs: ReadonlyArray<number>;
   #maxFilesPerWorker: number;
   #maxWorkers: number;
   #perfLogger: ?PerfLogger;
@@ -71,6 +74,9 @@ export class FileProcessor {
     this.#maxFilesPerWorker = opts.maxFilesPerWorker ?? MAX_FILES_PER_WORKER;
     this.#maxWorkers = opts.maxWorkers;
     this.#pluginWorkers = opts.pluginWorkers ?? [];
+    this.#eagerPluginIdxs = this.#pluginWorkers.flatMap((plugin, idx) =>
+      plugin.lazy === true ? [] : [idx],
+    );
     this.#inBandWorker = new Worker({
       plugins: this.#pluginWorkers.map(plugin => plugin.worker),
     });
@@ -88,6 +94,17 @@ export class FileProcessor {
     }>,
   }> {
     const errors = [];
+
+    if (req.maybeReturnContent) {
+      throw new Error(
+        'Batch processing does not support returning file contents',
+      );
+    }
+
+    if (!req.computeSha1 && this.#eagerPluginIdxs.length === 0) {
+      // No file needs a worker.
+      return {errors};
+    }
 
     const workerJobs = files
       .map(([normalFilePath, fileMetadata]) => {
@@ -108,12 +125,6 @@ export class FileProcessor {
       Math.ceil(workerJobs.length / this.#maxFilesPerWorker),
     );
     const batchWorker = this.#getBatchWorker(numWorkers);
-
-    if (req.maybeReturnContent) {
-      throw new Error(
-        'Batch processing does not support returning file contents',
-      );
-    }
 
     await Promise.all(
       workerJobs.map(([workerInput, fileMetadata]) => {
@@ -153,6 +164,32 @@ export class FileProcessor {
       : null;
   }
 
+  /**
+   * Synchronously run one plugin's worker on a regular file and store the
+   * result as that plugin's data. This is how a lazy plugin's files are
+   * processed, so its filter does not apply - the plugin asked for this
+   * file.
+   */
+  processFileForPlugin(
+    absolutePath: string,
+    fileMetadata: FileMetadata,
+    pluginIdx: number,
+  ): V8Serializable {
+    const reply = this.#inBandWorker.processFile({
+      computeSha1: false,
+      filePath: absolutePath,
+      maybeReturnContent: false,
+      pluginsToRun: [pluginIdx],
+      returnStats: fileMetadata[H.MTIME] == null,
+    });
+    applyStats(reply, fileMetadata);
+    // `undefined` is reserved to mean that no worker has run.
+    const pluginData = reply.pluginData?.[0] ?? null;
+    // $FlowFixMe[invalid-tuple-index]
+    fileMetadata[H.PLUGINDATA + pluginIdx] = pluginData;
+    return pluginData;
+  }
+
   #getWorkerInput(
     normalPath: string,
     fileMetadata: FileMetadata,
@@ -173,33 +210,12 @@ export class FileProcessor {
       (nodeModulesIdx > 0 && normalPath[nodeModulesIdx - 1] === sep);
 
     // Indices of plugins with a passing filter
-    const pluginsToRun =
-      this.#pluginWorkers?.reduce((prev, plugin, idx) => {
-        if (plugin.filter({isNodeModules, normalPath})) {
-          prev.push(idx);
-        }
-        return prev;
-      }, [] as Array<number>) ?? [];
+    const pluginsToRun = this.#eagerPluginIdxs.filter(idx =>
+      this.#pluginWorkers[idx].filter({isNodeModules, normalPath}),
+    );
 
     if (!computeSha1 && pluginsToRun.length === 0) {
       // Nothing to process
-      return null;
-    }
-
-    // Use a cheaper worker configuration for node_modules files, because
-    // they may never be Haste modules or packages.
-    //
-    // Note that we'd only expect node_modules files to reach this point if
-    // retainAllFiles is true, or they're touched during watch mode.
-    if (isNodeModules) {
-      if (computeSha1) {
-        return {
-          computeSha1: true,
-          filePath: this.#rootPathUtils.normalToAbsolute(normalPath),
-          maybeReturnContent,
-          pluginsToRun,
-        };
-      }
       return null;
     }
 
@@ -208,6 +224,7 @@ export class FileProcessor {
       filePath: this.#rootPathUtils.normalToAbsolute(normalPath),
       maybeReturnContent,
       pluginsToRun,
+      returnStats: fileMetadata[H.MTIME] == null,
     };
   }
 
@@ -226,7 +243,7 @@ export class FileProcessor {
     debug('Creating worker farm of %d worker threads', numWorkers);
     this.#perfLogger?.point('initWorkers_start');
     const jestWorker = new JestWorker<{
-      processFile: WorkerMessage => Promise<WorkerMetadata>,
+      processFile: (message: WorkerMessage) => Promise<WorkerMetadata>,
     }>(workerPath, {
       exposedMethods: ['processFile'],
       maxRetries: 3,
@@ -259,11 +276,13 @@ function processWorkerReply(
   fileMetadata: FileMetadata,
 ) {
   fileMetadata[H.VISITED] = 1;
+  applyStats(metadata, fileMetadata);
   const pluginData = metadata.pluginData;
   if (pluginData) {
     for (const [i, pluginIdx] of pluginsRun.entries()) {
+      // `undefined` is reserved to mean that no worker has run.
       // $FlowFixMe[invalid-tuple-index]
-      fileMetadata[H.PLUGINDATA + pluginIdx] = pluginData[i];
+      fileMetadata[H.PLUGINDATA + pluginIdx] = pluginData[i] ?? null;
     }
   }
 
@@ -274,6 +293,16 @@ function processWorkerReply(
   return metadata.content;
 }
 
+// Records the stats of a file that hadn't been stat'd, taken as data was first
+// derived from it (see `FileMetadata`).
+function applyStats(metadata: WorkerMetadata, fileMetadata: FileMetadata) {
+  const {stats} = metadata;
+  if (stats != null) {
+    fileMetadata[H.MTIME] = stats.mtime;
+    fileMetadata[H.SIZE] = stats.size;
+  }
+}
+
 function normalizeWorkerError(mixedError: ?Error | string): MaybeCodedError {
   if (
     mixedError == null ||
@@ -281,6 +310,7 @@ function normalizeWorkerError(mixedError: ?Error | string): MaybeCodedError {
     mixedError.message == null ||
     mixedError.stack == null
   ) {
+    // $FlowFixMe[incompatible-type]
     const error = new Error(mixedError);
     error.stack = ''; // Remove stack for stack-less errors.
     return error;

@@ -24,7 +24,7 @@ export type {Options as InlinePluginOptions} from './inline-plugin';
 export type {PluginOptions as InlineRequiresPluginOptions} from './inline-requires-plugin';
 
 type TransformPlugins = {
-  addParamsToDefineCall(string, ...Array<unknown>): string,
+  addParamsToDefineCall(code: string, ...paramsToAdd: Array<unknown>): string,
   constantFoldingPlugin: ConstantFoldingPlugin,
   importExportPlugin: ImportExportPlugin,
   inlinePlugin: InlinePlugin,
@@ -61,6 +61,7 @@ module.exports = {
   getTransformPluginCacheKeyFiles: () => [
     require.resolve(__filename),
     require.resolve('./constant-folding-plugin'),
+    require.resolve('./createExportAll'),
     require.resolve('./import-export-plugin'),
     require.resolve('./inline-plugin'),
     require.resolve('./inline-requires-plugin'),

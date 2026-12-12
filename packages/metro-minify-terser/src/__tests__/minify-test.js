@@ -11,10 +11,11 @@
 
 'use strict';
 
-import type {BasicSourceMap} from 'metro-source-map';
 import type {MinifierOptions} from 'metro-transform-worker';
 
 const minify = require('..');
+
+type BasicSourceMap = NonNullable<MinifierOptions['map']>;
 
 jest.mock('terser', () => ({
   minify: jest.fn(code => {
@@ -97,5 +98,27 @@ describe('Minification:', () => {
     terser.minify.mockResolvedValue({map: JSON.stringify(map), code: ''});
     const result = await minify({...baseOptions, filename});
     expect(result.map).toEqual({...map, sources: [filename]});
+  });
+
+  test('returns the decoded source map provided by terser, and encodes `map` only when read', async () => {
+    const decodedMap = {...map, mappings: [[[0, 0, 0, 0]]]};
+    let encodeCount = 0;
+    /* $FlowFixMe[incompatible-type] The mocked `minify` result isn't typed as
+     * Terser's. */
+    terser.minify.mockResolvedValue({
+      code: '',
+      decoded_map: decodedMap,
+      // $FlowFixMe[unsafe-getters-setters]
+      get map() {
+        encodeCount++;
+        return JSON.stringify(map);
+      },
+    });
+    const result = await minify({...baseOptions, filename});
+    expect(result.decodedMap).toEqual(decodedMap);
+    expect(encodeCount).toBe(0);
+    expect(result.map).toEqual({...map, sources: [filename]});
+    expect(result.map).toBe(result.map);
+    expect(encodeCount).toBe(1);
   });
 });

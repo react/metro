@@ -11,7 +11,7 @@
 
 const Metro = require('../../..');
 // $FlowFixMe[cannot-resolve-module] - Untyped module
-const asyncHooks = require('async_hooks');
+const asyncHooks = require('node:async_hooks');
 
 jest.useRealTimers();
 
@@ -46,6 +46,7 @@ describe('Server torn down test', () => {
       }
       active.set(asyncId, {
         type,
+        // $FlowFixMe[incompatible-type]
         callStack: new Error('mock error to get stack trace').stack,
         resource,
       });

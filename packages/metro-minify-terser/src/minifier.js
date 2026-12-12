@@ -9,31 +9,76 @@
  * @oncall react_native
  */
 
-import type {BasicSourceMap} from 'metro-source-map';
-import type {MinifierOptions, MinifierResult} from 'metro-transform-worker';
-
 import terser from 'terser';
+
+type SourceMap = {
+  readonly file?: string,
+  readonly mappings: string,
+  readonly names: Array<string>,
+  readonly sourceRoot?: string,
+  readonly sources: Array<string>,
+  readonly sourcesContent?: Array<?string>,
+  readonly version: number,
+};
+
+type MinifierOptions = Readonly<{
+  code: string,
+  map: ?Readonly<{...}>,
+  filename: string,
+  reserved: ReadonlyArray<string>,
+  config: Readonly<{[key: string]: unknown, ...}>,
+  ...
+}>;
+
+type DecodedMapSegment =
+  | [number]
+  | [number, number, number, number]
+  | [number, number, number, number, number];
+
+type DecodedMap = {
+  readonly mappings: ReadonlyArray<ReadonlyArray<DecodedMapSegment>>,
+  readonly names: ReadonlyArray<string>,
+  ...
+};
+
+type MinifierResult = {
+  code: string,
+  map?: SourceMap,
+  decodedMap?: ?DecodedMap,
+  ...
+};
 
 export default async function minifier(
   options: MinifierOptions,
 ): Promise<MinifierResult> {
   const result = await minify(options);
+  const {getMap} = result;
 
-  if (!options.map || result.map == null) {
+  if (!options.map || getMap == null) {
     return {code: result.code};
   }
 
-  const map: BasicSourceMap = JSON.parse(result.map);
+  let map: ?SourceMap;
 
-  return {code: result.code, map: {...map, sources: [options.filename]}};
+  return {
+    code: result.code,
+    // Terser encodes its map only when `result.map` is read.
+    // $FlowFixMe[unsafe-getters-setters]
+    get map(): SourceMap {
+      if (map == null) {
+        map = {...JSON.parse(getMap()), sources: [options.filename]};
+      }
+      return map;
+    },
+    decodedMap: result.decodedMap,
+  };
 }
 
-async function minify({
-  code,
-  map,
-  reserved,
-  config,
-}: MinifierOptions): Promise<{code: string, map: ?string}> {
+async function minify({code, map, reserved, config}: MinifierOptions): Promise<{
+  code: string,
+  getMap: ?() => string,
+  decodedMap: ?DecodedMap,
+}> {
   const options = {
     ...config,
     output: {
@@ -65,6 +110,7 @@ async function minify({
 
   return {
     code: result.code,
-    map: result.map,
+    getMap: options.sourceMap ? () => result.map : null,
+    decodedMap: result.decoded_map,
   };
 }

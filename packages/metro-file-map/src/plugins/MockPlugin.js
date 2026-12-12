@@ -10,21 +10,21 @@
  */
 
 import type {
-  FileMapDelta,
   FileMapPlugin,
   FileMapPluginInitOptions,
   FileMapPluginWorker,
   MockMap as IMockMap,
   Path,
   RawMockMap,
+  ReadonlyFileSystemChanges,
 } from '../flow-types';
 
 import normalizePathSeparatorsToPosix from '../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../lib/normalizePathSeparatorsToSystem';
 import {RootPathUtils} from '../lib/RootPathUtils';
 import getMockName from './mocks/getMockName';
+import path from 'node:path';
 import nullthrows from 'nullthrows';
-import path from 'path';
 
 export const CACHE_VERSION = 2;
 
@@ -39,13 +39,13 @@ export type MockMapOptions = Readonly<{
 export default class MockPlugin
   implements FileMapPlugin<RawMockMap, void>, IMockMap
 {
-  +name: 'mocks' = 'mocks';
+  readonly name: 'mocks' = 'mocks';
 
-  +#mocksPattern: RegExp;
+  readonly #mocksPattern: RegExp;
   #raw: RawMockMap;
-  +#rootDir: Path;
-  +#pathUtils: RootPathUtils;
-  +#console: typeof console;
+  readonly #rootDir: Path;
+  readonly #pathUtils: RootPathUtils;
+  readonly #console: typeof console;
   #throwOnModuleCollision: boolean;
 
   constructor({
@@ -79,15 +79,12 @@ export default class MockPlugin
       this.#raw = pluginState;
     } else {
       // Otherwise, traverse all files to rebuild
-      this.bulkUpdate({
-        addedOrModified: [
-          ...files.fileIterator({
-            includeNodeModules: false,
-            includeSymlinks: false,
-          }),
-        ].map(({canonicalPath}) => [canonicalPath, null]),
-        removed: [],
-      });
+      for (const {canonicalPath} of files.fileIterator({
+        includeNodeModules: false,
+        includeSymlinks: false,
+      })) {
+        this.#onFileAdded(canonicalPath);
+      }
     }
   }
 
@@ -102,24 +99,24 @@ export default class MockPlugin
     );
   }
 
-  bulkUpdate(delta: FileMapDelta<>): void {
+  onChanged(delta: ReadonlyFileSystemChanges<?void>): void {
     // Process removals first so that moves aren't treated as duplicates.
-    for (const [relativeFilePath] of delta.removed) {
-      this.onRemovedFile(relativeFilePath);
+    for (const [canonicalPath] of delta.removedFiles) {
+      this.#onFileRemoved(canonicalPath);
     }
-    for (const [relativeFilePath] of delta.addedOrModified) {
-      this.onNewOrModifiedFile(relativeFilePath);
+    for (const [canonicalPath] of delta.addedFiles) {
+      this.#onFileAdded(canonicalPath);
     }
   }
 
-  onNewOrModifiedFile(relativeFilePath: Path): void {
-    const absoluteFilePath = this.#pathUtils.normalToAbsolute(relativeFilePath);
+  #onFileAdded(canonicalPath: Path): void {
+    const absoluteFilePath = this.#pathUtils.normalToAbsolute(canonicalPath);
     if (!this.#mocksPattern.test(absoluteFilePath)) {
       return;
     }
 
     const mockName = getMockName(absoluteFilePath);
-    const posixRelativePath = normalizePathSeparatorsToPosix(relativeFilePath);
+    const posixRelativePath = normalizePathSeparatorsToPosix(canonicalPath);
 
     const existingMockPosixPath = this.#raw.mocks.get(mockName);
     if (existingMockPosixPath != null) {
@@ -141,23 +138,27 @@ export default class MockPlugin
     this.#raw.mocks.set(mockName, posixRelativePath);
   }
 
-  onRemovedFile(relativeFilePath: Path): void {
-    const absoluteFilePath = this.#pathUtils.normalToAbsolute(relativeFilePath);
+  #onFileRemoved(canonicalPath: Path): void {
+    const absoluteFilePath = this.#pathUtils.normalToAbsolute(canonicalPath);
     if (!this.#mocksPattern.test(absoluteFilePath)) {
       return;
     }
     const mockName = getMockName(absoluteFilePath);
     const duplicates = this.#raw.duplicates.get(mockName);
     if (duplicates != null) {
-      const posixRelativePath =
-        normalizePathSeparatorsToPosix(relativeFilePath);
+      const posixRelativePath = normalizePathSeparatorsToPosix(canonicalPath);
+      const wasActiveMock = this.#raw.mocks.get(mockName) === posixRelativePath;
       duplicates.delete(posixRelativePath);
       if (duplicates.size === 1) {
         this.#raw.duplicates.delete(mockName);
       }
-      // Set the mock to a remaining duplicate. Should never be empty.
-      const remaining = nullthrows(duplicates.values().next().value);
-      this.#raw.mocks.set(mockName, remaining);
+      // Only reassign the active mock if the file we removed *was* the active
+      // one; otherwise a non-active duplicate's removal would clobber it.
+      if (wasActiveMock) {
+        // Set the mock to a remaining duplicate. Should never be empty.
+        const remaining = nullthrows(duplicates.values().next().value);
+        this.#raw.mocks.set(mockName, remaining);
+      }
     } else {
       this.#raw.mocks.delete(mockName);
     }

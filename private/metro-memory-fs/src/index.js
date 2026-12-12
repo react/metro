@@ -14,9 +14,9 @@
 /* eslint-disable no-bitwise */
 
 // $FlowFixMe[cannot-resolve-module]: not defined by Flow
-const constants = require('constants');
-const {EventEmitter} = require('events');
-const stream = require('stream');
+const constants = require('node:constants');
+const {EventEmitter} = require('node:events');
+const stream = require('node:stream');
 
 type NodeBase = {
   gid: number,
@@ -64,19 +64,19 @@ type Encoding =
   | 'utf8';
 
 type Resolution = {
-  +basename: string,
-  +dirNode: DirectoryNode,
-  +dirPath: Array<[string, EntityNode]>,
-  +drive: string,
-  +node: ?EntityNode,
-  +realpath: string,
+  readonly basename: string,
+  readonly dirNode: DirectoryNode,
+  readonly dirPath: Array<[string, EntityNode]>,
+  readonly drive: string,
+  readonly node: ?EntityNode,
+  readonly realpath: string,
 };
 
 type Descriptor = {
-  +nodePath: Array<[string, EntityNode]>,
-  +node: FileNode,
-  +readable: boolean,
-  +writable: boolean,
+  readonly nodePath: Array<[string, EntityNode]>,
+  readonly node: FileNode,
+  readonly readable: boolean,
+  readonly writable: boolean,
   position: number,
 };
 
@@ -87,7 +87,7 @@ const kWritableMustExist = Symbol('kWritableMustExist');
 type InternalOpenFlags = string | typeof kWritableMustExist;
 
 const FLAGS_SPECS: {
-  [InternalOpenFlags]: {
+  [key: string | symbol]: {
     exclusive?: true,
     mustExist?: true,
     readable?: true,
@@ -104,7 +104,6 @@ const FLAGS_SPECS: {
   wx: {exclusive: true, truncate: true, writable: true},
   'w+': {readable: true, truncate: true, writable: true},
   'wx+': {exclusive: true, readable: true, truncate: true, writable: true},
-  // $FlowFixMe[invalid-computed-prop]: Symbol support is incomplete
   [kWritableMustExist]: {mustExist: true, writable: true},
 };
 
@@ -223,7 +222,7 @@ class MemoryFs {
     offset: number,
     length: number,
     position: ?number,
-    callback: (?Error, ?number) => unknown,
+    callback: (error: ?Error, bytesRead: ?number) => unknown,
   ) => void;
   readFile: (
     filePath: FilePath,
@@ -234,20 +233,22 @@ class MemoryFs {
           ...
         }
       | Encoding
-      | ((?Error, ?Buffer | string) => unknown),
-    callback?: (?Error, ?Buffer | string) => unknown,
+      | ((error: ?Error, data: ?Buffer | string) => unknown),
+    callback?: (error: ?Error, data: ?Buffer | string) => unknown,
   ) => void;
   realpath: (
     filePath: FilePath,
-    callback: (?Error, ?string) => unknown,
+    callback: (error: ?Error, resolvedPath: ?string) => unknown,
   ) => void;
   write: (
     fd: number,
     bufferOrString: Buffer | string,
-    offsetOrPosition?: number | ((?Error, number) => unknown),
-    lengthOrEncoding?: number | string | ((?Error, number) => unknown),
-    position?: number | ((?Error, number) => unknown),
-    callback?: (?Error, number) => unknown,
+    offsetOrPosition?:
+      number | ((error: ?Error, bytesWritten: number) => unknown),
+    lengthOrEncoding?:
+      number | string | ((error: ?Error, bytesWritten: number) => unknown),
+    position?: number | ((error: ?Error, bytesWritten: number) => unknown),
+    callback?: (error: ?Error, bytesWritten: number) => unknown,
   ) => void;
   writeFile: (
     filePath: FilePath,
@@ -260,8 +261,8 @@ class MemoryFs {
           ...
         }
       | Encoding
-      | ((?Error) => unknown),
-    callback?: (?Error) => unknown,
+      | ((error: ?Error) => unknown),
+    callback?: (error: ?Error) => unknown,
   ) => void;
 
   constructor(options?: ?Options) {
@@ -292,7 +293,7 @@ class MemoryFs {
     this.promises = PROMISE_FUNC_NAMES.filter(
       // $FlowFixMe[prop-missing]: No indexer
       funcName => typeof this[`${funcName}Sync`] === 'function',
-    ).reduce<{[string]: (...args: Array<any>) => Promise<any>}>(
+    ).reduce<{[key: string]: (...args: Array<any>) => Promise<any>}>(
       (promises, funcName) => {
         promises[funcName] = (...args) =>
           new Promise((resolve, reject) => {
@@ -334,35 +335,29 @@ class MemoryFs {
     }
     const filePathStr = pathStr(filePath);
     if ((mode & constants.R_OK) !== 0) {
-      if (
-        !(
-          (stats.mode & constants.S_IROTH) !== 0 ||
-          ((stats.mode & constants.S_IRGRP) !== 0 && stats.gid === getgid()) ||
-          ((stats.mode & constants.S_IRUSR) !== 0 && stats.uid === getuid())
-        )
-      ) {
+      if (!(
+        (stats.mode & constants.S_IROTH) !== 0 ||
+        ((stats.mode & constants.S_IRGRP) !== 0 && stats.gid === getgid()) ||
+        ((stats.mode & constants.S_IRUSR) !== 0 && stats.uid === getuid())
+      )) {
         throw makeError('EPERM', filePathStr, 'file cannot be read');
       }
     }
     if ((mode & constants.W_OK) !== 0) {
-      if (
-        !(
-          (stats.mode & constants.S_IWOTH) !== 0 ||
-          ((stats.mode & constants.S_IWGRP) !== 0 && stats.gid === getgid()) ||
-          ((stats.mode & constants.S_IWUSR) !== 0 && stats.uid === getuid())
-        )
-      ) {
+      if (!(
+        (stats.mode & constants.S_IWOTH) !== 0 ||
+        ((stats.mode & constants.S_IWGRP) !== 0 && stats.gid === getgid()) ||
+        ((stats.mode & constants.S_IWUSR) !== 0 && stats.uid === getuid())
+      )) {
         throw makeError('EPERM', filePathStr, 'file cannot be written to');
       }
     }
     if ((mode & constants.X_OK) !== 0) {
-      if (
-        !(
-          (stats.mode & constants.S_IXOTH) !== 0 ||
-          ((stats.mode & constants.S_IXGRP) !== 0 && stats.gid === getgid()) ||
-          ((stats.mode & constants.S_IXUSR) !== 0 && stats.uid === getuid())
-        )
-      ) {
+      if (!(
+        (stats.mode & constants.S_IXOTH) !== 0 ||
+        ((stats.mode & constants.S_IXGRP) !== 0 && stats.gid === getgid()) ||
+        ((stats.mode & constants.S_IXUSR) !== 0 && stats.uid === getuid())
+      )) {
         throw makeError('EPERM', filePathStr, 'file cannot be executed');
       }
     }
@@ -1137,7 +1132,6 @@ class MemoryFs {
     const ffd = fd;
     const rst = new WriteFileStream({
       fd,
-      // $FlowFixMe[method-unbinding] added when improving typing for this parameters
       writeSync: this._write.bind(this),
       filePath,
       start,
@@ -1272,8 +1266,8 @@ class MemoryFs {
   }
 
   _parsePath(filePath: string): {
-    +drive: ?string,
-    +entNames: Array<string>,
+    readonly drive: ?string,
+    readonly entNames: Array<string>,
   } {
     let drive;
     const sep = this._platform === 'win32' ? /[\\/]/ : /\//;
@@ -1297,8 +1291,8 @@ class MemoryFs {
   }
 
   _parsePathWithCwd(filePath: string): {
-    +drive: string,
-    +entNames: Array<string>,
+    readonly drive: string,
+    readonly entNames: Array<string>,
   } {
     let {drive, entNames} = this._parsePath(filePath);
     if (drive == null) {
@@ -1701,7 +1695,7 @@ class FSWatcher extends EventEmitter {
   _encoding: Encoding;
   _node: EntityNode;
   _nodeWatcher: NodeWatcher;
-  _persistIntervalId: IntervalID;
+  _persistIntervalId: ReturnType<typeof setInterval>;
 
   constructor(
     node: EntityNode,
@@ -1744,8 +1738,8 @@ class FSWatcher extends EventEmitter {
 }
 
 class Dirent {
-  +_stats: Stats;
-  +name: string | Buffer;
+  readonly _stats: Stats;
+  readonly name: string | Buffer;
 
   /**
    * Don't keep a reference to the node as it may get mutated over time.

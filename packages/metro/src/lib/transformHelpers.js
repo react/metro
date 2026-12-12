@@ -15,10 +15,10 @@ import type {
   BundlerResolution,
   TransformInputOptions,
   TransformResultDependency,
+  VirtualSource,
 } from '../DeltaBundler/types';
 import type {TransformOptions} from '../DeltaBundler/Worker';
 import type {ResolverInputOptions} from '../shared/types';
-import type {RequireContext} from './contextModule';
 import type {ConfigT} from 'metro-config';
 import type {Type} from 'metro-transform-worker';
 
@@ -26,8 +26,7 @@ import {getContextModuleTemplate} from './contextModuleTemplates';
 import isAssetFile from 'metro-resolver/private/utils/isAssetFile';
 
 type InlineRequiresRaw =
-  | Readonly<{blockList: Readonly<{[string]: true, ...}>, ...}>
-  | boolean;
+  Readonly<{blockList: Readonly<{[key: string]: true, ...}>, ...}> | boolean;
 
 type TransformOptionsWithRawInlines = Readonly<{
   ...TransformOptions,
@@ -106,16 +105,15 @@ async function calcTransformerOptions(
 
   const {transform} = await config.transformer.getTransformOptions(
     entryFiles,
-    {dev: options.dev, hot: true, platform: options.platform},
+    {dev: options.dev, platform: options.platform},
     getDependencies,
   );
 
   return {
     ...baseOptions,
     experimentalImportSupport:
-      (config.transformer.unstable_treeShake && !options.dev) ||
-      transform?.experimentalImportSupport ||
-      false,
+      options.unstable_treeShake === true ||
+      transform?.experimentalImportSupport === true,
     inlineRequires: transform?.inlineRequires || false,
     nonInlinedRequires:
       transform?.nonInlinedRequires || baseIgnoredInlineRequires,
@@ -124,7 +122,9 @@ async function calcTransformerOptions(
       transform?.unstable_memoizeInlineRequires || false,
     unstable_nonMemoizedInlineRequires:
       transform?.unstable_nonMemoizedInlineRequires || [],
-    unstable_treeShake: config.transformer.unstable_treeShake && !options.dev,
+    ...(options.unstable_treeShake === true
+      ? {unstable_treeShake: true}
+      : null),
   };
 }
 
@@ -157,10 +157,13 @@ export async function getTransformFn(
   );
   const assetExts = new Set(config.resolver.assetExts);
 
-  return async (modulePath: string, requireContext: ?RequireContext) => {
-    let templateBuffer: Buffer;
+  return async (modulePath: string, virtualSource: ?VirtualSource) => {
+    let fileBuffer: ?Buffer;
 
-    if (requireContext) {
+    if (virtualSource?.type === 'buffer') {
+      fileBuffer = virtualSource.source;
+    } else if (virtualSource?.type === 'requireContext') {
+      const {requireContext} = virtualSource;
       const graph = await bundler.getDependencyGraph();
 
       // TODO: Check delta changes to avoid having to look over all files each time
@@ -180,7 +183,7 @@ export async function getTransformFn(
         files,
       );
 
-      templateBuffer = Buffer.from(template);
+      fileBuffer = Buffer.from(template);
     }
 
     return await bundler.transformFile(
@@ -193,7 +196,7 @@ export async function getTransformFn(
         ),
         type: getType(transformOptions.type, modulePath, assetExts),
       },
-      templateBuffer,
+      fileBuffer ?? undefined,
     );
   };
 }
@@ -221,7 +224,7 @@ export async function getResolveDependencyFn(
 ): Promise<
   (from: string, dependency: TransformResultDependency) => BundlerResolution,
 > {
-  const dependencyGraph = await await bundler.getDependencyGraph();
+  const dependencyGraph = await bundler.getDependencyGraph();
 
   return (from: string, dependency: TransformResultDependency) =>
     dependencyGraph.resolveDependency(

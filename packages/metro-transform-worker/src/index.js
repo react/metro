@@ -9,7 +9,8 @@
  * @oncall react_native
  */
 
-import type {PluginEntry, Plugins} from '@babel/core';
+import type {PluginEntry, PluginObj, Plugins} from '@babel/core';
+import type {File as BabelNodeFile} from '@babel/types';
 import type {
   BabelTransformer,
   BabelTransformerArgs,
@@ -17,9 +18,11 @@ import type {
   TransformProfile,
 } from 'metro-babel-transformer';
 import type {
+  BabelDecodedMap,
   BasicSourceMap,
   FBSourceFunctionMap,
   MetroSourceMapSegmentTuple,
+  VlqMap,
 } from 'metro-source-map';
 import type {
   ImportExportPluginOptions,
@@ -39,15 +42,21 @@ import {transformFromAstSync, traverse} from '@babel/core';
 import generate from '@babel/generator';
 import * as babylon from '@babel/parser';
 import * as types from '@babel/types';
+import {decode as decodeMappings} from '@jridgewell/sourcemap-codec';
 import {stableHash} from 'metro-cache';
 import {getCacheKey as metroGetCacheKey} from 'metro-cache-key';
 import {
-  fromRawMappings,
   functionMapBabelPlugin,
-  toBabelSegments,
-  toSegmentTuple,
+  vlqMapFromBabelDecodedMap,
+  vlqMapFromTuples,
 } from 'metro-source-map';
 import metroTransformPlugins from 'metro-transform-plugins';
+import {
+  METRO_BABEL_RUNTIME_MODULE_NAME,
+  getMetroBabelRuntimePackageJsonPath,
+  getMetroBabelRuntimeVersion,
+} from 'metro/private/lib/metroBabelRuntime';
+import {RESERVED_STRING} from 'metro/private/lib/reservedString';
 import collectDependencies from 'metro/private/ModuleGraph/worker/collectDependencies';
 import generateImportNames from 'metro/private/ModuleGraph/worker/generateImportNames';
 import {
@@ -60,7 +69,7 @@ import nullthrows from 'nullthrows';
 const InternalInvalidRequireCallError =
   collectDependencies.InvalidRequireCallError;
 
-type MinifierConfig = Readonly<{[string]: unknown, ...}>;
+type MinifierConfig = Readonly<{[key: string]: unknown, ...}>;
 
 export type MinifierOptions = {
   code: string,
@@ -73,13 +82,19 @@ export type MinifierOptions = {
 
 export type MinifierResult = {
   code: string,
-  map?: BasicSourceMap,
+  /**
+   * @deprecated Return `decodedMap` instead. Only read if `decodedMap` is
+   * missing, and will be removed.
+   */
+  readonly map?: BasicSourceMap,
+  // The minified code's source map, decoded, composed with the input `map`.
+  readonly decodedMap?: ?BabelDecodedMap,
   ...
 };
 
-export type Minifier = MinifierOptions =>
-  | MinifierResult
-  | Promise<MinifierResult>;
+export type Minifier = (
+  opts: MinifierOptions,
+) => MinifierResult | Promise<MinifierResult>;
 
 export type Type = 'script' | 'module' | 'asset';
 
@@ -102,16 +117,18 @@ export type JsTransformerConfig = Readonly<{
   unstable_disableModuleWrapping: boolean,
   unstable_disableNormalizePseudoGlobals: boolean,
   unstable_compactOutput: boolean,
+  /** Skip cloning the AST before the main Babel pass. */
+  unstable_disableInputAstCloning?: boolean,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
   unstable_allowRequireContext: boolean,
   /** With inlineRequires, enable a module-scope memo var and inline as (v || v=require('foo')) */
   unstable_memoizeInlineRequires?: boolean,
   /** With inlineRequires, do not memoize these module specifiers */
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string>,
-  /** Whether to rename scoped `require` functions to `_$$_REQUIRE`, usually an extraneous operation when serializing to iife (default). */
-  unstable_renameRequire?: boolean,
   /** Enable tree shaking (production only). Preserves ESM syntax for deferred finalization. */
   unstable_treeShake?: boolean,
+  /** Set by Metro from `resolver.unstable_allowVirtualModules`, overriding any configured value. */
+  unstable_supportsInlineModules?: boolean,
 }>;
 
 export type {CustomTransformOptions} from 'metro-babel-transformer';
@@ -134,11 +151,12 @@ export type JsTransformOptions = Readonly<{
   unstable_treeShake?: boolean,
 }>;
 
-opaque type Path = string;
+opaque type AbsolutePath = string;
+opaque type ProjectRelativePath = string;
 
 type BaseFile = Readonly<{
   code: string,
-  filename: Path,
+  filename: ProjectRelativePath,
   inputFileSize: number,
 }>;
 
@@ -163,8 +181,9 @@ type JSONFile = {
 };
 
 type TransformationContext = Readonly<{
+  assetUrlPath: ?string,
   config: JsTransformerConfig,
-  projectRoot: Path,
+  projectRoot: AbsolutePath,
   options: JsTransformOptions,
 }>;
 
@@ -172,8 +191,11 @@ export type JsOutput = Readonly<{
   data: Readonly<{
     code: string,
     lineCount: number,
-    map: Array<MetroSourceMapSegmentTuple>,
+    map: VlqMap,
     functionMap: ?FBSourceFunctionMap,
+    // Assets only: the URL path the code was generated with. A temporary
+    // migration helper, to be removed.
+    unstable_assetUrlPath?: string,
   }>,
   type: JSFileType,
 }>;
@@ -186,152 +208,106 @@ type ExportBinding =
   | {type: 'reExportNamespace', as: string, source: string};
 
 export type ModuleSyntaxMeta = {
+  hasOnlyESMExports?: boolean,
+  hasImmutableDefault?: boolean,
   exports: ReadonlyArray<ExportBinding>,
   isESModule: boolean,
-  directExportNames: ReadonlySet<string>,
-  parserPlugins: ReadonlyArray<string | [string, mixed]>,
+  directExportNames: ReadonlyArray<string>,
+  dependencyMapName?: string,
+  parserPlugins: ReadonlyArray<string | [string, unknown]>,
 };
+
+function moduleName(node: types.Identifier | types.StringLiteral): string {
+  return node.type === 'StringLiteral' ? node.value : node.name;
+}
 
 function collectModuleSyntaxMeta(
   ast: BabelNodeFile,
-  parserPlugins: ReadonlyArray<string | [string, mixed]>,
+  parserPlugins: ReadonlyArray<string | [string, unknown]>,
 ): ModuleSyntaxMeta {
   const exportBindings: Array<ExportBinding> = [];
   const directExportNames: Set<string> = new Set();
   let isESModule = false;
 
-  traverse(ast, {
-    ImportDeclaration(path: $FlowFixMe) {
-      if (
-        path.node.importKind !== 'type' &&
-        path.node.importKind !== 'typeof'
-      ) {
+  for (const node of ast.program.body) {
+    if (node.type === 'ImportDeclaration') {
+      if (node.importKind !== 'type' && node.importKind !== 'typeof') {
         isESModule = true;
       }
-    },
-    ExportDefaultDeclaration(path: $FlowFixMe) {
+    } else if (node.type === 'ExportDefaultDeclaration') {
       isESModule = true;
-      const decl = path.node.declaration;
-      const localName = decl.id?.name ?? null;
+      const decl = node.declaration;
+      const localName =
+        decl.type === 'ClassDeclaration' || decl.type === 'FunctionDeclaration'
+          ? (decl.id?.name ?? null)
+          : null;
       exportBindings.push({type: 'default', localName});
       directExportNames.add('default');
-    },
-    ExportNamedDeclaration(path: $FlowFixMe) {
-      if (
-        path.node.exportKind === 'type' ||
-        path.node.exportKind === 'typeof'
-      ) {
-        return;
+    } else if (node.type === 'ExportNamedDeclaration') {
+      if (node.exportKind === 'type') {
+        continue;
       }
       isESModule = true;
-      if (path.node.source) {
-        for (const spec of path.node.specifiers) {
+      const source = node.source?.value;
+      if (source != null) {
+        for (const spec of node.specifiers ?? []) {
+          if (spec.type === 'ExportNamespaceSpecifier') {
+            const name = moduleName(spec.exported);
+            exportBindings.push({
+              type: 'reExportNamespace',
+              as: name,
+              source,
+            });
+            directExportNames.add(name);
+            continue;
+          }
+          if (spec.type !== 'ExportSpecifier') {
+            continue;
+          }
           exportBindings.push({
             type: 'reExportNamed',
-            name:
-              spec.local.type === 'StringLiteral'
-                ? spec.local.value
-                : spec.local.name,
-            as:
-              spec.exported.type === 'StringLiteral'
-                ? spec.exported.value
-                : spec.exported.name,
-            source: path.node.source.value,
+            name: moduleName(spec.local),
+            as: moduleName(spec.exported),
+            source,
           });
         }
-      } else if (path.node.declaration) {
-        const decl = path.node.declaration;
-        if (decl.type === 'VariableDeclaration') {
-          for (const declarator of decl.declarations) {
-            if (declarator.id.type === 'Identifier') {
-              exportBindings.push({
-                type: 'named',
-                name: declarator.id.name,
-                localName: declarator.id.name,
-              });
-              directExportNames.add(declarator.id.name);
-            } else if (declarator.id.type === 'ObjectPattern') {
-              for (const prop of declarator.id.properties) {
-                if (
-                  prop.type === 'ObjectProperty' &&
-                  prop.value.type === 'Identifier'
-                ) {
-                  exportBindings.push({
-                    type: 'named',
-                    name: prop.value.name,
-                    localName: prop.value.name,
-                  });
-                  directExportNames.add(prop.value.name);
-                }
-              }
-            } else if (declarator.id.type === 'ArrayPattern') {
-              for (const element of declarator.id.elements) {
-                if (element?.type === 'Identifier') {
-                  exportBindings.push({
-                    type: 'named',
-                    name: element.name,
-                    localName: element.name,
-                  });
-                  directExportNames.add(element.name);
-                }
-              }
-            }
-          }
-        } else if (decl.id) {
-          exportBindings.push({
-            type: 'named',
-            name: decl.id.name,
-            localName: decl.id.name,
-          });
-          directExportNames.add(decl.id.name);
+      } else if (node.declaration) {
+        for (const name of Object.keys(
+          types.getOuterBindingIdentifiers(node.declaration),
+        )) {
+          exportBindings.push({type: 'named', name, localName: name});
+          directExportNames.add(name);
         }
       } else {
-        for (const spec of path.node.specifiers) {
-          const name =
-            spec.exported.type === 'StringLiteral'
-              ? spec.exported.value
-              : spec.exported.name;
+        for (const spec of node.specifiers ?? []) {
+          if (spec.type !== 'ExportSpecifier') {
+            continue;
+          }
+          const name = moduleName(spec.exported);
           exportBindings.push({
             type: 'named',
             name,
-            localName:
-              spec.local.type === 'StringLiteral'
-                ? spec.local.value
-                : spec.local.name,
+            localName: moduleName(spec.local),
           });
           directExportNames.add(name);
         }
       }
-    },
-    ExportAllDeclaration(path: $FlowFixMe) {
-      if (path.node.exportKind === 'type') {
-        return;
+    } else if (node.type === 'ExportAllDeclaration') {
+      if (node.exportKind === 'type') {
+        continue;
       }
       isESModule = true;
-      if (path.node.exported != null) {
-        const exportedName =
-          path.node.exported.type === 'StringLiteral'
-            ? path.node.exported.value
-            : path.node.exported.name;
-        exportBindings.push({
-          type: 'reExportNamespace',
-          as: exportedName,
-          source: path.node.source.value,
-        });
-        directExportNames.add(exportedName);
-      } else {
-        exportBindings.push({
-          type: 'reExportAll',
-          source: path.node.source.value,
-        });
-      }
-    },
-  });
+      exportBindings.push({
+        type: 'reExportAll',
+        source: node.source.value,
+      });
+    }
+  }
 
   return {
     exports: exportBindings,
     isESModule,
-    directExportNames,
+    directExportNames: [...directExportNames],
     parserPlugins,
   };
 }
@@ -361,31 +337,20 @@ function getDynamicDepsBehavior(
 }
 
 const minifyCode = async (
-  config: JsTransformerConfig,
-  projectRoot: string,
+  config: Readonly<{
+    minifierPath: string,
+    minifierConfig: MinifierConfig,
+    ...
+  }>,
   filename: string,
   code: string,
-  source: string,
-  map: Array<MetroSourceMapSegmentTuple>,
+  map: ?BasicSourceMap,
   reserved?: ReadonlyArray<string> = [],
 ): Promise<{
   code: string,
-  map: Array<MetroSourceMapSegmentTuple>,
-  ...
+  lineCount: number,
+  map: VlqMap,
 }> => {
-  const sourceMap = fromRawMappings([
-    {
-      code,
-      // functionMap is overridden by the serializer
-      functionMap: null,
-      // isIgnored is overriden by the serializer
-      isIgnored: false,
-      map,
-      path: filename,
-      source,
-    },
-  ]).toMap(undefined, {});
-
   const minify = getMinifier(config.minifierPath);
 
   try {
@@ -393,15 +358,18 @@ const minifyCode = async (
       code,
       config: config.minifierConfig,
       filename,
-      map: sourceMap,
+      map,
       reserved,
     });
 
+    const {lineCount, lastLineColumn} = countLines(minified.code);
     return {
       code: minified.code,
-      map: minified.map
-        ? toBabelSegments(minified.map).map(toSegmentTuple)
-        : [],
+      lineCount,
+      map: vlqMapFromBabelDecodedMap(
+        getDecodedMap(minified) ?? {mappings: [], names: []},
+        [lineCount, lastLineColumn],
+      ),
     };
   } catch (error) {
     if (error.constructor.name === 'JS_Parse_Error') {
@@ -413,6 +381,18 @@ const minifyCode = async (
     throw error;
   }
 };
+
+// A minifier may return its map already decoded, which saves decoding it here.
+function getDecodedMap(minified: MinifierResult): ?BabelDecodedMap {
+  if (minified.decodedMap != null) {
+    return minified.decodedMap;
+  }
+  const {map} = minified;
+  if (map != null) {
+    return {mappings: decodeMappings(map.mappings), names: map.names};
+  }
+  return null;
+}
 
 const disabledDependencyTransformer: DependencyTransformer = {
   transformIllegalDynamicRequire: () => void 0,
@@ -524,6 +504,7 @@ async function transformJS(
 
       const importDeclarationLocs = file.unstable_importDeclarationLocs ?? null;
       const collectOpts = {
+        analyzeImportUsage: true,
         allowOptionalDependencies: config.allowOptionalDependencies,
         asyncRequireModulePath: config.asyncRequireModulePath,
         dependencyMapName: config.unstable_dependencyMapReservedName,
@@ -541,11 +522,17 @@ async function transformJS(
             : null,
       };
       let esmDependencies;
+      let hasOnlyESMExports;
+      let hasImmutableDefault;
+      let dependencyMapName;
       try {
-        ({ast: esmAst, dependencies: esmDependencies} = collectDependencies(
-          esmAst,
-          collectOpts,
-        ));
+        ({
+          ast: esmAst,
+          dependencies: esmDependencies,
+          hasOnlyESMExports,
+          hasImmutableDefault,
+          dependencyMapName,
+        } = collectDependencies(esmAst, collectOpts));
       } catch (error) {
         if (error instanceof InternalInvalidRequireCallError) {
           throw new InvalidRequireCallError(error, file.filename);
@@ -566,15 +553,12 @@ async function transformJS(
         file.code,
       );
 
-      let esmMap = esmResult.rawMappings
-        ? esmResult.rawMappings.map(toSegmentTuple)
-        : [];
       const esmCode = esmResult.code;
-      let esmLineCount;
-      ({lineCount: esmLineCount, map: esmMap} = countLinesAndTerminateMap(
-        esmCode,
-        esmMap,
-      ));
+      const {lineCount, lastLineColumn} = countLines(esmCode);
+      const esmMap = vlqMapFromBabelDecodedMap(
+        esmResult.decodedMap ?? {mappings: [], names: []},
+        [lineCount, lastLineColumn],
+      );
 
       return {
         dependencies: esmDependencies,
@@ -583,13 +567,18 @@ async function transformJS(
             data: {
               code: esmCode,
               functionMap: file.functionMap,
-              lineCount: esmLineCount,
+              lineCount,
               map: esmMap,
             },
             type: file.type,
           },
         ],
-        moduleSyntax,
+        moduleSyntax: {
+          ...moduleSyntax,
+          dependencyMapName,
+          hasOnlyESMExports,
+          hasImmutableDefault,
+        },
       };
     }
   }
@@ -639,10 +628,10 @@ async function transformJS(
       babelrc: false,
       // Not-Cloning the input AST here should be safe because other code paths above this call
       // are mutating the AST as well and no code is depending on the original AST.
-      // However, switching the flag to false caused issues with ES Modules if `experimentalImportSupport` isn't used https://github.com/facebook/metro/issues/641
+      // However, switching the flag to false caused issues with ES Modules if `experimentalImportSupport` isn't used https://github.com/react/metro/issues/641
       // either because one of the plugins is doing something funky or Babel messes up some caches.
       // Make sure to test the above mentioned case before flipping the flag back to false.
-      cloneInputAst: true,
+      cloneInputAst: config.unstable_disableInputAstCloning !== true,
       code: false,
       comments: true,
       configFile: false,
@@ -656,6 +645,12 @@ async function transformJS(
     // Run the constant folding plugin in its own pass, avoiding race conditions
     // with other plugins that have exit() visitors on Program (e.g. the ESM
     // transform).
+    if (config.unstable_disableInputAstCloning === true) {
+      // Babel reuses scopes cached by earlier passes over the same uncloned
+      // AST, so constant folding would strip functions those passes started
+      // using (https://github.com/react/metro/issues/641).
+      traverse.cache.clearScope();
+    }
     ast = nullthrows(
       transformFromAstSync(ast, '', {
         ast: true,
@@ -676,7 +671,7 @@ async function transformJS(
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the
-  // dependency graph and it code will just be prepended to the bundle modules),
+  // dependency graph and its code will just be prepended to the bundle modules),
   // we need to wrap it differently than a commonJS module (also, scripts do
   // not have dependencies).
   if (file.type === 'js/script') {
@@ -723,10 +718,6 @@ async function transformJS(
         importAll,
         dependencyMapName,
         config.globalPrefix,
-        // TODO: This config is optional to allow its introduction in a minor
-        // release. It should be made non-optional in ConfigT or removed in
-        // future.
-        config.unstable_renameRequire === false,
         {
           unstable_useStaticHermesModuleFactory: Boolean(
             options.customTransformOptions
@@ -771,23 +762,29 @@ async function transformJS(
     file.code,
   );
 
-  let map = result.rawMappings ? result.rawMappings.map(toSegmentTuple) : [];
   let code = result.code;
+  let map: VlqMap;
+  let lineCount: number;
 
   if (minify) {
-    ({map, code} = await minifyCode(
+    ({code, lineCount, map} = await minifyCode(
       config,
-      projectRoot,
       file.filename,
       result.code,
-      file.code,
-      map,
+      result.map,
       reserved,
     ));
+  } else {
+    // Dominant path (e.g. Hermes, which doesn't minify): encode the compact VLQ
+    // map straight from Babel's eagerly-computed decoded map, never
+    // materialising tuples.
+    const {lineCount: lines, lastLineColumn} = countLines(code);
+    lineCount = lines;
+    map = vlqMapFromBabelDecodedMap(
+      result.decodedMap ?? {mappings: [], names: []},
+      [lines, lastLineColumn],
+    );
   }
-
-  let lineCount;
-  ({lineCount, map} = countLinesAndTerminateMap(code, map));
 
   const output: Array<JsOutput> = [
     {
@@ -815,11 +812,13 @@ async function transformAsset(
   context: TransformationContext,
 ): Promise<TransformResponse> {
   const {assetRegistryPath, assetPlugins} = context.config;
+  const urlPath = context.assetUrlPath ?? file.filename;
 
   const result = await assetTransformer.transform(
     getBabelTransformArgs(file, context),
     assetRegistryPath,
     assetPlugins,
+    urlPath,
   );
 
   const jsFile = {
@@ -829,20 +828,79 @@ async function transformAsset(
     type: 'js/module/asset' as const,
   };
 
-  return transformJS(jsFile, context);
+  const response = await transformJS(jsFile, context);
+  return {
+    ...response,
+    output: response.output.map(output => ({
+      ...output,
+      data: {...output.data, unstable_assetUrlPath: urlPath},
+    })),
+  };
 }
 
-/**
- * Transforms a JavaScript file with Babel before processing the file with
- * the generic JavaScript transformation.
- */
+// The RN preset lowers block-scoped declarations to var. At module scope
+// this would let a cyclic importer read undefined instead of throwing.
+function preserveLexicalExports(): PluginObj<{}> {
+  const lexical = new WeakMap<types.VariableDeclaration, 'let' | 'const'>();
+  return {
+    visitor: {
+      Program: {
+        enter(path) {
+          const aliases = new Set<string>();
+          for (const node of path.node.body) {
+            if (node.type === 'ExportNamedDeclaration' && node.source == null) {
+              for (const spec of node.specifiers ?? []) {
+                if (spec.type === 'ExportSpecifier') {
+                  aliases.add(spec.local.name);
+                }
+              }
+            }
+          }
+          for (const node of path.node.body) {
+            const decl =
+              node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+            if (decl?.type !== 'VariableDeclaration') {
+              continue;
+            }
+            const kind = decl.kind;
+            if (
+              (kind === 'let' || kind === 'const') &&
+              (node.type === 'ExportNamedDeclaration' ||
+                (aliases.size > 0 &&
+                  Object.keys(types.getOuterBindingIdentifiers(decl)).some(
+                    name => aliases.has(name),
+                  )))
+            ) {
+              lexical.set(decl, kind);
+            }
+          }
+        },
+        exit(path) {
+          for (const node of path.node.body) {
+            const decl =
+              node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+            if (decl?.type === 'VariableDeclaration' && decl.kind === 'var') {
+              const kind = lexical.get(decl);
+              if (kind != null) {
+                decl.kind = kind;
+              }
+            }
+          }
+        },
+      },
+    },
+  };
+}
+
 async function transformJSWithBabel(
   file: JSFile,
   context: TransformationContext,
 ): Promise<TransformResponse> {
   const {babelTransformerPath} = context.config;
   // $FlowFixMe[unsupported-syntax] dynamic require
-  const transformer: BabelTransformer = require(babelTransformerPath);
+  const mod = require(babelTransformerPath);
+  const transformer: BabelTransformer =
+    mod.__esModule === true && 'default' in mod ? mod.default : mod;
 
   const transformResult = await transformer.transform(
     getBabelTransformArgs(file, context, [
@@ -850,17 +908,16 @@ async function transformJSWithBabel(
       functionMapBabelPlugin,
       // importLocationsPlugin populates metadata.metro.unstable_importDeclarationLocs
       importLocationsPlugin,
+      ...(context.options.experimentalImportSupport === true
+        ? [preserveLexicalExports]
+        : []),
     ]),
   );
 
   const jsFile: JSFile = {
     ...file,
     ast: transformResult.ast,
-    functionMap:
-      transformResult.metadata?.metro?.functionMap ??
-      // Fallback to deprecated explicitly-generated `functionMap`
-      transformResult.functionMap ??
-      null,
+    functionMap: transformResult.metadata?.metro?.functionMap ?? null,
     unstable_importDeclarationLocs:
       transformResult.metadata?.metro?.unstable_importDeclarationLocs,
   };
@@ -883,7 +940,8 @@ async function transformJSON(
               ?.unstable_staticHermesOptimizedRequire,
           ),
         );
-  let map: Array<MetroSourceMapSegmentTuple> = [];
+  let map: VlqMap;
+  let lineCount: number;
 
   // TODO: When we can reuse transformJS for JSON, we should not derive `minify` separately.
   const minify =
@@ -892,14 +950,19 @@ async function transformJSON(
     options.unstable_transformProfile !== 'hermes-stable';
 
   if (minify) {
-    ({map, code} = await minifyCode(
-      config,
-      projectRoot,
-      file.filename,
-      code,
-      file.code,
-      map,
-    ));
+    // The wrapped JSON has no mappings of its own, so the minified code maps
+    // to nothing.
+    ({map, code, lineCount} = await minifyCode(config, file.filename, code, {
+      version: 3,
+      sources: [file.filename],
+      sourcesContent: [file.code],
+      names: [],
+      mappings: '',
+    }));
+  } else {
+    let tuples: Array<MetroSourceMapSegmentTuple>;
+    ({lineCount, map: tuples} = countLinesAndTerminateMap(code, []));
+    map = vlqMapFromTuples(tuples);
   }
 
   let jsType: JSFileType;
@@ -912,8 +975,6 @@ async function transformJSON(
     jsType = 'js/module';
   }
 
-  let lineCount;
-  ({lineCount, map} = countLinesAndTerminateMap(code, map));
   const output: Array<JsOutput> = [
     {
       data: {code, functionMap: null, lineCount, map},
@@ -928,15 +989,22 @@ async function transformJSON(
 }
 
 function getBabelTransformArgs(
-  file: Readonly<{filename: Path, code: string, ...}>,
+  file: Readonly<{filename: ProjectRelativePath, code: string, ...}>,
   {options, config, projectRoot}: TransformationContext,
   plugins?: Plugins = [],
 ): BabelTransformerArgs {
   const {inlineRequires: _, ...babelTransformerOptions} = options;
   return {
-    filename: file.filename,
+    filename: file.filename, // System-separated, project-root-relative
     options: {
       ...babelTransformerOptions,
+      ...(config.enableBabelRuntime === true
+        ? {
+            babelRuntimeModuleName: METRO_BABEL_RUNTIME_MODULE_NAME,
+            babelRuntimeVersion: getMetroBabelRuntimeVersion(),
+          }
+        : null),
+      supportsInlineModules: config.unstable_supportsInlineModules === true,
       enableBabelRCLookup: config.enableBabelRCLookup,
       enableBabelRuntime: config.enableBabelRuntime,
       globalPrefix: config.globalPrefix,
@@ -952,24 +1020,38 @@ function getBabelTransformArgs(
 export const transform = async (
   config: JsTransformerConfig,
   projectRoot: string,
-  filename: string,
+  projectRelativePath: string,
   data: Buffer,
   options: JsTransformOptions,
+  // The asset's path relative to the asset server root (`publicPath`), as
+  // clients will request it. Computed by Metro for assets only, and passed
+  // separately from the options so that it is not spread into
+  // BabelTransformerArgs.
+  assetUrlPath?: string,
 ): Promise<TransformResponse> => {
   const context: TransformationContext = {
+    assetUrlPath,
     config,
     options,
     projectRoot,
   };
   const sourceCode = data.toString('utf8');
+  const isJSON = projectRelativePath.endsWith('.json');
 
-  const reservedStrings = [];
-  if (
-    options.customTransformOptions?.unstable_staticHermesOptimizedRequire ==
-    true
-  ) {
-    reservedStrings.push('_$$_METRO_MODULE_ID');
+  if (options.type === 'asset' && !isJSON) {
+    const file: AssetFile = {
+      code: sourceCode,
+      filename: projectRelativePath,
+      inputFileSize: data.length,
+      type: options.type,
+    };
+
+    return await transformAsset(file, context);
   }
+
+  // The contents of an asset do not reach the bundle, so they cannot conflict
+  // with a placeholder in generated code.
+  const reservedStrings = [RESERVED_STRING];
   if (config.unstable_dependencyMapReservedName != null) {
     reservedStrings.push(config.unstable_dependencyMapReservedName);
   }
@@ -985,10 +1067,10 @@ export const transform = async (
     }
   }
 
-  if (filename.endsWith('.json')) {
+  if (isJSON) {
     const jsonFile: JSONFile = {
       code: sourceCode,
-      filename,
+      filename: projectRelativePath,
       inputFileSize: data.length,
       type: options.type,
     };
@@ -996,20 +1078,9 @@ export const transform = async (
     return await transformJSON(jsonFile, context);
   }
 
-  if (options.type === 'asset') {
-    const file: AssetFile = {
-      code: sourceCode,
-      filename,
-      inputFileSize: data.length,
-      type: options.type,
-    };
-
-    return await transformAsset(file, context);
-  }
-
   const file: JSFile = {
     code: sourceCode,
-    filename,
+    filename: projectRelativePath,
     functionMap: null,
     inputFileSize: data.length,
     type: options.type === 'script' ? 'js/script' : 'js/module',
@@ -1020,33 +1091,41 @@ export const transform = async (
 
 export type UsedExports =
   | {type: 'all'}
-  | {type: 'named', names: Set<string>}
+  | {type: 'named', names: ReadonlyArray<string>}
   | {type: 'none'};
 
 export type FinalizeOptions = Readonly<{
   usedExports: UsedExports,
   filename: string,
-  sourceMap?: ReadonlyArray<MetroSourceMapSegmentTuple>,
+  sourceMap?: VlqMap,
   reexportDemandBySource: {[sourceLiteral: string]: ReadonlyArray<string>},
   dependencyMapName: string,
+  esmDependencyIndices?: Readonly<{[source: string]: number}>,
+  esmDefaultSources?: ReadonlyArray<string>,
+  defaultOnlyStarSources?: ReadonlyArray<string>,
+  immutableDefaultSources?: ReadonlyArray<string>,
+  acyclicSources?: ?ReadonlyArray<string>,
+  isAcyclic?: boolean,
+  exportHelperName?: ?string,
+  compact?: boolean,
   globalPrefix: string,
   minify: boolean,
   minifierPath: string,
   minifierConfig: MinifierConfig,
   dev: boolean,
   eliminatedReexportSources: {[sourceLiteral: string]: true},
-  parserPlugins: ReadonlyArray<string | [string, mixed]>,
+  parserPlugins: ReadonlyArray<string | [string, unknown]>,
 }>;
 
 export type FinalizedOutput = {
   code: string,
-  map: Array<MetroSourceMapSegmentTuple>,
+  map: VlqMap,
   lineCount: number,
 };
 
 function getParserPluginsForFile(
   filename: string,
-): ReadonlyArray<string | [string, mixed]> {
+): ReadonlyArray<string | [string, unknown]> {
   if (filename.endsWith('.ts')) {
     return ['typescript'];
   }
@@ -1074,10 +1153,20 @@ function stripUnusedExports(
   eliminatedReexportSources: {[sourceLiteral: string]: true},
   reexportDemandBySource: {[sourceLiteral: string]: ReadonlyArray<string>},
 ): BabelNodeFile {
-  const usedNames: Set<string> =
-    usedExports.type === 'named' ? usedExports.names : new Set();
+  const usedNames: Set<string> = new Set(
+    usedExports.type === 'named' ? usedExports.names : [],
+  );
+  const directExportNames = new Set(moduleSyntax.directExportNames);
+  const unusedDeclarations = new Set<string>();
+  let hasDirectEval = false;
 
   traverse(ast, {
+    CallExpression(path) {
+      if (types.isIdentifier(path.node.callee, {name: 'eval'})) {
+        hasDirectEval = true;
+      }
+    },
+
     ExportDefaultDeclaration(path: $FlowFixMe) {
       if (!usedNames.has('default')) {
         const decl = path.node.declaration;
@@ -1086,12 +1175,13 @@ function stripUnusedExports(
           decl.type === 'ClassDeclaration'
         ) {
           if (decl.id != null) {
+            if (decl.type === 'FunctionDeclaration') {
+              unusedDeclarations.add(decl.id.name);
+            }
             path.replaceWith(decl);
-          } else {
+          } else if (decl.type === 'FunctionDeclaration') {
             path.remove();
           }
-        } else if (decl.type === 'Identifier') {
-          path.remove();
         } else {
           path.replaceWith(types.expressionStatement(decl));
         }
@@ -1121,9 +1211,12 @@ function stripUnusedExports(
         }
       } else if (path.node.declaration != null) {
         const decl = path.node.declaration;
-        const names = getDeclaredNames(decl);
+        const names = Object.keys(types.getOuterBindingIdentifiers(decl));
         const anyUsed = names.some((name: string) => usedNames.has(name));
         if (!anyUsed) {
+          for (const name of names) {
+            unusedDeclarations.add(name);
+          }
           path.replaceWith(decl);
         }
       } else {
@@ -1133,7 +1226,16 @@ function stripUnusedExports(
               spec.exported.type === 'StringLiteral'
                 ? spec.exported.value
                 : spec.exported.name;
-            return usedNames.has(exported);
+            if (usedNames.has(exported)) {
+              return true;
+            }
+            if (
+              spec.type === 'ExportSpecifier' &&
+              spec.local.type === 'Identifier'
+            ) {
+              unusedDeclarations.add(spec.local.name);
+            }
+            return false;
           },
         );
         if (keptSpecifiers.length === 0) {
@@ -1146,24 +1248,24 @@ function stripUnusedExports(
 
     ExportAllDeclaration(path: $FlowFixMe) {
       const sourceName: string = path.node.source.value;
+      if (eliminatedReexportSources[sourceName] === true) {
+        path.remove();
+        return;
+      }
       if (path.node.exported != null) {
         const exportedName: string =
           path.node.exported.type === 'StringLiteral'
             ? path.node.exported.value
             : path.node.exported.name;
         if (!usedNames.has(exportedName)) {
-          if (eliminatedReexportSources[sourceName] === true) {
-            path.remove();
-          } else {
-            path.replaceWith(types.importDeclaration([], path.node.source));
-          }
+          path.replaceWith(types.importDeclaration([], path.node.source));
         }
       } else {
         if (usedExports.type === 'named') {
           const demanded = reexportDemandBySource[sourceName] ?? [];
           if (demanded.length > 0) {
             const safeToNarrow = demanded.filter(
-              (name: string) => !moduleSyntax.directExportNames.has(name),
+              (name: string) => !directExportNames.has(name),
             );
 
             if (safeToNarrow.length === 0) {
@@ -1171,19 +1273,18 @@ function stripUnusedExports(
             }
 
             const specifiers: Array<
-              | BabelNodeExportSpecifier
-              | BabelNodeExportDefaultSpecifier
-              | BabelNodeExportNamespaceSpecifier,
+              | types.ExportSpecifier
+              | types.ExportDefaultSpecifier
+              | types.ExportNamespaceSpecifier,
             > = [];
             for (const name of safeToNarrow) {
               if (!types.isValidIdentifier(name)) {
-                continue;
+                // Keep the entire star rather than dropping a legal export
+                // name (e.g. `class`) from a partially narrowed declaration.
+                return;
               }
               const id = types.identifier(name);
               specifiers.push(types.exportSpecifier(id, id));
-            }
-            if (specifiers.length === 0) {
-              return;
             }
             path.replaceWith(
               types.exportNamedDeclaration(
@@ -1197,46 +1298,42 @@ function stripUnusedExports(
         }
 
         if (usedExports.type === 'none') {
-          if (eliminatedReexportSources[sourceName] === true) {
-            path.remove();
-          } else {
-            path.replaceWith(types.importDeclaration([], path.node.source));
-          }
+          path.replaceWith(types.importDeclaration([], path.node.source));
         }
       }
     },
   });
 
-  return ast;
-}
-
-function getDeclaredNames(decl: $FlowFixMe): Array<string> {
-  const names: Array<string> = [];
-  if (decl.type === 'VariableDeclaration') {
-    for (const declarator of decl.declarations) {
-      if (declarator.id.type === 'Identifier') {
-        names.push(declarator.id.name);
-      } else if (declarator.id.type === 'ObjectPattern') {
-        for (const prop of declarator.id.properties) {
+  if (!hasDirectEval && unusedDeclarations.size > 0) {
+    traverse(ast, {
+      Program(path) {
+        path.scope.crawl();
+        for (const name of unusedDeclarations) {
+          const binding = path.scope.getBinding(name);
+          if (binding == null || !binding.constant || binding.referenced) {
+            continue;
+          }
+          const node = binding.path.node;
           if (
-            prop.type === 'ObjectProperty' &&
-            prop.value.type === 'Identifier'
+            node.type === 'FunctionDeclaration' ||
+            (node.type === 'VariableDeclarator' &&
+              node.id.type === 'Identifier' &&
+              (types.isStringLiteral(node.init) ||
+                types.isNumericLiteral(node.init) ||
+                types.isBooleanLiteral(node.init) ||
+                types.isNullLiteral(node.init) ||
+                types.isFunctionExpression(node.init) ||
+                types.isArrowFunctionExpression(node.init)))
           ) {
-            names.push(prop.value.name);
+            binding.path.remove();
           }
         }
-      } else if (declarator.id.type === 'ArrayPattern') {
-        for (const element of declarator.id.elements) {
-          if (element?.type === 'Identifier') {
-            names.push(element.name);
-          }
-        }
-      }
-    }
-  } else if (decl.id != null) {
-    names.push(decl.id.name);
+        path.stop();
+      },
+    });
   }
-  return names;
+
+  return ast;
 }
 
 /**
@@ -1266,6 +1363,14 @@ export async function finalizeModule(
 
   const {importDefault, importAll} = generateImportNames(ast);
 
+  // Entry points and namespace consumers can retain all exports but still
+  // import a side-effect-free dependency whose bindings are never read.
+  ast.program.body = ast.program.body.filter(
+    node =>
+      node.type !== 'ImportDeclaration' ||
+      options.eliminatedReexportSources[node.source.value] !== true,
+  );
+
   if (options.usedExports.type !== 'all') {
     ast = stripUnusedExports(
       ast,
@@ -1282,26 +1387,42 @@ export async function finalizeModule(
       {
         importDefault,
         importAll,
-        resolve: false,
+        esmDefaultSources: options.esmDefaultSources,
+        defaultOnlyStarSources: options.defaultOnlyStarSources,
+        immutableDefaultSources: options.immutableDefaultSources,
+        acyclicSources: options.acyclicSources,
+        isAcyclic: options.isAcyclic,
+        exportHelperName: options.exportHelperName,
+        resolve:
+          options.esmDependencyIndices != null
+            ? (source: types.StringLiteral) => {
+                const index = options.esmDependencyIndices?.[source.value];
+                if (typeof index !== 'number') {
+                  throw new Error(
+                    `Missing dependency '${source.value}' while finalizing ${options.filename}`,
+                  );
+                }
+                return types.memberExpression(
+                  types.identifier(options.dependencyMapName),
+                  types.numericLiteral(index),
+                  true,
+                );
+              }
+            : false,
       } as ImportExportPluginOptions,
     ],
   ];
-  if (!options.dev) {
-    transformPlugins.push(metroTransformPlugins.constantFoldingPlugin);
-  }
+  // Production ESM was already folded before dependency collection. Folding
+  // during lowering can remove helpers before Program.exit inserts their uses.
 
   const inputSourceMap =
     options.sourceMap != null
-      ? fromRawMappings([
-          {
-            code,
-            functionMap: null,
-            isIgnored: false,
-            map: options.sourceMap,
-            path: options.filename,
-            source: code,
-          },
-        ]).toMap(undefined, {})
+      ? {
+          version: 3,
+          sources: [options.filename],
+          names: [...options.sourceMap.names],
+          mappings: options.sourceMap.mappings,
+        }
       : undefined;
 
   ast = nullthrows(
@@ -1312,8 +1433,6 @@ export async function finalizeModule(
       code: false,
       comments: true,
       configFile: false,
-      // $FlowFixMe[incompatible-type] Metro source-map shape is accepted by Babel at runtime.
-      inputSourceMap,
       plugins: transformPlugins,
       sourceMaps: true,
     }).ast,
@@ -1325,64 +1444,42 @@ export async function finalizeModule(
     importAll,
     options.dependencyMapName,
     options.globalPrefix,
-    false,
-    {unstable_useStaticHermesModuleFactory: false},
   ));
 
   const generated = generate(
     ast,
     {
-      comments: false,
-      compact: true,
+      comments: true,
+      compact: options.compact,
       sourceMaps: true,
+      sourceFileName: options.filename,
+      inputSourceMap,
     },
     code,
   );
 
-  let map = generated.rawMappings
-    ? generated.rawMappings.map(toSegmentTuple)
-    : [];
-  let finalCode = generated.code;
-
-  // Step 6: Minify
   if (options.minify) {
-    ({map, code: finalCode} = await minifyCode(
+    return minifyCode(
       {
-        // Build a minimal config-like object for minifyCode
         minifierPath: options.minifierPath,
         minifierConfig: options.minifierConfig,
-        // $FlowFixMe[incompatible-call] these fields are not used by minifyCode
-        assetPlugins: [],
-        assetRegistryPath: '',
-        asyncRequireModulePath: '',
-        babelTransformerPath: '',
-        dynamicDepsInPackages: 'throwAtRuntime',
-        enableBabelRCLookup: false,
-        enableBabelRuntime: false,
-        globalPrefix: options.globalPrefix,
-        hermesParser: false,
-        optimizationSizeLimit: Infinity,
-        publicPath: '',
-        allowOptionalDependencies: false,
-        unstable_dependencyMapReservedName: null,
-        unstable_disableModuleWrapping: false,
-        unstable_disableNormalizePseudoGlobals: false,
-        unstable_compactOutput: true,
-        unstable_allowRequireContext: false,
       },
-      '',
-      '',
-      finalCode,
-      code,
-      map,
-      options.dependencyMapName != null ? [options.dependencyMapName] : [],
-    ));
+      options.filename,
+      generated.code,
+      generated.map,
+      [options.dependencyMapName],
+    );
   }
 
-  let lineCount;
-  ({lineCount, map} = countLinesAndTerminateMap(finalCode, map));
-
-  return {code: finalCode, map, lineCount};
+  const {lineCount, lastLineColumn} = countLines(generated.code);
+  return {
+    code: generated.code,
+    lineCount,
+    map: vlqMapFromBabelDecodedMap(
+      generated.decodedMap ?? {mappings: [], names: []},
+      [lineCount, lastLineColumn],
+    ),
+  };
 }
 
 export const getCacheKey = (
@@ -1397,9 +1494,17 @@ export const getCacheKey = (
     require.resolve(minifierPath),
     require.resolve('./utils/getMinifier'),
     require.resolve('./utils/assetTransformer'),
+    require.resolve('metro/private/ModuleGraph/worker/collectDependencies'),
     require.resolve('metro/private/ModuleGraph/worker/generateImportNames'),
     require.resolve('metro/private/ModuleGraph/worker/JsFileWrapping'),
+    require.resolve('metro/private/lib/reservedString'),
+    require.resolve('metro/private/ModuleGraph/worker/importLocationsPlugin'),
     ...metroTransformPlugins.getTransformPluginCacheKeyFiles(),
+    // Transform output depends on the installed version of Metro's own
+    // `@babel/runtime`, which is read from its `package.json`.
+    ...(config.enableBabelRuntime === true
+      ? [getMetroBabelRuntimePackageJsonPath()]
+      : []),
   ]);
 
   // $FlowFixMe[unsupported-syntax]
@@ -1420,12 +1525,9 @@ export const getCacheKey = (
   ].join('$');
 };
 
-function countLinesAndTerminateMap(
-  code: string,
-  map: ReadonlyArray<MetroSourceMapSegmentTuple>,
-): {
+function countLines(code: string): {
   lineCount: number,
-  map: Array<MetroSourceMapSegmentTuple>,
+  lastLineColumn: number,
 } {
   const NEWLINE = /\r\n?|\n|\u2028|\u2029/g;
   let lineCount = 1;
@@ -1436,9 +1538,19 @@ function countLinesAndTerminateMap(
     lineCount++;
     lastLineStart = match.index + match[0].length;
   }
-  const lastLineLength = code.length - lastLineStart;
+  return {lineCount, lastLineColumn: code.length - lastLineStart};
+}
+
+function countLinesAndTerminateMap(
+  code: string,
+  map: ReadonlyArray<MetroSourceMapSegmentTuple>,
+): {
+  lineCount: number,
+  map: Array<MetroSourceMapSegmentTuple>,
+} {
+  const {lineCount, lastLineColumn} = countLines(code);
   const lastLineIndex1Based = lineCount;
-  const lastLineNextColumn0Based = lastLineLength;
+  const lastLineNextColumn0Based = lastLineColumn;
 
   // If there isn't a mapping at one-past-the-last column of the last line,
   // add one that maps to nothing. This ensures out-of-bounds lookups hit the
@@ -1458,15 +1570,3 @@ function countLinesAndTerminateMap(
   }
   return {lineCount, map: [...map]};
 }
-
-/**
- * Backwards-compatibility with CommonJS consumers using interopRequireDefault.
- * Do not add to this list.
- *
- * @deprecated Default import from 'metro-transform-worker' is deprecated, use named exports.
- */
-export default {
-  getCacheKey,
-  transform,
-  finalizeModule,
-};

@@ -11,12 +11,14 @@
 import type {
   WatcherBackend,
   WatcherBackendChangeEvent,
+  WatcherBackendChangeEventWithoutRoot,
   WatcherBackendOptions,
+  WatcherIncludedFiles,
 } from '../flow-types';
 
 import {posixPathMatchesPattern} from './common';
-import EventEmitter from 'events';
-import * as path from 'path';
+import EventEmitter from 'node:events';
+import * as path from 'node:path';
 
 export type Listeners = Readonly<{
   onFileEvent: (event: WatcherBackendChangeEvent) => void,
@@ -24,19 +26,26 @@ export type Listeners = Readonly<{
 }>;
 
 export class AbstractWatcher implements WatcherBackend {
-  +root: string;
-  +ignored: ?RegExp;
-  +globs: ReadonlyArray<string>;
-  +dot: boolean;
-  +doIgnore: (path: string) => boolean;
+  readonly root: string;
+  readonly ignored: ?RegExp;
+  readonly included: ?WatcherIncludedFiles;
+  readonly doIgnore: (path: string) => boolean;
 
   #emitter: EventEmitter = new EventEmitter();
 
+  /**
+   * Whether a watch reports every change made after `startWatching` resolves.
+   * If not, `Watcher` confirms each watch with a change of its own before
+   * relying on it.
+   */
+  static isLiveOnStart(): boolean {
+    return true;
+  }
+
   constructor(dir: string, opts: WatcherBackendOptions) {
-    const {ignored, globs, dot} = opts;
-    this.dot = dot || false;
+    const {ignored, included} = opts;
     this.ignored = ignored;
-    this.globs = globs;
+    this.included = included;
     this.doIgnore = ignored
       ? (filePath: string) => posixPathMatchesPattern(ignored, filePath)
       : () => false;
@@ -68,7 +77,7 @@ export class AbstractWatcher implements WatcherBackend {
     this.#emitter.removeAllListeners();
   }
 
-  emitFileEvent(event: Omit<WatcherBackendChangeEvent, 'root'>) {
+  emitFileEvent(event: WatcherBackendChangeEventWithoutRoot) {
     this.#emitter.emit('fileevent', {
       ...event,
       root: this.root,

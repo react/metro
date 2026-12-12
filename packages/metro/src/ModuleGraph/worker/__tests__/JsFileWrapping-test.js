@@ -14,12 +14,7 @@
 const JsFileWrapping = require('../JsFileWrapping');
 const {codeFromAst, comparableCode} = require('./test-helpers');
 const babylon = require('@babel/parser');
-
-const {WRAP_NAME} = JsFileWrapping;
-// Note; it's not important HOW Babel changes the name. Only THAT it does.
-// At the time of writing, it will prefix an underscore for our first rename
-const BABEL_RENAMED = '_' + WRAP_NAME;
-const BABEL_RENAMED2 = '_' + WRAP_NAME + '2';
+const vm = require('node:vm');
 
 const defaultGlobalPrefix = '';
 
@@ -41,43 +36,6 @@ test('wraps a module correctly', () => {
     '_$$_IMPORT_ALL',
     dependencyMapName,
     defaultGlobalPrefix,
-    false,
-  );
-
-  expect(requireName).toBe(BABEL_RENAMED);
-  expect(codeFromAst(ast)).toEqual(
-    comparableCode(`
-      __d(function (global, ${BABEL_RENAMED}, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
-        const dynamicRequire = ${BABEL_RENAMED};
-        const a = ${BABEL_RENAMED}('b/lib/a');
-        exports.do = () => ${BABEL_RENAMED}("do");
-        if (!something) {
-          ${BABEL_RENAMED}("setup/something");
-        }
-        ${BABEL_RENAMED}.blah('do');
-      });`),
-  );
-});
-
-test('wraps a module without renaming require statements', () => {
-  const dependencyMapName = '_dependencyMapName';
-  const skipRequireRename = true;
-  const originalAst = astFromCode(`
-    const dynamicRequire = require;
-    const a = require('b/lib/a');
-    exports.do = () => require("do");
-    if (!something) {
-      require("setup/something");
-    }
-    require.blah('do');
-  `);
-  const {ast, requireName} = JsFileWrapping.wrapModule(
-    originalAst,
-    '_$$_IMPORT_DEFAULT',
-    '_$$_IMPORT_ALL',
-    dependencyMapName,
-    defaultGlobalPrefix,
-    skipRequireRename,
   );
 
   expect(requireName).toBe('require');
@@ -108,139 +66,15 @@ test('wraps a module correctly with global prefix', () => {
     '_$$_IMPORT_ALL',
     dependencyMapName,
     globalPrefix,
-    false,
   );
 
-  expect(requireName).toBe(BABEL_RENAMED);
+  expect(requireName).toBe('require');
   expect(codeFromAst(ast)).toEqual(
     comparableCode(`
-      ${globalPrefix}__d(function (global, ${BABEL_RENAMED}, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
-        const dynamicRequire = ${BABEL_RENAMED};
+      ${globalPrefix}__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
+        const dynamicRequire = require;
       });`),
   );
-});
-
-describe('safe renaming of require', () => {
-  ['let', 'const', 'var'].forEach((declKeyword: string) => {
-    describe('decl type = ' + declKeyword, () => {
-      test('original name will always be renamed so local decl should be fine', () => {
-        const dependencyMapName = '_dependencyMapName';
-
-        const originalAst = astFromCode(`
-          const dynamicRequire = require;
-          const a = require('b/lib/a');
-          ${declKeyword} ${WRAP_NAME} = 'foo';
-          exports.do = () => require("do");
-          if (!something) {
-            require("setup/something");
-          }
-          require.blah('do');
-        `);
-        const {ast, requireName} = JsFileWrapping.wrapModule(
-          originalAst,
-          '_$$_IMPORT_DEFAULT',
-          '_$$_IMPORT_ALL',
-          dependencyMapName,
-          defaultGlobalPrefix,
-          false,
-        );
-
-        expect(requireName).toBe(BABEL_RENAMED);
-        expect(codeFromAst(ast)).toEqual(
-          comparableCode(`
-            __d(function (global, ${BABEL_RENAMED}, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
-              const dynamicRequire = ${BABEL_RENAMED};
-              const a = ${BABEL_RENAMED}('b/lib/a');
-              ${declKeyword} ${WRAP_NAME} = 'foo';
-              exports.do = () => ${BABEL_RENAMED}("do");
-              if (!something) {
-                ${BABEL_RENAMED}("setup/something");
-              }
-              ${BABEL_RENAMED}.blah('do');
-            });`),
-        );
-      });
-
-      test('when the scope has the new name defined too', () => {
-        const dependencyMapName = '_dependencyMapName';
-
-        const originalAst = astFromCode(`
-          const dynamicRequire = require;
-          const a = require('b/lib/a');
-          ${declKeyword} ${BABEL_RENAMED} = 'foo';
-          exports.do = () => require("do");
-          if (!something) {
-            require("setup/something");
-          }
-          require.blah('do');
-        `);
-        const {ast, requireName} = JsFileWrapping.wrapModule(
-          originalAst,
-          '_$$_IMPORT_DEFAULT',
-          '_$$_IMPORT_ALL',
-          dependencyMapName,
-          defaultGlobalPrefix,
-          false,
-        );
-
-        expect(requireName).toBe(BABEL_RENAMED2);
-        expect(codeFromAst(ast)).toEqual(
-          comparableCode(`
-            __d(function (global, ${BABEL_RENAMED2}, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
-              const dynamicRequire = ${BABEL_RENAMED2};
-              const a = ${BABEL_RENAMED2}('b/lib/a');
-              ${declKeyword} ${BABEL_RENAMED} = 'foo';
-              exports.do = () => ${BABEL_RENAMED2}("do");
-              if (!something) {
-                ${BABEL_RENAMED2}("setup/something");
-              }
-              ${BABEL_RENAMED2}.blah('do');
-            });`),
-        );
-      });
-
-      test('when an inner scope already has the new name defined too', () => {
-        const dependencyMapName = '_dependencyMapName';
-
-        // Note; it's not important HOW Babel changes the name. Only THAT it does.
-        const BABEL_RENAMED = '_' + WRAP_NAME;
-
-        const originalAst = astFromCode(`
-          const dynamicRequire = require;
-          const a = require('b/lib/a');
-          if (a) {
-            (function () {
-              ${declKeyword} ${BABEL_RENAMED} = require('dingus');
-              a(${BABEL_RENAMED}(dynamicRequire));
-            })
-          }
-        `);
-        const {ast, requireName} = JsFileWrapping.wrapModule(
-          originalAst,
-          '_$$_IMPORT_DEFAULT',
-          '_$$_IMPORT_ALL',
-          dependencyMapName,
-          defaultGlobalPrefix,
-          false,
-        );
-
-        expect(requireName).toBe(BABEL_RENAMED2);
-        expect(codeFromAst(ast)).toEqual(
-          comparableCode(`
-            __d(function (global, ${BABEL_RENAMED2}, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
-              const dynamicRequire = ${BABEL_RENAMED2};
-              const a = ${BABEL_RENAMED2}('b/lib/a');
-              if (a) {
-                (function () {
-                  ${declKeyword} ${BABEL_RENAMED} = ${BABEL_RENAMED2}('dingus');
-                  a(${BABEL_RENAMED}(dynamicRequire));
-                });
-              }
-            });`),
-        );
-      });
-    });
-  });
 });
 
 test('wraps a polyfill correctly', () => {
@@ -296,6 +130,187 @@ test('wraps a JSON file correctly', () => {
         ]
       };
     });`,
+    ),
+  );
+});
+
+test('wraps a module with the static Hermes module factory', () => {
+  const dependencyMapName = '_dependencyMapName';
+
+  const originalAst = astFromCode(`
+    const a = require('b/lib/a');
+  `);
+  const {ast, requireName} = JsFileWrapping.wrapModule(
+    originalAst,
+    '_$$_IMPORT_DEFAULT',
+    '_$$_IMPORT_ALL',
+    dependencyMapName,
+    defaultGlobalPrefix,
+    {unstable_useStaticHermesModuleFactory: true},
+  );
+
+  expect(requireName).toBe('require');
+  expect(codeFromAst(ast)).toEqual(
+    comparableCode(`
+      __d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
+        const a = require('b/lib/a');
+      }));`),
+  );
+});
+
+test('wraps a module with the static Hermes module factory and a global prefix', () => {
+  const dependencyMapName = '_dependencyMapName';
+
+  const originalAst = astFromCode(`
+    const a = require('b/lib/a');
+  `);
+  const globalPrefix = '__metro';
+  const {ast} = JsFileWrapping.wrapModule(
+    originalAst,
+    '_$$_IMPORT_DEFAULT',
+    '_$$_IMPORT_ALL',
+    dependencyMapName,
+    globalPrefix,
+    {unstable_useStaticHermesModuleFactory: true},
+  );
+
+  expect(codeFromAst(ast)).toEqual(
+    comparableCode(`
+      ${globalPrefix}__d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName) {
+        const a = require('b/lib/a');
+      }));`),
+  );
+});
+
+function evaluateJsonModule(source: string): unknown {
+  const module: {exports: unknown} = {exports: {}};
+  const factory = vm.runInThisContext(
+    `(function (module) {\n${JsFileWrapping.jsonToCommonJS(source)}\n})`,
+  );
+  factory(module);
+  return module.exports;
+}
+
+test('defines a `__proto__` key in JSON as an own property, like JSON.parse', () => {
+  const sources = [
+    '{"__proto__": {"x": 1}, "a": 2}',
+    '{"__proto\\u005f_": {"x": 1}, "a": 2}',
+    '{"inner": {"__proto__": {"x": 1}}}',
+  ];
+
+  for (const source of sources) {
+    expect(evaluateJsonModule(source)).toEqual(JSON.parse(source));
+    // Node ignores a leading BOM in JSON modules.
+    expect(evaluateJsonModule('\uFEFF' + source)).toEqual(JSON.parse(source));
+  }
+
+  const value = evaluateJsonModule(sources[0]);
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('Expected the JSON module to export an object');
+  }
+  expect(Object.keys(value)).toEqual(['__proto__', 'a']);
+  // `in` also sees inherited properties, so this catches a polluted prototype.
+  expect('x' in value).toBe(false);
+});
+
+test('keeps JSON without a `__proto__` key as an object literal', () => {
+  const sources = [
+    '{"a": 1}',
+    '{"description": "__proto__ is not a key here", "e": "\\u00e9"}',
+    '[{"__proto": 1}, "\\u005f"]',
+    '\uFEFF{"a": 1}',
+  ];
+
+  for (const source of sources) {
+    expect(JsFileWrapping.jsonToCommonJS(source)).toBe(
+      `module.exports = ${source};`,
+    );
+  }
+});
+
+test('wraps a JSON file with the static Hermes module factory', () => {
+  const source = JSON.stringify({foo: 'foo', baz: true}, null, 2);
+
+  const wrappedJson = JsFileWrapping.wrapJson(
+    source,
+    defaultGlobalPrefix,
+    /* unstable_useStaticHermesModuleFactory */ true,
+  );
+
+  expect(comparableCode(wrappedJson)).toEqual(
+    comparableCode(
+      `__d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function(global, require, _importDefaultUnused, _importAllUnused, module, exports, _dependencyMapUnused) {
+      module.exports = {
+        "foo": "foo",
+        "baz": true
+      };
+    }));`,
+    ),
+  );
+});
+
+test('wrapModuleString wraps arbitrary JS code as a __d factory', () => {
+  const wrapped = JsFileWrapping.wrapModuleString(
+    'module.exports = 42;',
+    defaultGlobalPrefix,
+  );
+
+  expect(comparableCode(wrapped)).toEqual(
+    comparableCode(
+      `__d(function(global, require, _importDefaultUnused, _importAllUnused, module, exports, _dependencyMapUnused) {
+        module.exports = 42;
+      });`,
+    ),
+  );
+});
+
+test('wrapModuleString honours a global prefix', () => {
+  const wrapped = JsFileWrapping.wrapModuleString(
+    'module.exports = 42;',
+    '__metro',
+  );
+
+  expect(comparableCode(wrapped)).toEqual(
+    comparableCode(
+      `__metro__d(function(global, require, _importDefaultUnused, _importAllUnused, module, exports, _dependencyMapUnused) {
+        module.exports = 42;
+      });`,
+    ),
+  );
+});
+
+test('wrapModuleString threads custom factory-parameter names through', () => {
+  const wrapped = JsFileWrapping.wrapModuleString(
+    'module.exports = _dep[0];',
+    defaultGlobalPrefix,
+    {
+      importDefaultName: '_1',
+      importAllName: '_2',
+      dependencyMapName: '_dep',
+    },
+  );
+
+  expect(comparableCode(wrapped)).toEqual(
+    comparableCode(
+      `__d(function(global, require, _1, _2, module, exports, _dep) {
+        module.exports = _dep[0];
+      });`,
+    ),
+  );
+});
+
+test('wrapModuleString wraps the factory in $SHBuiltin.moduleFactory when opted in', () => {
+  const wrapped = JsFileWrapping.wrapModuleString(
+    'module.exports = 42;',
+    defaultGlobalPrefix,
+    {unstable_useStaticHermesModuleFactory: true},
+  );
+
+  expect(comparableCode(wrapped)).toEqual(
+    comparableCode(
+      `__d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function(global, require, _importDefaultUnused, _importAllUnused, module, exports, _dependencyMapUnused) {
+        module.exports = 42;
+      }));`,
     ),
   );
 });

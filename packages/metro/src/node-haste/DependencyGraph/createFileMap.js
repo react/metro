@@ -10,51 +10,48 @@
  */
 
 import type {ConfigT} from 'metro-config';
-import type {HasteMap} from 'metro-file-map';
+import type {InputFileMapPlugin} from 'metro-file-map';
 
-import ci from 'ci-info';
 import MetroFileMap, {
   DependencyPlugin,
   DiskCacheManager,
   HastePlugin,
 } from 'metro-file-map';
 
-function getIgnorePattern(config: ConfigT): RegExp {
-  // For now we support both options
-  const {blockList, blacklistRE} = config.resolver;
-  const ignorePattern = blacklistRE || blockList;
+export type {CacheManagerFactory, InputFileMapPlugin} from 'metro-file-map';
 
-  // If neither option has been set, use default pattern
-  if (!ignorePattern) {
-    return / ^/;
+const flattenBlockList = (regexes: ConfigT['resolver']['blockList']) => {
+  if (!Array.isArray(regexes)) {
+    return regexes;
   }
-
-  const combine = (regexes: Array<RegExp>) =>
-    new RegExp(
-      regexes
-        .map((regex, index) => {
-          if (regex.flags !== regexes[0].flags) {
-            throw new Error(
-              'Cannot combine blockList patterns, because they have different flags:\n' +
-                ' - Pattern 0: ' +
-                regexes[0].toString() +
-                '\n' +
-                ` - Pattern ${index}: ` +
-                regexes[index].toString(),
-            );
-          }
-          return '(' + regex.source + ')';
-        })
-        .join('|'),
-      regexes[0]?.flags ?? '',
-    );
-
-  // If ignorePattern is an array, merge it into one
-  if (Array.isArray(ignorePattern)) {
-    return combine(ignorePattern);
+  // An empty list blocks nothing. Joining no patterns would give an empty
+  // RegExp, which matches every path.
+  if (regexes.length === 0) {
+    return /.^/;
   }
+  return new RegExp(
+    regexes
+      .map((regex, index) => {
+        if (regex.flags !== regexes[0].flags) {
+          throw new Error(
+            'Cannot combine blockList patterns, because they have different flags:\n' +
+              ' - Pattern 0: ' +
+              regexes[0].toString() +
+              '\n' +
+              ` - Pattern ${index}: ` +
+              regexes[index].toString(),
+          );
+        }
+        return '(' + regex.source + ')';
+      })
+      .join('|'),
+    regexes[0]?.flags ?? '',
+  );
+};
 
-  return ignorePattern;
+function isCIEnv() {
+  const CI = process.env.CI;
+  return typeof CI === 'string' && CI !== '' && CI !== '0' && CI !== 'false';
 }
 
 export default function createFileMap(
@@ -67,15 +64,17 @@ export default function createFileMap(
   }>,
 ): {
   fileMap: MetroFileMap,
-  hasteMap: HasteMap,
+  hasteMap: ?HastePlugin,
   dependencyPlugin: ?DependencyPlugin,
 } {
-  const watch = options?.watch == null ? !ci.isCI : options.watch;
+  const watch = options?.watch ?? !isCIEnv();
   const {enabled: autoSaveEnabled, ...autoSaveOpts} =
     config.watcher.unstable_autoSaveCache ?? {};
   const autoSave = watch && autoSaveEnabled ? autoSaveOpts : false;
 
-  const plugins: Array<DependencyPlugin | HastePlugin> = [];
+  const plugins: Array<InputFileMapPlugin> = [
+    ...(config.unstable_fileMapPlugins ?? []),
+  ];
 
   let dependencyPlugin = null;
   // Add DependencyPlugin if dependencies should be extracted
@@ -86,23 +85,29 @@ export default function createFileMap(
     dependencyPlugin = new DependencyPlugin({
       dependencyExtractor: config.resolver.dependencyExtractor,
       computeDependencies: true,
-      rootDir: config.projectRoot,
     });
     plugins.push(dependencyPlugin);
   }
 
-  const hasteMap = new HastePlugin({
-    platforms: new Set([
-      ...config.resolver.platforms,
-      MetroFileMap.H.NATIVE_PLATFORM,
-    ]),
-    hasteImplModulePath: config.resolver.hasteImplModulePath,
-    enableHastePackages: config.resolver.enableGlobalPackages,
-    rootDir: config.projectRoot,
-    failValidationOnConflicts: options?.throwOnModuleCollision ?? true,
-  });
-
-  plugins.push(hasteMap);
+  let hasteMap = null;
+  // Add HastePlugin if any file can have a Haste name, which needs a
+  // `hasteImplModulePath` or, for `package.json` files, Haste packages.
+  if (
+    config.resolver.hasteImplModulePath != null ||
+    config.resolver.enableGlobalPackages
+  ) {
+    hasteMap = new HastePlugin({
+      platforms: new Set([
+        ...config.resolver.platforms,
+        MetroFileMap.H.NATIVE_PLATFORM,
+      ]),
+      hasteImplModulePath: config.resolver.hasteImplModulePath,
+      enableHastePackages: config.resolver.enableGlobalPackages,
+      rootDir: config.projectRoot,
+      failValidationOnConflicts: options?.throwOnModuleCollision ?? true,
+    });
+    plugins.push(hasteMap);
+  }
 
   const fileMap = new MetroFileMap({
     cacheManagerFactory:
@@ -117,6 +122,9 @@ export default function createFileMap(
     perfLoggerFactory: config.unstable_perfLoggerFactory,
     computeSha1: !config.watcher.unstable_lazySha1,
     enableSymlinks: true,
+    // Ensure we always include package.json files, which are crucial for
+    // module resolution.
+    additionalBasenames: ['package.json'],
     extensions: Array.from(
       new Set([
         ...config.resolver.sourceExts,
@@ -124,9 +132,8 @@ export default function createFileMap(
         ...config.watcher.additionalExts,
       ]),
     ),
-    forceNodeFilesystemAPI: !config.resolver.useWatchman,
     healthCheck: config.watcher.healthCheck,
-    ignorePattern: getIgnorePattern(config),
+    ignorePattern: flattenBlockList(config.resolver.blockList),
     maxWorkers: config.maxWorkers,
     plugins,
     retainAllFiles: true,

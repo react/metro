@@ -18,11 +18,11 @@ import type {
 } from '../types';
 
 import CountingSet from '../../lib/CountingSet';
-import path from 'path';
+import {createEmitChange, createPathNormalizer} from './test-utils';
 
 jest.mock('../../Bundler');
 
-describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
+describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
   let entryModule: Module<$FlowFixMe>;
   let fooModule: Module<$FlowFixMe>;
   let barModule: Module<$FlowFixMe>;
@@ -33,6 +33,8 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
   let fileWatcher;
   let traverseDependencies;
   let initialTraverseDependencies;
+  let emitChange;
+  const p = createPathNormalizer(osPlatform);
 
   const options: Options<> = {
     unstable_allowRequireContext: false,
@@ -57,22 +59,14 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     },
   };
 
-  function p(posixPath: string): string {
-    if (osPlatform === 'win32') {
-      return path.win32.join('C:\\', ...posixPath.split('/'));
-    }
-
-    return posixPath;
-  }
-
   beforeEach(async () => {
     if (osPlatform === 'win32') {
-      jest.doMock('path', () => jest.requireActual('path/win32'));
+      jest.doMock('node:path', () => jest.requireActual('node:path/win32'));
     } else {
-      jest.doMock('path', () => jest.requireActual('path'));
+      jest.doMock('node:path', () => jest.requireActual('node:path/posix'));
     }
 
-    const {EventEmitter} = require('events');
+    const {EventEmitter} = require('node:events');
     const {Graph} = require('../Graph');
 
     traverseDependencies = jest.spyOn(Graph.prototype, 'traverseDependencies');
@@ -82,6 +76,8 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     );
 
     fileWatcher = new EventEmitter();
+    /* $FlowFixMe[incompatible-type] Error exposed after fixing this typing
+     * unsoundness in flow */
     initialTraverseDependencies.mockImplementationOnce(async function <T>(
       this: Graph<T>,
       options: Options<T>,
@@ -137,6 +133,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
         inverseDependencies: new CountingSet(),
         output: [],
         path: p('/bundle'),
+        // $FlowFixMe[incompatible-type]
         getSource: () => Buffer.of(),
       };
       fooModule = {
@@ -160,6 +157,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
         inverseDependencies: new CountingSet([p('/bundle')]),
         output: [],
         path: p('/foo'),
+        // $FlowFixMe[incompatible-type]
         getSource: () => Buffer.of(),
       };
       barModule = {
@@ -167,6 +165,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
         inverseDependencies: new CountingSet([p('/bundle')]),
         output: [],
         path: p('/bar'),
+        // $FlowFixMe[incompatible-type]
         getSource: () => Buffer.of(),
       };
       bazModule = {
@@ -174,6 +173,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
         inverseDependencies: new CountingSet([p('/bundle')]),
         output: [],
         path: p('/baz'),
+        // $FlowFixMe[incompatible-type]
         getSource: () => Buffer.of(),
       };
       quxModule = {
@@ -181,6 +181,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
         inverseDependencies: new CountingSet([p('/foo')]),
         output: [],
         path: p('/qux'),
+        // $FlowFixMe[incompatible-type]
         getSource: () => Buffer.of(),
       };
 
@@ -205,11 +206,16 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
 
     const DeltaCalculator = require('../DeltaCalculator').default;
 
-    // $FlowFixMe[underconstrained-implicit-instantiation]
     deltaCalculator = new DeltaCalculator(
       new Set([p('/bundle')]),
       fileWatcher,
       options,
+    );
+
+    emitChange = createEmitChange(
+      fileWatcher,
+      p('/'),
+      osPlatform === 'win32' ? '\\' : '/',
     );
   });
 
@@ -293,9 +299,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
   test('should calculate a delta after a file addition', async () => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
-    fileWatcher.emit('change', {
-      eventsQueue: [{type: 'add', filePath: p('/foo'), metadata: {type: 'f'}}],
-    });
+    emitChange({addedFiles: ['unrelated']});
 
     traverseDependencies.mockResolvedValueOnce({
       added: new Map([[p('/foo'), fooModule]]),
@@ -322,11 +326,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
   test('should calculate a delta after a simple modification', async () => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({modifiedFiles: ['foo']});
 
     traverseDependencies.mockReturnValue(
       Promise.resolve({
@@ -355,11 +355,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     // Get initial delta
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({modifiedFiles: ['foo']});
 
     traverseDependencies.mockReturnValue(
       Promise.resolve({
@@ -388,20 +384,19 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     // Get initial delta
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({modifiedFiles: ['foo']});
 
     const quxModule: Module<$FlowFixMe> = {
       dependencies: new Map<string, Dependency>(),
       inverseDependencies: new CountingSet(),
       output: [],
       path: p('/qux'),
+      // $FlowFixMe[incompatible-type]
       getSource: () => Buffer.of(),
     };
 
+    /* $FlowFixMe[incompatible-type] Error exposed after fixing this typing
+     * unsoundness in flow */
     traverseDependencies.mockImplementation(async function <T>(
       this: GraphType<T>,
       paths: ReadonlyArray<string>,
@@ -439,11 +434,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
       .getDelta({reset: false, shallow: false})
       .then(() => {
         deltaCalculator.on('change', () => done());
-        fileWatcher.emit('change', {
-          eventsQueue: [
-            {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-          ],
-        });
+        emitChange({modifiedFiles: ['foo']});
       })
       .catch(done);
   });
@@ -454,9 +445,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
 
     deltaCalculator.on('change', onChangeFile);
 
-    fileWatcher.emit('change', {
-      eventsQueue: [{type: 'add', filePath: p('/foo'), metadata: {type: 'f'}}],
-    });
+    emitChange({addedFiles: ['foo']});
 
     jest.runAllTimers();
 
@@ -469,11 +458,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
 
     deltaCalculator.on('delete', onChangeFile);
 
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'delete', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({removedFiles: ['foo']});
 
     jest.runAllTimers();
 
@@ -483,13 +468,9 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
   test('should retry to build the last delta after getting an error', async () => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({modifiedFiles: ['foo']});
 
-    traverseDependencies.mockReturnValue(Promise.reject(new Error()));
+    traverseDependencies.mockRejectedValue(new Error());
 
     await expect(
       deltaCalculator.getDelta({reset: false, shallow: false}),
@@ -505,18 +486,10 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
     // First modify the file
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({modifiedFiles: ['foo']});
 
     // Then delete that same file
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'delete', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({removedFiles: ['foo']});
 
     traverseDependencies.mockReturnValue(
       Promise.resolve({
@@ -543,18 +516,10 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
     // Delete a file
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'delete', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({removedFiles: ['foo']});
 
     // Delete a dependency of the deleted file
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'delete', filePath: p('/qux'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({removedFiles: ['qux']});
 
     traverseDependencies.mockReturnValue(
       Promise.resolve({
@@ -576,18 +541,10 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
 
     // First delete a file
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'delete', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({removedFiles: ['foo']});
 
     // Then add it again
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {type: 'change', filePath: p('/foo'), metadata: {type: 'f'}},
-      ],
-    });
+    emitChange({modifiedFiles: ['foo']});
 
     traverseDependencies.mockReturnValue(
       Promise.resolve({
@@ -603,6 +560,155 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     expect(traverseDependencies.mock.calls[0][0]).toEqual([p('/foo')]);
   });
 
+  test('should traverse a file re-added while a failed delta was being built', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    emitChange({removedFiles: ['foo']});
+
+    let rejectTraversal: (error: Error) => void = () => {};
+    traverseDependencies.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        rejectTraversal = reject;
+      }),
+    );
+    const failedDelta = deltaCalculator.getDelta({
+      reset: false,
+      shallow: false,
+    });
+
+    // The file is recreated while the delta that saw it deleted is still being built.
+    emitChange({addedFiles: ['foo']});
+    rejectTraversal(new Error('Unable to resolve module'));
+    await expect(failedDelta).rejects.toBeInstanceOf(Error);
+
+    traverseDependencies.mockResolvedValueOnce({
+      added: new Map(),
+      modified: new Map([[p('/foo'), fooModule]]),
+      deleted: new Set(),
+    });
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    expect(traverseDependencies).toHaveBeenCalledTimes(2);
+    expect(traverseDependencies.mock.calls[1][0]).toContain(p('/foo'));
+  });
+
+  test('should not traverse a file deleted while a failed delta was being built', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    emitChange({modifiedFiles: ['foo']});
+
+    let rejectTraversal: (error: Error) => void = () => {};
+    traverseDependencies.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        rejectTraversal = reject;
+      }),
+    );
+    const failedDelta = deltaCalculator.getDelta({
+      reset: false,
+      shallow: false,
+    });
+
+    emitChange({removedFiles: ['foo']});
+    rejectTraversal(new Error('Unable to resolve module'));
+    await expect(failedDelta).rejects.toBeInstanceOf(Error);
+
+    traverseDependencies.mockResolvedValueOnce({
+      added: new Map(),
+      modified: new Map([[p('/bundle'), entryModule]]),
+      deleted: new Set([p('/foo')]),
+    });
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    expect(traverseDependencies).toHaveBeenCalledTimes(2);
+    expect(traverseDependencies.mock.calls[1][0]).toEqual([p('/bundle')]);
+  });
+
+  test('should not traverse a re-added file deleted after a failed delta', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    // As after a delete and re-add during an earlier build.
+    emitChange({addedFiles: ['foo']});
+    traverseDependencies.mockRejectedValueOnce(new Error('Syntax error'));
+    await expect(
+      deltaCalculator.getDelta({reset: false, shallow: false}),
+    ).rejects.toBeInstanceOf(Error);
+
+    emitChange({removedFiles: ['foo']});
+    traverseDependencies.mockResolvedValueOnce({
+      added: new Map(),
+      modified: new Map([[p('/bundle'), entryModule]]),
+      deleted: new Set([p('/foo')]),
+    });
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    expect(traverseDependencies).toHaveBeenCalledTimes(2);
+    expect(traverseDependencies.mock.calls[1][0]).toEqual([p('/bundle')]);
+  });
+
+  test('should traverse a file re-added while a successful delta was being built', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    emitChange({removedFiles: ['foo']});
+
+    let resolveTraversal: (result: Result<$FlowFixMe>) => void = () => {};
+    traverseDependencies.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveTraversal = resolve;
+      }),
+    );
+    const delta = deltaCalculator.getDelta({reset: false, shallow: false});
+
+    // The file is recreated before its importer re-resolves it, so the build
+    // succeeds without revisiting the module the graph already holds.
+    emitChange({addedFiles: ['foo']});
+    resolveTraversal({
+      added: new Map(),
+      modified: new Map([[p('/bundle'), entryModule]]),
+      deleted: new Set(),
+    });
+    await delta;
+
+    traverseDependencies.mockResolvedValueOnce({
+      added: new Map(),
+      modified: new Map([[p('/foo'), fooModule]]),
+      deleted: new Set(),
+    });
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    expect(traverseDependencies).toHaveBeenCalledTimes(2);
+    expect(traverseDependencies.mock.calls[1][0]).toEqual([p('/foo')]);
+  });
+
+  test('builds one delta at a time while several are requested', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    let building = 0;
+    let maxBuilding = 0;
+    traverseDependencies.mockImplementation(async () => {
+      maxBuilding = Math.max(maxBuilding, ++building);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      building--;
+      return {added: new Map(), modified: new Map(), deleted: new Set()};
+    });
+    const getDelta = () =>
+      deltaCalculator.getDelta({reset: false, shallow: false});
+
+    emitChange({modifiedFiles: ['foo']});
+    const deltas = [getDelta()];
+    emitChange({modifiedFiles: ['bar']});
+    deltas.push(getDelta(), getDelta());
+    // $FlowFixMe[prop-missing] Jest's library definition lacks the async timer methods
+    await jest.advanceTimersByTimeAsync(100);
+    emitChange({modifiedFiles: ['baz']});
+    deltas.push(getDelta());
+    // $FlowFixMe[prop-missing] Jest's library definition lacks the async timer methods
+    await jest.runAllTimersAsync();
+    await Promise.all(deltas);
+
+    expect(traverseDependencies).toHaveBeenCalledTimes(3);
+    expect(maxBuilding).toBe(1);
+  });
+
   test.each(['add', 'delete'])(
     "should re-traverse everything after a symlink '%s'",
     async eventType => {
@@ -612,11 +718,11 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
         deltaCalculator.once('change', resolve),
       );
 
-      fileWatcher.emit('change', {
-        eventsQueue: [
-          {type: eventType, filePath: p('/link'), metadata: {type: 'l'}},
-        ],
-      });
+      if (eventType === 'add') {
+        emitChange({addedFiles: [['link', {isSymlink: true}]]});
+      } else {
+        emitChange({removedFiles: [['link', {isSymlink: true}]]});
+      }
 
       // Any symlink change should trigger a 'change' event
       await changeEmitted;
@@ -658,15 +764,7 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
       deltaCalculator.once('change', resolve),
     );
 
-    fileWatcher.emit('change', {
-      eventsQueue: [
-        {
-          type: 'change',
-          filePath: p('/node_modules/foo/package.json'),
-          metadata: {type: 'f'},
-        },
-      ],
-    });
+    emitChange({modifiedFiles: ['node_modules/foo/package.json']});
 
     // Any package.json change should trigger a 'change' event
     await changeEmitted;
@@ -702,6 +800,41 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     expect(traverseDependencies).not.toHaveBeenCalled();
   });
 
+  test('should emit a stable changeId for a change event', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    const changeIds: Array<string> = [];
+    deltaCalculator.on('change', ({changeId}: {changeId?: string}) => {
+      if (changeId != null) {
+        changeIds.push(changeId);
+      }
+    });
+
+    // Emit a change event with multiple file changes
+    emitChange({modifiedFiles: ['foo', 'bar']});
+
+    expect(changeIds).toHaveLength(1);
+    expect(typeof changeIds[0]).toBe('string');
+    expect(changeIds[0].length).toBeGreaterThan(0);
+  });
+
+  test('should emit different changeIds for separate change events', async () => {
+    await deltaCalculator.getDelta({reset: false, shallow: false});
+
+    const changeIds: Array<string> = [];
+    deltaCalculator.on('change', ({changeId}: {changeId?: string}) => {
+      if (changeId != null) {
+        changeIds.push(changeId);
+      }
+    });
+
+    emitChange({modifiedFiles: ['foo']});
+    emitChange({modifiedFiles: ['bar']});
+
+    expect(changeIds).toHaveLength(2);
+    expect(changeIds[0]).not.toEqual(changeIds[1]);
+  });
+
   test('should not mutate an existing graph when calling end()', async () => {
     await deltaCalculator.getDelta({reset: false, shallow: false});
     const graph = deltaCalculator.getGraph();
@@ -711,5 +844,166 @@ describe.each(['linux', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     deltaCalculator.end();
 
     expect(graph.dependencies.size).toEqual(numDependencies);
+  });
+
+  describe('with unstable_getInvalidatedModules', () => {
+    let getInvalidatedModules;
+    const noChange: Result<$FlowFixMe> = {
+      added: new Map(),
+      modified: new Map(),
+      deleted: new Set(),
+    };
+
+    beforeEach(async () => {
+      getInvalidatedModules = jest.fn();
+      deltaCalculator.end();
+      const DeltaCalculator = require('../DeltaCalculator').default;
+      deltaCalculator = new DeltaCalculator(
+        new Set([p('/bundle')]),
+        fileWatcher,
+        options,
+        getInvalidatedModules,
+      );
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+    });
+
+    test('revisits the modules that a change invalidates without naming them', async () => {
+      let changeEvent;
+      fileWatcher.once('change', event => {
+        changeEvent = event;
+      });
+      // Modules by the path they resolve from, which the graph may not hold
+      getInvalidatedModules.mockReturnValueOnce(
+        new Set([p('/foo'), p('/not-in-graph')]),
+      );
+      traverseDependencies.mockResolvedValue(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(getInvalidatedModules).toHaveBeenCalledWith(changeEvent);
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([p('/foo')]);
+
+      // Once
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+      expect(traverseDependencies).toHaveBeenCalledTimes(1);
+    });
+
+    test('revisits a virtual module invalidated by its virtual path', async () => {
+      const {deriveVirtualModulePath} = require('../../lib/modulePath');
+      const virtualModulePath = deriveVirtualModulePath(p('/virtual'));
+      deltaCalculator.getGraph().dependencies.set(virtualModulePath, {
+        ...barModule,
+        path: virtualModulePath,
+      });
+
+      getInvalidatedModules.mockReturnValueOnce([p('/virtual')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([
+        virtualModulePath,
+      ]);
+    });
+
+    test('revisits the modules invalidated by every change since the last build', async () => {
+      getInvalidatedModules
+        .mockReturnValueOnce([p('/foo')])
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce([p('/bar')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      emitChange({modifiedFiles: ['unrelated']});
+      emitChange({removedFiles: ['bar.ios.js']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([
+        p('/foo'),
+        p('/bar'),
+      ]);
+    });
+
+    test("doesn't revisit an invalidated module that the changes deleted", async () => {
+      getInvalidatedModules.mockReturnValueOnce([p('/foo'), p('/bar')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({removedFiles: ['foo']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).not.toContain(p('/foo'));
+      expect(traverseDependencies.mock.calls[0][0]).toContain(p('/bar'));
+    });
+
+    test('keeps a deleted module deleted when it is invalidated during a failed build', async () => {
+      getInvalidatedModules
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce([p('/foo')]);
+      traverseDependencies.mockImplementationOnce(async () => {
+        emitChange({addedFiles: ['foo.ios.js']});
+        throw new Error('Failed');
+      });
+      emitChange({removedFiles: ['foo']});
+      await expect(
+        deltaCalculator.getDelta({reset: false, shallow: false}),
+      ).rejects.toThrow('Failed');
+
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[1][0]).toEqual(
+        traverseDependencies.mock.calls[0][0],
+      );
+      expect(traverseDependencies.mock.calls[1][0]).not.toContain(p('/foo'));
+    });
+
+    test('revisits invalidated modules in the next build if a build fails', async () => {
+      getInvalidatedModules.mockReturnValueOnce([p('/foo')]);
+      traverseDependencies.mockRejectedValueOnce(new Error('Failed'));
+      emitChange({addedFiles: ['foo.ios.js']});
+      await expect(
+        deltaCalculator.getDelta({reset: false, shallow: false}),
+      ).rejects.toThrow('Failed');
+
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[1][0]).toEqual([p('/foo')]);
+    });
+
+    test.each([
+      ['succeeds', [p('/new')]],
+      ['fails', [p('/bar')]],
+    ])(
+      'revisits what is invalidated during a build that %s in the next build',
+      async (outcome, expected) => {
+        // The build resolves the dependencies of a new module, which a change
+        // invalidates before the build adds the module to the graph.
+        getInvalidatedModules
+          .mockReturnValueOnce(null)
+          .mockReturnValueOnce([p('/new')]);
+        /* $FlowFixMe[incompatible-type] Error exposed after fixing this typing
+         * unsoundness in flow */
+        traverseDependencies.mockImplementationOnce(async function <T>(
+          this: GraphType<T>,
+        ): Promise<Result<T>> {
+          emitChange({addedFiles: ['new.ios.js']});
+          if (outcome === 'fails') {
+            throw new Error('Failed');
+          }
+          // $FlowFixMe[incompatible-type] A module of any output
+          this.dependencies.set(p('/new'), {...quxModule, path: p('/new')});
+          return noChange;
+        });
+        emitChange({modifiedFiles: ['bar']});
+        const build = deltaCalculator.getDelta({reset: false, shallow: false});
+        await (outcome === 'fails'
+          ? expect(build).rejects.toThrow('Failed')
+          : build);
+
+        traverseDependencies.mockResolvedValueOnce(noChange);
+        await deltaCalculator.getDelta({reset: false, shallow: false});
+
+        expect(traverseDependencies.mock.calls[1][0]).toEqual(expected);
+      },
+    );
   });
 });

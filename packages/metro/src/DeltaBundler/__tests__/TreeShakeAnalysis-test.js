@@ -28,6 +28,7 @@ import CountingSet from '../../lib/CountingSet';
 import {
   analyzeAndEliminate,
   computeReexportDemand,
+  getCyclicModules,
   getEliminatedReexportSources,
 } from '../TreeShakeAnalysis';
 
@@ -159,13 +160,41 @@ function makeModule(
     path,
     getSource: () => Buffer.from(''),
     moduleSyntax: {
-      directExportNames: new Set(directExportNames),
+      directExportNames,
       exports,
       isESModule,
       parserPlugins: ['flow'],
     },
   };
 }
+
+test('isolates self imports and overlapping cycles including CommonJS edges', () => {
+  const edges = new Map([
+    ['entry', ['a', 'leaf']],
+    ['a', ['b', 'c']],
+    ['b', ['a', 'leaf']],
+    ['c', ['b', 'self']],
+    ['self', ['self']],
+    ['leaf', []],
+  ]);
+  const graph = makeGraph({
+    entryPoints: ['entry'],
+    modules: [...edges].map(([path, targets]) => [
+      path,
+      makeModule(path, {
+        deps: targets.map(name => [
+          name,
+          makeResolvedDependency({
+            name,
+            absolutePath: name,
+            isESMImport: path !== 'b',
+          }),
+        ]),
+      }),
+    ]),
+  });
+  expect(getCyclicModules(graph)).toEqual(new Set(['a', 'b', 'c', 'self']));
+});
 
 describe('analyzeAndEliminate', () => {
   test('marks used names from import bindings', () => {
@@ -440,14 +469,64 @@ describe('getEliminatedReexportSources', () => {
 });
 
 describe('computeReexportDemand', () => {
-  test('records demand only for unambiguous export-star providers', () => {
+  test('bounds provider lookups across shared layers of star exports', () => {
+    const modules: Array<[string, Module<>]> = [
+      ['base', makeModule('base', {directExportNames: ['x']})],
+      ['empty', makeModule('empty')],
+    ];
+    function addBarrel(name: string, sources: Array<string>) {
+      modules.push([
+        name,
+        makeModule(name, {
+          deps: sources.map(source => [
+            source,
+            makeResolvedReexportAllDependency(source, source),
+          ]),
+          exports: sources.map(source => ({type: 'reExportAll', source})),
+        }),
+      ]);
+    }
+    let sources = ['empty'];
+    for (let i = 0; i < 12; i++) {
+      addBarrel(`a${i}`, sources);
+      addBarrel(`b${i}`, sources);
+      sources = [`a${i}`, `b${i}`];
+    }
+    addBarrel('entry', ['base', ...sources]);
+    const graph = makeGraph({entryPoints: ['entry'], modules});
+    const lookup = jest.spyOn(graph.dependencies, 'get');
+    const demand = computeReexportDemand(
+      graph,
+      new Map([['entry', usedNamed(['x'])]]),
+    );
+    expect(demand.get('entry')).toEqual({base: ['x']});
+    expect(lookup.mock.calls.length).toBeLessThan(modules.length * 3);
+  });
+
+  test('routes demand only to unambiguous export-star providers', () => {
+    const entryPath = '/entry.js';
     const barrelPath = '/barrel.js';
     const aPath = '/a.js';
     const bPath = '/b.js';
 
     const graph = makeGraph({
-      entryPoints: [],
+      entryPoints: [entryPath],
       modules: [
+        [
+          entryPath,
+          makeModule(entryPath, {
+            deps: [
+              [
+                'barrel',
+                makeResolvedDependency({
+                  name: './barrel',
+                  absolutePath: barrelPath,
+                  importBindings: [{type: 'named', name: 'bar'}],
+                }),
+              ],
+            ],
+          }),
+        ],
         [
           barrelPath,
           makeModule(barrelPath, {
@@ -487,6 +566,9 @@ describe('computeReexportDemand', () => {
     expect(computeReexportDemand(graph, usedExports)).toEqual(
       new Map([[barrelPath, {'./a': ['bar']}]]),
     );
+    const result = analyzeAndEliminate(graph, () => false);
+    expect(result.usedExports.get(aPath)).toEqual(usedNamed(['bar']));
+    expect(result.eliminable).toEqual(new Set([bPath]));
   });
 
   test('skips demand when export-star attribution is ambiguous', () => {
@@ -513,8 +595,11 @@ describe('computeReexportDemand', () => {
         [
           aPath,
           makeModule(aPath, {
-            directExportNames: ['bar'],
-            exports: [{localName: 'bar', name: 'bar', type: 'named'}],
+            directExportNames: ['bar', 'unique'],
+            exports: [
+              {localName: 'bar', name: 'bar', type: 'named'},
+              {localName: 'unique', name: 'unique', type: 'named'},
+            ],
           }),
         ],
         [
@@ -528,7 +613,7 @@ describe('computeReexportDemand', () => {
     });
 
     const usedExports: UsedExportsMap = new Map();
-    usedExports.set(barrelPath, usedNamed(['bar']));
+    usedExports.set(barrelPath, usedNamed(['unique', 'bar']));
     usedExports.set(aPath, usedNone());
     usedExports.set(bPath, usedNone());
 

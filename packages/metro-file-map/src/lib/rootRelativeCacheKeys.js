@@ -13,7 +13,7 @@ import type {BuildParameters} from '../flow-types';
 
 import normalizePathSeparatorsToPosix from './normalizePathSeparatorsToPosix';
 import {RootPathUtils} from './RootPathUtils';
-import {createHash} from 'crypto';
+import {createHash} from 'node:crypto';
 
 export default function rootRelativeCacheKeys(
   buildParameters: BuildParameters,
@@ -31,15 +31,23 @@ export default function rootRelativeCacheKeys(
     .sort()
     .map(key => {
       switch (key) {
+        case 'additionalFiles':
+          return buildParameters[key]
+            .map(filePath =>
+              normalizePathSeparatorsToPosix(
+                pathUtils.absoluteToNormal(filePath),
+              ),
+            )
+            .sort();
         case 'roots':
           return buildParameters[key].map(root =>
             normalizePathSeparatorsToPosix(pathUtils.absoluteToNormal(root)),
           );
+        case 'additionalBasenames':
         case 'cacheBreaker':
         case 'extensions':
         case 'computeSha1':
         case 'enableSymlinks':
-        case 'forceNodeFilesystemAPI':
         case 'retainAllFiles':
           return buildParameters[key] ?? null;
         case 'ignorePattern':

@@ -107,7 +107,6 @@ export function createRamBundleGroups<T extends ModuleTransportLike>(
     // find all module IDs that are part of more than one group
     const doubles = filter(all, ([, parents]) => parents.length > 1);
     for (const [moduleId, parents] of doubles) {
-      // $FlowFixMe[method-unbinding] added when improving typing for this parameters
       const parentNames = parents.map(byId.get, byId);
       const lastName = parentNames.pop();
       throw new Error(
@@ -125,7 +124,7 @@ export function createRamBundleGroups<T extends ModuleTransportLike>(
 
 function* filter<A extends number, B extends number>(
   iterator: ArrayMap<A, B>,
-  predicate: ([A, Array<B>]) => boolean,
+  predicate: (entry: [A, Array<B>]) => boolean,
 ): Generator<[A, Array<B>], void, void> {
   for (const value of iterator) {
     if (predicate(value)) {

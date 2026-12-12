@@ -11,13 +11,13 @@
 
 import type {
   BundlerResolution,
+  ResolutionObservations,
   TransformResultDependency,
 } from '../../DeltaBundler/types';
 import type {Reporter} from '../../lib/reporting';
 import type {ResolverInputOptions} from '../../shared/types';
 import type {
   CustomResolver,
-  DoesFileExist,
   FileCandidates,
   FileSystemLookup,
   Resolution,
@@ -25,72 +25,89 @@ import type {
 } from 'metro-resolver';
 import type {PackageForModule, PackageJson} from 'metro-resolver/private/types';
 
+import {deriveVirtualModulePath} from '../../lib/modulePath';
 import {codeFrameColumns} from '@babel/code-frame';
-import fs from 'fs';
 import invariant from 'invariant';
 import * as Resolver from 'metro-resolver';
-import createDefaultContext from 'metro-resolver/private/createDefaultContext';
-import path from 'path';
-import util from 'util';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import util from 'node:util';
 
-export type DirExistsFn = (filePath: string) => boolean;
-
-export type Packageish = interface {
-  path: string,
-  read(): PackageJson,
-};
-
-export type Moduleish = interface {
-  +path: string,
-};
-
-export type PackageishCache<TPackage> = interface {
-  getPackage(
-    name: string,
-    platform?: string,
-    supportsNativePlatform?: boolean,
-  ): TPackage,
-  getPackageOf(absolutePath: string): ?{
-    pkg: TPackage,
-    packageRelativePath: string,
-  },
-};
-
-type Options<TPackage> = Readonly<{
+type Options = Readonly<{
   assetExts: ReadonlySet<string>,
-  dirExists: DirExistsFn,
+  collectPackageSideEffects: boolean,
   disableHierarchicalLookup: boolean,
-  doesFileExist: DoesFileExist,
   emptyModulePath: string,
-  extraNodeModules: ?Object,
-  fileSystemLookup: FileSystemLookup,
+  extraNodeModules: ?any,
+  fileSystemLookup: (
+    filePath: string,
+    observations?: ?ResolutionObservations,
+  ) => ReturnType<FileSystemLookup>,
   getHasteModulePath: (name: string, platform: ?string) => ?string,
   getHastePackagePath: (name: string, platform: ?string) => ?string,
+  // Whether any file can have a Haste name. If not, lookups are not observed.
+  isHasteEnabled: boolean,
   mainFields: ReadonlyArray<string>,
-  packageCache: PackageishCache<TPackage>,
+  getPackage: (
+    packageJsonPath: string,
+    observations?: ?ResolutionObservations,
+  ) => ?PackageJson,
+  getPackageForModule: (
+    absolutePath: string,
+    observations?: ?ResolutionObservations,
+  ) => ?PackageForModule,
   nodeModulesPaths: ReadonlyArray<string>,
   preferNativePlatform: boolean,
   projectRoot: string,
   reporter: Reporter,
-  resolveAsset: ResolveAsset,
+  resolveAsset: (
+    dirPath: string,
+    assetName: string,
+    extension: string,
+    observations?: ?ResolutionObservations,
+  ) => ReturnType<ResolveAsset>,
   resolveRequest: ?CustomResolver,
+  schemeResolvers: Readonly<{[scheme: string]: CustomResolver}>,
   sourceExts: ReadonlyArray<string>,
+  unstable_allowVirtualModules: boolean,
+  unstable_applyBrowserSpecAfterExports: boolean,
   unstable_conditionNames: ReadonlyArray<string>,
   unstable_conditionsByPlatform: Readonly<{
     [platform: string]: ReadonlyArray<string>,
   }>,
   unstable_enablePackageExports: boolean,
   unstable_incrementalResolution: boolean,
+  unstable_resolveExportsFromPackageRoot: boolean,
 }>;
 
-export class ModuleResolver<TPackage extends Packageish> {
-  _options: Options<TPackage>;
+// Same shape for every record, to keep lookups monomorphic.
+function createObservations(): {...ResolutionObservations} {
+  return {existence: new Set(), content: new Set(), haste: null};
+}
+
+// Most resolutions never consult Haste, so the set is created on demand.
+function addHasteName(
+  observations: {...ResolutionObservations},
+  name: string,
+): void {
+  let names = observations.haste;
+  if (names == null) {
+    names = new Set<string>();
+    observations.haste = names;
+  }
+  names.add(name);
+}
+
+export class ModuleResolver {
+  _options: Options;
   // A module representing the project root, used as the origin when resolving `emptyModulePath`.
   _projectRootFakeModulePath: string;
   // An empty module, the result of resolving `emptyModulePath` from the project root.
   _cachedEmptyModule: ?BundlerResolution;
+  _isResolvingEmptyModule: boolean = false;
 
-  constructor(options: Options<TPackage>) {
+  constructor(options: Options) {
     this._options = options;
     const {projectRoot} = this._options;
     this._projectRootFakeModulePath = path.join(projectRoot, '_');
@@ -99,21 +116,34 @@ export class ModuleResolver<TPackage extends Packageish> {
   _getEmptyModule(): BundlerResolution {
     let emptyModule = this._cachedEmptyModule;
     if (!emptyModule) {
-      emptyModule = this.resolveDependency(
-        this._projectRootFakeModulePath,
-        {
-          data: {
-            asyncType: null,
-            isESMImport: false,
-            key: this._options.emptyModulePath,
-            locs: [],
+      const {emptyModulePath} = this._options;
+      if (this._isResolvingEmptyModule) {
+        throw new Error(
+          `\`resolver.emptyModulePath\` ('${emptyModulePath}') resolved to an ` +
+            'empty module. A custom `resolver.resolveRequest` must delegate ' +
+            'this specifier to `context.resolveRequest`, or resolve it to a file.',
+        );
+      }
+      this._isResolvingEmptyModule = true;
+      try {
+        emptyModule = this.resolveDependency(
+          this._projectRootFakeModulePath,
+          {
+            data: {
+              asyncType: null,
+              isESMImport: false,
+              key: emptyModulePath,
+              locs: [],
+            },
+            name: emptyModulePath,
           },
-          name: this._options.emptyModulePath,
-        },
-        false,
-        null,
-        /* resolverOptions */ {dev: false},
-      );
+          false,
+          null,
+          /* resolverOptions */ {dev: false},
+        );
+      } finally {
+        this._isResolvingEmptyModule = false;
+      }
       this._cachedEmptyModule = emptyModule;
     }
     return emptyModule;
@@ -126,63 +156,20 @@ export class ModuleResolver<TPackage extends Packageish> {
     platform: string | null,
     resolverOptions: ResolverInputOptions,
   ): BundlerResolution {
-    const {
-      assetExts,
-      disableHierarchicalLookup,
-      doesFileExist,
-      extraNodeModules,
-      fileSystemLookup,
-      mainFields,
-      nodeModulesPaths,
-      preferNativePlatform,
-      resolveAsset,
-      resolveRequest,
-      sourceExts,
-      unstable_conditionNames,
-      unstable_conditionsByPlatform,
-      unstable_enablePackageExports,
-      unstable_incrementalResolution,
-    } = this._options;
+    const observations = this._options.unstable_incrementalResolution
+      ? createObservations()
+      : null;
 
     try {
-      const result = Resolver.resolve(
-        createDefaultContext(
-          {
-            allowHaste,
-            assetExts,
-            customResolverOptions: resolverOptions.customResolverOptions ?? {},
-            dev: resolverOptions.dev,
-            disableHierarchicalLookup,
-            doesFileExist,
-            extraNodeModules,
-            fileSystemLookup,
-            getPackage: this._getPackage,
-            getPackageForModule: (absoluteModulePath: string) =>
-              this._getPackageForModule(absoluteModulePath),
-            isESMImport: dependency.data.isESMImport,
-            mainFields,
-            nodeModulesPaths,
-            originModulePath,
-            preferNativePlatform,
-            resolveAsset,
-            resolveHasteModule: (name: string) =>
-              this._options.getHasteModulePath(name, platform),
-            resolveHastePackage: (name: string) =>
-              this._options.getHastePackagePath(name, platform),
-            resolveRequest,
-            sourceExts,
-            unstable_conditionNames,
-            unstable_conditionsByPlatform,
-            unstable_enablePackageExports,
-            unstable_incrementalResolution,
-            unstable_logWarning: this._logWarning,
-          },
-          dependency,
-        ),
-        dependency.name,
+      const result = this._resolve(
+        originModulePath,
+        dependency,
+        allowHaste,
         platform,
+        resolverOptions,
+        observations,
       );
-      return this._getFileResolvedModule(result);
+      return this._getFileResolvedModule(result, observations);
     } catch (error) {
       if (error instanceof Resolver.FailedToResolvePathError) {
         const {candidates} = error;
@@ -215,7 +202,12 @@ export class ModuleResolver<TPackage extends Packageish> {
         const dirPaths = error.dirPaths;
         const extraPaths = error.extraPaths;
         const displayDirPaths = dirPaths
-          .filter((dirPath: string) => this._options.dirExists(dirPath))
+          .filter((dirPath: string) => {
+            // Report only the directories resolution actually considered -
+            // `resolveFromNodeModulesPath` gates candidates on this same test.
+            const lookupResult = this._options.fileSystemLookup(dirPath);
+            return lookupResult.exists && lookupResult.type === 'd';
+          })
           .map(dirPath => path.relative(this._options.projectRoot, dirPath))
           .concat(extraPaths);
 
@@ -240,57 +232,137 @@ export class ModuleResolver<TPackage extends Packageish> {
     }
   }
 
-  _getPackage = (packageJsonPath: string): ?PackageJson => {
-    try {
-      return this._options.packageCache.getPackage(packageJsonPath).read();
-    } catch (e) {
-      // Do nothing. The standard module cache does not trigger any error, but
-      // the ModuleGraph one does, if the module does not exist.
+  /**
+   * Resolves a dependency, recording what it observes into `observations` if
+   * given. Capabilities are bound to the record, so a custom resolver's
+   * lookups are recorded too.
+   */
+  _resolve(
+    originModulePath: string,
+    dependency: TransformResultDependency,
+    allowHaste: boolean,
+    platform: string | null,
+    resolverOptions: ResolverInputOptions,
+    observations: ?{...ResolutionObservations},
+  ): Resolution {
+    const {
+      assetExts,
+      disableHierarchicalLookup,
+      extraNodeModules,
+      fileSystemLookup,
+      getPackage,
+      getPackageForModule,
+      mainFields,
+      nodeModulesPaths,
+      preferNativePlatform,
+      resolveAsset,
+      resolveRequest,
+      schemeResolvers,
+      sourceExts,
+      unstable_applyBrowserSpecAfterExports,
+      unstable_conditionNames,
+      unstable_conditionsByPlatform,
+      unstable_enablePackageExports,
+      unstable_resolveExportsFromPackageRoot,
+    } = this._options;
+    const observeHasteName =
+      observations != null && this._options.isHasteEnabled
+        ? (name: string) => addHasteName(observations, name)
+        : null;
+
+    return Resolver.resolve(
+      {
+        allowHaste,
+        assetExts,
+        customResolverOptions: resolverOptions.customResolverOptions ?? {},
+        dependency,
+        dev: resolverOptions.dev,
+        disableHierarchicalLookup,
+        extraNodeModules,
+        fileSystemLookup:
+          observations == null
+            ? fileSystemLookup
+            : filePath => fileSystemLookup(filePath, observations),
+        getPackage:
+          observations == null
+            ? getPackage
+            : packageJsonPath => getPackage(packageJsonPath, observations),
+        getPackageForModule:
+          observations == null
+            ? getPackageForModule
+            : absolutePath => getPackageForModule(absolutePath, observations),
+        isESMImport: dependency.data.isESMImport,
+        mainFields,
+        nodeModulesPaths,
+        originModulePath,
+        preferNativePlatform,
+        resolveAsset:
+          observations == null
+            ? resolveAsset
+            : (dirPath, assetName, extension) =>
+                resolveAsset(dirPath, assetName, extension, observations),
+        // Recorded by name, found or not: lookups fall back across platforms
+        resolveHasteModule: (name: string) => {
+          observeHasteName?.(name);
+          return this._options.getHasteModulePath(name, platform);
+        },
+        resolveHastePackage: (name: string) => {
+          observeHasteName?.(name);
+          return this._options.getHastePackagePath(name, platform);
+        },
+        resolveRequest,
+        schemeResolvers,
+        sourceExts,
+        unstable_applyBrowserSpecAfterExports,
+        unstable_conditionNames,
+        unstable_conditionsByPlatform,
+        unstable_enablePackageExports,
+        unstable_resolveExportsFromPackageRoot,
+        unstable_logWarning: this._logWarning,
+      },
+      dependency.name,
+      platform,
+    );
+  }
+
+  _getSideEffectsFields(
+    filePath: string,
+    observations: ?ResolutionObservations,
+  ): {
+    sideEffects?: boolean | ReadonlyArray<string>,
+    sideEffectsRoot?: string,
+  } {
+    if (!this._options.collectPackageSideEffects) {
+      return {};
     }
-
-    return null;
-  };
-
-  _getPackageForModule = (absolutePath: string): ?PackageForModule => {
-    let result;
-
-    try {
-      result = this._options.packageCache.getPackageOf(absolutePath);
-    } catch (e) {
-      // Do nothing. The standard module cache does not trigger any error, but
-      // the ModuleGraph one does, if the module does not exist.
+    const pkg = this._options.getPackageForModule(filePath, observations);
+    if (pkg?.packageJson.sideEffects == null) {
+      return {};
     }
-
-    return result != null
-      ? {
-          packageJson: result.pkg.read(),
-          packageRelativePath: result.packageRelativePath,
-          rootPath: path.dirname(result.pkg.path),
-        }
-      : null;
-  };
+    return {
+      sideEffects: pkg.packageJson.sideEffects,
+      sideEffectsRoot: pkg.rootPath,
+    };
+  }
 
   /**
    * TODO: Return Resolution instead of coercing to BundlerResolution here
    */
-  _getFileResolvedModule(resolution: Resolution): BundlerResolution {
+  _getFileResolvedModule(
+    resolution: Resolution,
+    observations: ?{...ResolutionObservations},
+  ): BundlerResolution {
     switch (resolution.type) {
       case 'sourceFile': {
-        const packageForModule = this._getPackageForModule(resolution.filePath);
-        const sideEffects = packageForModule?.packageJson.sideEffects;
-        const sideEffectsFields: {
-          sideEffects?: boolean | ReadonlyArray<string>,
-          sideEffectsRoot?: string,
-        } = {};
-        if (sideEffects != null) {
-          sideEffectsFields.sideEffects = sideEffects;
-          if (packageForModule?.rootPath != null) {
-            sideEffectsFields.sideEffectsRoot = packageForModule.rootPath;
-          }
+        if (observations == null && !this._options.collectPackageSideEffects) {
+          return resolution;
         }
         return {
           ...resolution,
-          ...sideEffectsFields,
+          ...this._getSideEffectsFields(resolution.filePath, observations),
+          ...(observations != null
+            ? {unstable_observations: observations}
+            : null),
         };
       }
       case 'assetFiles':
@@ -298,25 +370,64 @@ export class ModuleResolver<TPackage extends Packageish> {
         // not just an arbitrary item!
         const arbitrary = getArrayLowestItem(resolution.filePaths);
         invariant(arbitrary != null, 'invalid asset resolution');
-        const packageForModule = this._getPackageForModule(arbitrary);
-        const sideEffects = packageForModule?.packageJson.sideEffects;
-        const sideEffectsFields: {
-          sideEffects?: boolean | ReadonlyArray<string>,
-          sideEffectsRoot?: string,
-        } = {};
-        if (sideEffects != null) {
-          sideEffectsFields.sideEffects = sideEffects;
-          if (packageForModule?.rootPath != null) {
-            sideEffectsFields.sideEffectsRoot = packageForModule.rootPath;
-          }
-        }
         return {
           filePath: arbitrary,
           type: 'sourceFile',
-          ...sideEffectsFields,
+          ...this._getSideEffectsFields(arbitrary, observations),
+          ...(observations != null
+            ? {unstable_observations: observations}
+            : null),
         };
       case 'empty':
-        return this._getEmptyModule();
+        const emptyModule = this._getEmptyModule();
+        if (observations == null) {
+          return emptyModule;
+        }
+        // The empty module's resolution is cached, so merge in what it observed.
+        // `metro-resolver` doesn't consult Haste for it, but a custom resolver
+        // may.
+        const emptyObservations = emptyModule.unstable_observations;
+        if (emptyObservations != null) {
+          for (const canonicalPath of emptyObservations.existence) {
+            observations.existence.add(canonicalPath);
+          }
+          for (const canonicalPath of emptyObservations.content) {
+            observations.content.add(canonicalPath);
+          }
+          for (const name of emptyObservations.haste ?? []) {
+            addHasteName(observations, name);
+          }
+        }
+        return {...emptyModule, unstable_observations: observations};
+      case 'virtualModule':
+        if (!this._options.unstable_allowVirtualModules) {
+          throw new Error(
+            'Virtual modules are not enabled. Set ' +
+              '`resolver.unstable_allowVirtualModules` to `true` in your ' +
+              'Metro config to enable them.',
+          );
+        }
+        // A module with no base needs its dependencies resolved with a null
+        // `originModulePath`, which `ResolutionContext` does not allow yet.
+        // Lifting this is a breaking change to the resolver contract.
+        const {virtualPath} = resolution;
+        invariant(
+          virtualPath != null,
+          'Virtual modules without a virtualPath are not yet supported.',
+        );
+        const source =
+          typeof resolution.source === 'string'
+            ? Buffer.from(resolution.source, 'utf8')
+            : resolution.source;
+        const virtualModule = {
+          type: 'virtualModule' as const,
+          filePath: deriveVirtualModulePath(virtualPath),
+          source,
+          sha1: crypto.createHash('sha1').update(source).digest('hex'),
+        };
+        return observations == null
+          ? virtualModule
+          : {...virtualModule, unstable_observations: observations};
       default:
         resolution.type as empty;
         throw new Error('invalid type');
@@ -372,7 +483,7 @@ export class UnableToResolveError extends Error {
   /**
    * Fixed type field in common with other Metro build errors.
    */
-  +type: 'UnableToResolveError' = 'UnableToResolveError';
+  readonly type: 'UnableToResolveError' = 'UnableToResolveError';
 
   constructor(
     originModulePath: string,
@@ -446,6 +557,11 @@ function refineDependencyLocation(
   // Note that module names may not always be found in the source code verbatim,
   // whether because of escaping or because of exotic dependency APIs.
   for (let line = loc.end.line - 1; line >= loc.start.line - 1; line--) {
+    // The error occurred in code that was added by a transform, then it
+    // won't be present in the original source code.
+    if (lines[line] == null) {
+      continue;
+    }
     const maxColumn =
       line === loc.end.line ? loc.end.column + 2 : lines[line].length;
     const minColumn = line === loc.start.line ? loc.start.column - 1 : 0;

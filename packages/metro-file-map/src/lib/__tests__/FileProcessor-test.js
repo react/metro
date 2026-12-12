@@ -17,7 +17,9 @@ import type {
 } from '../../flow-types';
 
 import H from '../../constants';
-import path from 'path';
+import DependencyPlugin from '../../plugins/DependencyPlugin';
+import HastePlugin from '../../plugins/HastePlugin';
+import path from 'node:path';
 
 const MockJestWorker = jest.fn().mockImplementation(() => ({
   processFile: async () => ({}),
@@ -27,7 +29,7 @@ const mockWorkerFn = jest.fn().mockReturnValue({});
 
 // Convenience function to write paths with posix separators but convert them
 // to system separators
-const p: string => string = filePath =>
+const p: (filePath: string) => string = filePath =>
   process.platform === 'win32'
     ? filePath.replace(/\//g, '\\').replace(/^\\/, 'C:\\')
     : filePath;
@@ -52,7 +54,7 @@ describe('processBatch', () => {
       setup: () => {},
       processFile: mockWorkerFn,
       Worker: class {
-        processFile: WorkerMessage => WorkerMetadata = mockWorkerFn;
+        processFile: (message: WorkerMessage) => WorkerMetadata = mockWorkerFn;
       },
     }));
     FileProcessor = require('../FileProcessor').FileProcessor;
@@ -223,6 +225,246 @@ describe('processBatch', () => {
     );
   });
 
+  test('lazy plugins are not run on a batch, and their filter is not consulted', async () => {
+    const eagerFilter = jest.fn().mockReturnValue(true);
+    const lazyFilter = jest.fn().mockReturnValue(true);
+
+    const processor = new FileProcessor({
+      ...defaultOptions,
+      pluginWorkers: [
+        {
+          worker: {modulePath: 'mock-lazy-plugin', setupArgs: {}},
+          filter: lazyFilter,
+          lazy: true,
+        },
+        {
+          worker: {modulePath: 'mock-eager-plugin', setupArgs: {}},
+          filter: eagerFilter,
+        },
+      ],
+    });
+
+    await processor.processBatch(
+      [[p('src/package.json'), [123, 234, 0, null, 0, null]]],
+      {computeSha1: false, maybeReturnContent: false},
+    );
+
+    expect(mockWorkerFn).toHaveBeenCalledTimes(1);
+    expect(mockWorkerFn).toHaveBeenCalledWith(
+      expect.objectContaining({pluginsToRun: [1]}),
+    );
+    expect(lazyFilter).not.toHaveBeenCalled();
+  });
+
+  test('a file matched only by a lazy plugin is not processed', async () => {
+    const processor = new FileProcessor({
+      ...defaultOptions,
+      pluginWorkers: [
+        {
+          worker: {modulePath: 'mock-lazy-plugin', setupArgs: {}},
+          filter: () => true,
+          lazy: true,
+        },
+      ],
+    });
+
+    await processor.processBatch(
+      [[p('src/package.json'), [123, 234, 0, null, 0, null]]],
+      {computeSha1: false, maybeReturnContent: false},
+    );
+
+    expect(mockWorkerFn).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['no plugins', [] as ReadonlyArray<FileMapPluginWorker>],
+    [
+      'only lazy plugins',
+      [
+        {
+          worker: {modulePath: 'mock-lazy-plugin', setupArgs: {}},
+          filter: () => true,
+          lazy: true,
+        },
+      ],
+    ],
+  ])(
+    'skips the per-file pass without a SHA-1 to compute and with %s',
+    async (_, pluginWorkers) => {
+      const readKeys: Array<string | symbol> = [];
+      const fileMetadata = new Proxy<FileMetadata>(
+        [123, 234, 0, null, 0, null],
+        {
+          get(target, key, receiver) {
+            readKeys.push(key);
+            return Reflect.get(target, key, receiver);
+          },
+        },
+      );
+      const processor = new FileProcessor({...defaultOptions, pluginWorkers});
+
+      await processor.processBatch([[p('src/index.js'), fileMetadata]], {
+        computeSha1: false,
+        maybeReturnContent: false,
+      });
+
+      expect(readKeys).toEqual([]);
+    },
+  );
+
+  describe('node_modules files', () => {
+    const nodeModulesFiles = (): Array<[string, FileMetadata]> => [
+      [p('node_modules/pkg/index.js'), [123, 234, 0, null, 0, null]],
+      [p('node_modules/pkg/package.json'), [123, 234, 0, null, 0, null]],
+    ];
+
+    test.each([[false], [true]])(
+      'a plugin whose filter accepts them runs on them (computeSha1: %s)',
+      async computeSha1 => {
+        const processor = new FileProcessor({
+          ...defaultOptions,
+          pluginWorkers: [
+            {
+              worker: {modulePath: 'mock-plugin', setupArgs: {}},
+              filter: ({isNodeModules}) => isNodeModules,
+            },
+          ],
+        });
+
+        await processor.processBatch(nodeModulesFiles(), {
+          computeSha1,
+          maybeReturnContent: false,
+        });
+
+        expect(mockWorkerFn).toHaveBeenCalledTimes(2);
+        expect(mockWorkerFn).toHaveBeenCalledWith({
+          computeSha1,
+          filePath: p('/root/node_modules/pkg/index.js'),
+          maybeReturnContent: false,
+          pluginsToRun: [0],
+          returnStats: false,
+        });
+      },
+    );
+
+    test('a plugin whose filter accepts them runs in band too', () => {
+      const processor = new FileProcessor({
+        ...defaultOptions,
+        pluginWorkers: [
+          {
+            worker: {modulePath: 'mock-plugin', setupArgs: {}},
+            filter: () => true,
+          },
+        ],
+      });
+      const metadata: FileMetadata = [123, 234, 0, 'existing-sha1', 0];
+      mockWorkerFn.mockReturnValueOnce({pluginData: ['data']});
+
+      expect(
+        processor.processRegularFile(p('node_modules/pkg/index.js'), metadata, {
+          computeSha1: false,
+          maybeReturnContent: false,
+        }),
+      ).toEqual({content: undefined});
+      expect(metadata[H.PLUGINDATA]).toBe('data');
+    });
+
+    test('built-in plugins only run on them when a SHA-1 is needed', async () => {
+      const pluginWorkers = [
+        new HastePlugin({
+          enableHastePackages: true,
+          failValidationOnConflicts: false,
+          hasteImplModulePath: require.resolve('../../__tests__/haste_impl.js'),
+          platforms: new Set(),
+          rootDir: defaultOptions.rootDir,
+        }).getWorker(),
+        new DependencyPlugin({
+          computeDependencies: true,
+          dependencyExtractor: null,
+        }).getWorker(),
+      ];
+      const processor = new FileProcessor({...defaultOptions, pluginWorkers});
+
+      await processor.processBatch(nodeModulesFiles(), {
+        computeSha1: false,
+        maybeReturnContent: false,
+      });
+      expect(mockWorkerFn).not.toHaveBeenCalled();
+
+      await processor.processBatch(nodeModulesFiles(), {
+        computeSha1: true,
+        maybeReturnContent: false,
+      });
+      expect(mockWorkerFn).toHaveBeenCalledTimes(2);
+      expect(mockWorkerFn).toHaveBeenCalledWith({
+        computeSha1: true,
+        filePath: p('/root/node_modules/pkg/package.json'),
+        maybeReturnContent: false,
+        pluginsToRun: [],
+        returnStats: false,
+      });
+    });
+  });
+
+  describe('processFileForPlugin', () => {
+    const pluginWorkers = [
+      {
+        worker: {modulePath: 'mock-eager-plugin', setupArgs: {}},
+        filter: () => true,
+      },
+      {
+        worker: {modulePath: 'mock-lazy-plugin', setupArgs: {}},
+        // On-demand processing does not consult the filter
+        filter: () => false,
+        lazy: true,
+      },
+    ];
+
+    test('runs only that plugin, in band, and stores its data', () => {
+      const processor = new FileProcessor({...defaultOptions, pluginWorkers});
+      const metadata: FileMetadata = [123, 234, 0, null, 0, 'eager data'];
+      mockWorkerFn.mockReturnValueOnce({pluginData: [{name: 'pkg'}]});
+
+      // A file in node_modules, which batch processing never runs plugins on
+      const absolutePath = p('/root/node_modules/pkg/package.json');
+      expect(processor.processFileForPlugin(absolutePath, metadata, 1)).toEqual(
+        {name: 'pkg'},
+      );
+
+      expect(mockWorkerFn).toHaveBeenCalledTimes(1);
+      expect(mockWorkerFn).toHaveBeenCalledWith({
+        computeSha1: false,
+        filePath: absolutePath,
+        maybeReturnContent: false,
+        pluginsToRun: [1],
+        returnStats: false,
+      });
+      expect(MockJestWorker).not.toHaveBeenCalled();
+      // Only this plugin's slot is written. In particular the file is not
+      // marked visited, since the other workers have not seen it.
+      expect(metadata).toEqual([
+        123,
+        234,
+        0,
+        null,
+        0,
+        'eager data',
+        {name: 'pkg'},
+      ]);
+    });
+
+    test('stores null when the worker returns nothing', () => {
+      const processor = new FileProcessor({...defaultOptions, pluginWorkers});
+      const metadata: FileMetadata = [123, 234, 0, null, 0, null];
+      mockWorkerFn.mockReturnValueOnce({pluginData: [undefined]});
+
+      expect(
+        processor.processFileForPlugin(p('/root/package.json'), metadata, 1),
+      ).toBe(null);
+      expect(metadata[H.PLUGINDATA + 1]).toBe(null);
+    });
+  });
+
   test('worker reply plugin data is mapped to correct fileMetadata indices', async () => {
     const mockFilter1 = jest.fn().mockReturnValue(true);
     const mockFilter2 = jest.fn().mockReturnValue(false);
@@ -347,13 +589,15 @@ describe('processBatch', () => {
 describe('processRegularFile', () => {
   let FileProcessor;
   const mockReadFileSync = jest.fn();
+  const mockStatSync = jest.fn();
 
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
     jest.unmock('../../worker.js');
-    jest.mock('fs', () => ({
+    jest.mock('node:fs', () => ({
       readFileSync: mockReadFileSync,
+      statSync: mockStatSync,
     }));
     FileProcessor = require('../FileProcessor').FileProcessor;
   });
@@ -381,6 +625,29 @@ describe('processRegularFile', () => {
     });
 
     expect(metadata[H.SHA1]).toMatch(/^[a-f0-9]{40}$/);
+    // A known modified time is kept
+    expect(mockStatSync).not.toHaveBeenCalled();
+    expect(metadata[H.MTIME]).toBe(123);
+  });
+
+  test('records the stats of a file crawled without them', () => {
+    const processor = new FileProcessor(defaultOptions);
+    const metadata: FileMetadata = [null, null, 0, null, 0, null];
+
+    mockReadFileSync.mockReturnValue(Buffer.from('hello world'));
+    mockStatSync.mockReturnValue({mtime: new Date(1700000000000), size: 11});
+
+    processor.processRegularFile('file.js', metadata, {
+      computeSha1: true,
+      maybeReturnContent: false,
+    });
+
+    expect(mockStatSync).toHaveBeenCalledWith(
+      path.resolve(defaultOptions.rootDir, 'file.js'),
+    );
+    expect(metadata[H.SHA1]).toMatch(/^[a-f0-9]{40}$/);
+    expect(metadata[H.MTIME]).toBe(1700000000000);
+    expect(metadata[H.SIZE]).toBe(11);
   });
 });
 

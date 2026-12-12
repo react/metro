@@ -9,13 +9,17 @@
  * @oncall react_native
  */
 
+import type {
+  CanonicalPath,
+  ReadonlyFileSystemChanges,
+} from '../../../flow-types';
 import type HasteMapType from '../../HastePlugin';
 
 let mockPathModule;
-jest.mock('path', () => mockPathModule);
+jest.mock('node:path', () => mockPathModule);
 
 describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
-  const p: string => string = filePath =>
+  const p: (filePath: string) => string = filePath =>
     platform === 'win32'
       ? filePath.replace(/\//g, '\\').replace(/^\\/, 'C:\\')
       : filePath;
@@ -78,6 +82,9 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
         ]),
         lookup: jest.fn(),
       },
+      getOrComputeFileData: () => {
+        throw new Error('Not implemented');
+      },
       pluginState: null,
     };
     await hasteMap.initialize(initialState);
@@ -88,15 +95,24 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
     expect(hasteMap.getModule('NameForFoo')).toEqual(p('/root/project/Foo.js'));
   });
 
-  describe('onRemovedFile', () => {
+  describe('remove file', () => {
     let hasteMap: HasteMapType;
+    let removeFile: (path: CanonicalPath, name: ?string) => void;
 
     beforeEach(async () => {
       hasteMap = new HasteMap(opts);
+      removeFile = (canonicalPath, name) => {
+        hasteMap.onChanged(
+          makeChanges({added: [], removed: [[canonicalPath, name]]}),
+        );
+      };
       await hasteMap.initialize({
         files: {
           fileIterator: jest.fn().mockReturnValue(INITIAL_FILES),
           lookup: jest.fn(),
+        },
+        getOrComputeFileData: () => {
+          throw new Error('Not implemented');
         },
         pluginState: null,
       });
@@ -104,7 +120,7 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
 
     test('removes a module, without affecting others', () => {
       expect(hasteMap.getModule('NameForFoo')).not.toBeNull();
-      hasteMap.onRemovedFile(p('project/Foo.js'), 'NameForFoo');
+      removeFile(p('project/Foo.js'), 'NameForFoo');
       expect(hasteMap.getModule('NameForFoo')).toBeNull();
       expect(hasteMap.getModule('Bar')).not.toBeNull();
     });
@@ -113,14 +129,14 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
       expect(() => hasteMap.getModule('Duplicate')).toThrow(
         DuplicateHasteCandidatesError,
       );
-      hasteMap.onRemovedFile(p('project/Duplicate.js'), 'Duplicate');
+      removeFile(p('project/Duplicate.js'), 'Duplicate');
       expect(hasteMap.getModule('Duplicate')).toBe(
         p('/root/project/other/Duplicate.js'),
       );
     });
   });
 
-  describe('bulkUpdate', () => {
+  describe('onChanged', () => {
     let hasteMap: HasteMapType;
 
     beforeEach(async () => {
@@ -130,31 +146,29 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
           fileIterator: jest.fn().mockReturnValue(INITIAL_FILES),
           lookup: jest.fn(),
         },
+        getOrComputeFileData: () => {
+          throw new Error('Not implemented');
+        },
         pluginState: null,
       });
-    });
-
-    test('removes a module, without affecting others', () => {
-      expect(hasteMap.getModule('NameForFoo')).not.toBeNull();
-      hasteMap.onRemovedFile(p('project/Foo.js'), 'NameForFoo');
-      expect(hasteMap.getModule('NameForFoo')).toBeNull();
-      expect(hasteMap.getModule('Bar')).not.toBeNull();
     });
 
     test('fixes duplicates, adds and removes modules', () => {
       expect(() => hasteMap.getModule('Duplicate')).toThrow(
         DuplicateHasteCandidatesError,
       );
-      hasteMap.bulkUpdate({
-        removed: [
-          [p('project/Duplicate.js'), 'Duplicate'],
-          [p('project/Foo.js'), 'NameForFoo'],
-        ],
-        addedOrModified: [
-          [p('project/Baz.js'), 'Baz'], // New
-          [p('project/other/Bar.js'), 'Bar'], // New duplicate
-        ],
-      });
+      hasteMap.onChanged(
+        makeChanges({
+          added: [
+            [p('project/Baz.js'), 'Baz'], // New
+            [p('project/other/Bar.js'), 'Bar'], // New duplicate
+          ],
+          removed: [
+            [p('project/Duplicate.js'), 'Duplicate'],
+            [p('project/Foo.js'), 'NameForFoo'],
+          ],
+        }),
+      );
       expect(hasteMap.getModule('Duplicate')).toBe(
         p('/root/project/other/Duplicate.js'),
       );
@@ -164,38 +178,72 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
         DuplicateHasteCandidatesError,
       );
     });
+
+    test('reports the names that were bound and unbound', () => {
+      expect(
+        hasteMap.onChanged(
+          makeChanges({
+            added: [
+              [p('project/Baz.js'), 'Baz'],
+              [p('project/other/Bar.js'), 'Bar'],
+              [p('project/NotHaste.js'), null],
+            ],
+            removed: [
+              [p('project/Duplicate.js'), 'Duplicate'],
+              [p('project/Foo.js'), 'NameForFoo'],
+            ],
+          }),
+        ),
+      ).toEqual({
+        changedNames: new Set(['Baz', 'Bar', 'Duplicate', 'NameForFoo']),
+      });
+    });
+
+    test('reports nothing when no file with a name was added or removed', () => {
+      expect(
+        hasteMap.onChanged(
+          makeChanges({
+            added: [[p('project/NotHaste.js'), null]],
+            removed: [[p('project/AlsoNotHaste.js'), null]],
+          }),
+        ),
+      ).toBeUndefined();
+    });
   });
 
   describe('getModuleNameByPath', () => {
     let hasteMap: HasteMapType;
-    let lookup;
+    let getOrComputeFileData;
 
     beforeEach(async () => {
       hasteMap = new HasteMap(opts);
-      lookup = jest.fn().mockReturnValue(null);
+      getOrComputeFileData = jest.fn().mockReturnValue(null);
 
       await hasteMap.initialize({
         files: {
           fileIterator: jest.fn().mockReturnValue(INITIAL_FILES),
-          lookup,
+          lookup: jest.fn(),
         },
+        getOrComputeFileData,
         pluginState: null,
       });
     });
 
     test('returns the correct module name', () => {
-      lookup.mockImplementation(
+      getOrComputeFileData.mockImplementation(
         filePath =>
           ({
             [p('/root/Foo.js')]: {
               exists: true,
               type: 'f',
-              pluginData: 'Foo' as ?string,
+              realPath: p('/root/Foo.js'),
+              data: 'Foo' as ?string,
             },
             [p('/root/not-haste.js')]: {
               exists: true,
               type: 'f',
-              pluginData: null as ?string,
+              realPath: p('/root/not-haste.js'),
+              data: null as ?string,
             },
           })[filePath] ?? {exists: false},
       );
@@ -205,3 +253,19 @@ describe.each([['win32'], ['posix']])('HastePlugin on %s', platform => {
     });
   });
 });
+
+function makeChanges({
+  added,
+  removed,
+}: Readonly<{
+  added: ReadonlyArray<[CanonicalPath, ?string]>,
+  removed: ReadonlyArray<[CanonicalPath, ?string]>,
+}>): ReadonlyFileSystemChanges<?string> {
+  return {
+    addedFiles: new Map(added),
+    removedFiles: new Map(removed),
+    modifiedFiles: new Map(),
+    addedDirectories: new Set(),
+    removedDirectories: new Set(),
+  };
+}

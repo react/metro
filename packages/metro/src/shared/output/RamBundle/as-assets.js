@@ -19,8 +19,8 @@ import buildSourcemapWithMetadata from './buildSourcemapWithMetadata';
 import MAGIC_RAM_BUNDLE_NUMBER from './magic-number';
 import {joinModules} from './util';
 import writeSourceMap from './write-sourcemap';
-import {promises as fsPromises} from 'fs';
-import path from 'path';
+import {promises as fsPromises} from 'node:fs';
+import path from 'node:path';
 
 // must not start with a dot, as that won't go into the apk
 const MAGIC_RAM_BUNDLE_FILENAME = 'UNBUNDLE';
@@ -29,7 +29,7 @@ const MODULES_DIR = 'js-modules';
 /**
  * Saves all JS modules of an app as single files
  * The startup code (prelude, polyfills etc.) are written to the file
- * designated by the `bundleOuput` option.
+ * designated by the `bundleOutput` option.
  * All other modules go into a 'js-modules' folder that in the same parent
  * directory as the startup file.
  */
@@ -67,15 +67,9 @@ export default function saveAsAssets(
   if (sourcemapOutput) {
     const sourceMap = buildSourcemapWithMetadata({
       fixWrapperOffset: true,
-      lazyModules: lazyModules.concat<
-        ModuleTransportLike,
-        ModuleTransportLike,
-      >(),
+      lazyModules: lazyModules.concat<ModuleTransportLike>(),
       moduleGroups: null,
-      startupModules: startupModules.concat<
-        ModuleTransportLike,
-        ModuleTransportLike,
-      >(),
+      startupModules: startupModules.concat<ModuleTransportLike>(),
     });
     if (sourcemapSourcesRoot != null) {
       relativizeSourceMapInline(sourceMap, sourcemapSourcesRoot);
@@ -99,7 +93,7 @@ function createDir(dirName: string): Promise<void> {
 function writeModuleFile(
   module: ModuleTransportLike,
   modulesDir: string,
-  encoding: void | 'ascii' | 'utf16le' | 'utf8',
+  encoding?: 'ascii' | 'utf16le' | 'utf8',
 ): Promise<unknown> {
   const {code, id} = module;
   return writeFile(path.join(modulesDir, id + '.js'), code, encoding);
@@ -108,7 +102,7 @@ function writeModuleFile(
 function writeModules(
   modules: ReadonlyArray<ModuleTransportLike>,
   modulesDir: string,
-  encoding: void | 'ascii' | 'utf16le' | 'utf8',
+  encoding?: 'ascii' | 'utf16le' | 'utf8',
 ): Promise<Array<unknown>> {
   const writeFiles = modules.map(
     (module: ModuleTransportLike): Promise<unknown> =>

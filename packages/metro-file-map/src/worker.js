@@ -23,29 +23,41 @@ import type {
 
 'use strict';
 
-const {createHash} = require('crypto');
-const fs = require('graceful-fs');
+const {createHash} = require('node:crypto');
+const fs = require('node:fs');
 
 function sha1hex(content /*: string | Buffer */) /*: string */ {
   return createHash('sha1').update(content).digest('hex');
 }
 
 class Worker {
-  #plugins /*: ReadonlyArray<MetadataWorker> */;
+  // prettier-ignore
+  #plugins /*: ReadonlyArray<MetadataWorker> */ = [];
 
   constructor({plugins = []} /*: WorkerSetupArgs */) {
     this.#plugins = plugins.map(({modulePath, setupArgs}) => {
       // $FlowFixMe[unsupported-syntax] - dynamic require
-      const PluginWorker = require(modulePath);
+      const mod = require(modulePath);
+      const PluginWorker =
+        mod.__esModule === true && 'default' in mod ? mod.default : mod;
       return new PluginWorker(setupArgs);
     });
   }
 
   processFile(data /*: WorkerMessage */) /*: WorkerMetadata */ {
-    let content /*: ?Buffer */;
-    let sha1 /*: WorkerMetadata['sha1'] */;
+    let content;
+    let sha1;
+    let stats;
 
-    const {computeSha1, filePath, pluginsToRun} = data;
+    const {computeSha1, filePath, pluginsToRun, returnStats} = data;
+
+    // Stat before deriving anything, so that the recorded mtime is never newer
+    // than the content the data was derived from. `getTime()` truncates to
+    // whole milliseconds, as the crawler's mtimes are.
+    if (returnStats) {
+      const {mtime, size} = fs.statSync(filePath);
+      stats = {mtime: mtime.getTime(), size};
+    }
 
     const getContent = () /*: Buffer */ => {
       if (content == null) {
@@ -66,8 +78,8 @@ class Worker {
     }
 
     return content && data.maybeReturnContent
-      ? {content, pluginData, sha1}
-      : {pluginData, sha1};
+      ? {content, pluginData, sha1, stats}
+      : {pluginData, sha1, stats};
   }
 }
 

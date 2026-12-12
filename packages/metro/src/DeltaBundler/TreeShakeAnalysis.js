@@ -20,15 +20,81 @@ import type {Module, ReadOnlyGraph, ResolvedDependency} from './types';
 import {isResolvedDependency} from '../lib/isResolvedDependency';
 
 export type UsedExports =
-  | {type: 'all'}
-  | {type: 'named', names: Set<string>}
-  | {type: 'none'};
+  {type: 'all'} | {type: 'named', names: Set<string>} | {type: 'none'};
 
 export type UsedExportsMap = Map<string, UsedExports>;
 export type ReexportDemandMap = Map<
   string,
   {[sourceLiteral: string]: ReadonlyArray<string>},
 >;
+
+const EMPTY_EXPORT_NAMES: ReadonlySet<string> = new Set<string>();
+
+// Iterative Tarjan traversal: long import chains must not exhaust the stack.
+// Include CommonJS edges too, since require() can re-enter an ESM factory.
+export function getCyclicModules(graph: ReadOnlyGraph<>): Set<string> {
+  const cyclic = new Set<string>();
+  const indices = new Map<string, number>();
+  const active = new Set<string>();
+  const componentStack: Array<string> = [];
+  function enter(module: Module<>) {
+    const index = indices.size;
+    indices.set(module.path, index);
+    active.add(module.path);
+    componentStack.push(module.path);
+    return {module, index, low: index, edges: module.dependencies.values()};
+  }
+
+  for (const root of graph.dependencies.values()) {
+    if (indices.has(root.path)) {
+      continue;
+    }
+    const stack = [enter(root)];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      const edge = frame.edges.next();
+      if (edge.done !== true) {
+        if (!isResolvedDependency(edge.value)) {
+          continue;
+        }
+        const target = edge.value.absolutePath;
+        const index = indices.get(target);
+        if (index == null) {
+          const child = graph.dependencies.get(target);
+          if (child != null) {
+            stack.push(enter(child));
+          }
+        } else if (active.has(target)) {
+          frame.low = Math.min(frame.low, index);
+          if (target === frame.module.path) {
+            cyclic.add(target);
+          }
+        }
+        continue;
+      }
+      stack.pop();
+      const parent = stack[stack.length - 1];
+      if (parent != null) {
+        parent.low = Math.min(parent.low, frame.low);
+      }
+      if (frame.low === frame.index) {
+        const rootPath = frame.module.path;
+        while (componentStack[componentStack.length - 1] !== rootPath) {
+          const member = componentStack.pop();
+          if (member == null) {
+            throw new Error('Missing module in import cycle');
+          }
+          active.delete(member);
+          cyclic.add(member);
+          cyclic.add(rootPath);
+        }
+        componentStack.pop();
+        active.delete(rootPath);
+      }
+    }
+  }
+  return cyclic;
+}
 
 /**
  * Compute the set of used exports per module and the set of modules that can
@@ -47,10 +113,11 @@ export function analyzeAndEliminate(
 ): {usedExports: UsedExportsMap, eliminable: Set<string>} {
   const liveModules: Set<string> = new Set(graph.dependencies.keys());
   const allEliminable: Set<string> = new Set();
+  const providers: ProviderCache = new Map();
   let result: ?{usedExports: UsedExportsMap, eliminable: Set<string>} = null;
 
   while (result == null) {
-    const usedExports = computeUsedExports(graph, liveModules);
+    const usedExports = computeUsedExports(graph, liveModules, providers);
     const newlyEliminable = findEliminable(
       graph,
       usedExports,
@@ -77,7 +144,7 @@ export function analyzeAndEliminate(
 }
 
 /**
- * Build the `eliminatedReexportSources` map for a single module.
+ * Build the eliminated static ESM source map for a single module.
  *
  * Maps source literal strings (as they appear in `export { x } from 'HERE'`)
  * to `true` if every resolved target for that literal was eliminated.
@@ -89,11 +156,13 @@ export function getEliminatedReexportSources(
   module: Module<>,
   eliminable: Set<string>,
 ): {[sourceLiteral: string]: true} {
-  const result: {[sourceLiteral: string]: true} = {};
   const seenNames: Map<string, {allEliminated: boolean}> = new Map();
 
   for (const [, dep] of module.dependencies) {
-    if (!dep.data.data.reexportBindings?.length) {
+    if (
+      !dep.data.data.reexportBindings?.length &&
+      !dep.data.data.importBindings?.length
+    ) {
       continue;
     }
     const name = dep.data.name;
@@ -107,13 +176,11 @@ export function getEliminatedReexportSources(
     }
   }
 
-  for (const [name, info] of seenNames) {
-    if (info.allEliminated) {
-      // $FlowFixMe[prop-missing]
-      result[name] = true;
-    }
-  }
-  return result;
+  return Object.fromEntries(
+    [...seenNames]
+      .filter(([, info]) => info.allEliminated)
+      .map(([name]) => [name, true]),
+  );
 }
 
 export function computeReexportDemand(
@@ -121,92 +188,103 @@ export function computeReexportDemand(
   usedExports: UsedExportsMap,
 ): ReexportDemandMap {
   const demandByModule: ReexportDemandMap = new Map();
+  const providers: ProviderCache = new Map();
 
   for (const [modulePath, moduleUsed] of usedExports) {
     if (moduleUsed.type !== 'named') {
       continue;
     }
     const module = graph.dependencies.get(modulePath);
-    const moduleSyntax = module?.moduleSyntax;
-    if (
-      module == null ||
-      moduleSyntax == null ||
-      moduleSyntax.isESModule !== true
-    ) {
+    if (module == null) {
       continue;
     }
 
-    const starSources = moduleSyntax.exports
-      .filter(binding => binding.type === 'reExportAll')
-      .map(binding => binding.source);
-    if (starSources.length === 0) {
-      continue;
-    }
-
-    const explicitlyExportedNames = new Set(moduleSyntax.directExportNames);
-    for (const binding of moduleSyntax.exports) {
-      if (binding.type === 'reExportNamed') {
-        explicitlyExportedNames.add(binding.as);
-      }
-    }
-
-    const pendingNames = [...moduleUsed.names].filter(
-      name => name !== 'default' && !explicitlyExportedNames.has(name),
-    );
-    if (pendingNames.length === 0) {
-      continue;
-    }
-
-    const localDemand: Map<string, Set<string>> = new Map();
-    for (const name of pendingNames) {
-      const providerSource = findUnambiguousStarProvider(
-        graph,
-        module,
-        starSources,
-        name,
+    const demand = getStarDemand(graph, module, moduleUsed.names, providers);
+    if (demand != null && demand.size > 0) {
+      demandByModule.set(
+        modulePath,
+        Object.fromEntries(
+          [...demand].map(([source, names]) => [source, [...names].sort()]),
+        ),
       );
-      if (providerSource != null) {
-        const existing = localDemand.get(providerSource);
-        if (existing != null) {
-          existing.add(name);
-        } else {
-          localDemand.set(providerSource, new Set([name]));
-        }
-      }
-    }
-
-    if (localDemand.size > 0) {
-      const objectDemand: {[sourceLiteral: string]: ReadonlyArray<string>} = {};
-      for (const [source, names] of localDemand) {
-        objectDemand[source] = [...names].sort();
-      }
-      demandByModule.set(modulePath, objectDemand);
     }
   }
 
   return demandByModule;
 }
 
-function findUnambiguousStarProvider(
+type ProviderCache = Map<string, boolean | null>;
+
+function getStarDemand(
   graph: ReadOnlyGraph<>,
   module: Module<>,
+  names: ReadonlySet<string>,
+  cache: ProviderCache,
+): Map<string, Set<string>> | null {
+  const moduleSyntax = module.moduleSyntax;
+  if (moduleSyntax?.isESModule !== true) {
+    return null;
+  }
+  const starSources = [];
+  const explicitlyExportedNames = new Set(moduleSyntax.directExportNames);
+  for (const binding of moduleSyntax.exports) {
+    if (binding.type === 'reExportAll') {
+      starSources.push(binding.source);
+    } else if (
+      binding.type === 'reExportNamed' ||
+      binding.type === 'reExportNamespace'
+    ) {
+      explicitlyExportedNames.add(binding.as);
+    }
+  }
+  if (starSources.length === 0) {
+    return null;
+  }
+
+  const sources = getStarDependencies(module);
+  const demand = new Map<string, Set<string>>();
+  for (const name of names) {
+    if (name === 'default' || explicitlyExportedNames.has(name)) {
+      continue;
+    }
+    const source = findUnambiguousStarProvider(
+      graph,
+      sources,
+      starSources,
+      name,
+      cache,
+    );
+    if (source == null) {
+      return null;
+    }
+    const existing = demand.get(source);
+    if (existing != null) {
+      existing.add(name);
+    } else {
+      demand.set(source, new Set([name]));
+    }
+  }
+  return demand;
+}
+
+function findUnambiguousStarProvider(
+  graph: ReadOnlyGraph<>,
+  sources: ReadonlyMap<string, ResolvedDependency>,
   starSources: ReadonlyArray<string>,
   exportName: string,
+  cache: ProviderCache,
 ): ?string {
   const providers: Array<string> = [];
   for (const sourceLiteral of starSources) {
-    const dep = getResolvedReexportAllDependency(module, sourceLiteral);
-    if (dep == null) {
-      continue;
+    const dep = sources.get(sourceLiteral);
+    const provides =
+      dep == null
+        ? null
+        : canModuleProvideName(graph, dep.absolutePath, exportName, cache);
+    if (provides == null) {
+      return null;
     }
-    if (
-      canModuleDefinitelyProvideName(
-        graph,
-        dep.absolutePath,
-        exportName,
-        new Set(),
-      )
-    ) {
+    if (provides) {
       providers.push(sourceLiteral);
       if (providers.length > 1) {
         return null;
@@ -216,33 +294,33 @@ function findUnambiguousStarProvider(
   return providers.length === 1 ? providers[0] : null;
 }
 
-function getResolvedReexportAllDependency(
+function getStarDependencies(
   module: Module<>,
-  sourceLiteral: string,
-): ?ResolvedDependency {
-  for (const [, dep] of module.dependencies) {
-    if (!isResolvedDependency(dep)) {
-      continue;
+): Map<string, ResolvedDependency> {
+  const sources = new Map<string, ResolvedDependency>();
+  for (const dep of module.dependencies.values()) {
+    if (
+      isResolvedDependency(dep) &&
+      dep.data.data.reexportBindings?.some(b => b.type === 'reExportAll')
+    ) {
+      sources.set(dep.data.name, dep);
     }
-    if (dep.data.name !== sourceLiteral) {
-      continue;
-    }
-    if (!dep.data.data.reexportBindings?.some(b => b.type === 'reExportAll')) {
-      continue;
-    }
-    return dep;
   }
-  return null;
+  return sources;
 }
 
 function computeUsedExports(
   graph: ReadOnlyGraph<>,
   liveModules: Set<string>,
+  cache: ProviderCache,
 ): UsedExportsMap {
   const usedExports: UsedExportsMap = new Map();
 
   for (const modulePath of liveModules) {
-    usedExports.set(modulePath, {type: 'none'});
+    usedExports.set(
+      modulePath,
+      graph.entryPoints.has(modulePath) ? {type: 'all'} : {type: 'none'},
+    );
   }
 
   let changed = true;
@@ -255,6 +333,10 @@ function computeUsedExports(
         continue;
       }
       const moduleUsed = usedExports.get(modulePath);
+      const starDemand =
+        moduleUsed?.type === 'named'
+          ? getStarDemand(graph, module, moduleUsed.names, cache)
+          : null;
 
       for (const [, dependency] of module.dependencies) {
         if (!isResolvedDependency(dependency)) {
@@ -296,7 +378,11 @@ function computeUsedExports(
         let newUsed: UsedExports = currentUsed;
 
         if (depImportBindings != null) {
-          newUsed = propagateImportBindings(newUsed, depImportBindings);
+          newUsed = propagateImportBindings(
+            newUsed,
+            depImportBindings,
+            moduleUsed,
+          );
         }
 
         if (
@@ -308,6 +394,9 @@ function computeUsedExports(
             newUsed,
             depReexportBindings,
             moduleUsed,
+            starDemand == null
+              ? null
+              : (starDemand.get(dependency.data.name) ?? EMPTY_EXPORT_NAMES),
           );
         }
 
@@ -389,9 +478,20 @@ function findEliminable(
 function propagateImportBindings(
   current: UsedExports,
   bindings: ReadonlyArray<ImportBinding>,
+  importerUsed: ?UsedExports,
 ): UsedExports {
   let result = current;
   for (const binding of bindings) {
+    if (
+      (binding.type === 'named' || binding.type === 'default') &&
+      binding.onlyUsedBy != null &&
+      importerUsed?.type !== 'all'
+    ) {
+      const names = importerUsed?.type === 'named' ? importerUsed.names : null;
+      if (!binding.onlyUsedBy.some(name => names?.has(name))) {
+        continue;
+      }
+    }
     switch (binding.type) {
       case 'namespace':
         // import * as ns from 'x' → all exports used (Invariant #2)
@@ -402,6 +502,7 @@ function propagateImportBindings(
       case 'named':
         result = addUsedName(result, binding.name);
         break;
+      case 'unused':
       case 'sideEffectOnly':
         // import 'x' — don't mark any export names, retention handled elsewhere
         break;
@@ -416,17 +517,17 @@ function propagateReexportBindings(
   current: UsedExports,
   bindings: ReadonlyArray<ReexportBinding>,
   importerUsed: UsedExports,
+  starDemand: ?ReadonlySet<string>,
 ): UsedExports {
   let result = current;
   for (const binding of bindings) {
     switch (binding.type) {
       case 'reExportAll':
-        // export * from 'x' — conservative (no narrowing in v1, Invariant #9)
         if (importerUsed.type === 'all') {
           return {type: 'all'};
         }
         if (importerUsed.type === 'named') {
-          for (const name of importerUsed.names) {
+          for (const name of starDemand ?? importerUsed.names) {
             result = addUsedName(result, name);
           }
         }
@@ -499,18 +600,29 @@ function usedExportsEqual(a: UsedExports, b: UsedExports): boolean {
   return true;
 }
 
-function canModuleDefinitelyProvideName(
+function canModuleProvideName(
   graph: ReadOnlyGraph<>,
   modulePath: string,
   exportName: string,
-  visiting: Set<string>,
-): boolean {
-  const visitKey = `${modulePath}\0${exportName}`;
-  if (visiting.has(visitKey)) {
-    return false;
+  cache: ProviderCache,
+): boolean | null {
+  const key = `${modulePath}\0${exportName}`;
+  if (cache.has(key)) {
+    return cache.get(key) ?? null;
   }
-  visiting.add(visitKey);
+  // A back edge makes attribution uncertain, just like an unknown provider.
+  cache.set(key, null);
+  const result = resolveProvider(graph, modulePath, exportName, cache);
+  cache.set(key, result);
+  return result;
+}
 
+function resolveProvider(
+  graph: ReadOnlyGraph<>,
+  modulePath: string,
+  exportName: string,
+  cache: ProviderCache,
+): boolean | null {
   const module = graph.dependencies.get(modulePath);
   const moduleSyntax = module?.moduleSyntax;
   if (
@@ -518,21 +630,17 @@ function canModuleDefinitelyProvideName(
     moduleSyntax == null ||
     moduleSyntax.isESModule !== true
   ) {
-    visiting.delete(visitKey);
-    return false;
+    return null;
   }
 
-  if (moduleSyntax.directExportNames.has(exportName)) {
-    visiting.delete(visitKey);
+  if (moduleSyntax.directExportNames.includes(exportName)) {
     return true;
   }
   for (const binding of moduleSyntax.exports) {
     if (binding.type === 'reExportNamed' && binding.as === exportName) {
-      visiting.delete(visitKey);
       return true;
     }
     if (binding.type === 'reExportNamespace' && binding.as === exportName) {
-      visiting.delete(visitKey);
       return true;
     }
   }
@@ -540,28 +648,27 @@ function canModuleDefinitelyProvideName(
   const starSources = moduleSyntax.exports
     .filter(binding => binding.type === 'reExportAll')
     .map(binding => binding.source);
+  if (starSources.length === 0) {
+    return false;
+  }
+  const sources = getStarDependencies(module);
   const providers: Array<string> = [];
   for (const sourceLiteral of starSources) {
-    const dep = getResolvedReexportAllDependency(module, sourceLiteral);
-    if (dep == null) {
-      continue;
+    const dep = sources.get(sourceLiteral);
+    const provides =
+      dep == null
+        ? null
+        : canModuleProvideName(graph, dep.absolutePath, exportName, cache);
+    if (provides == null) {
+      return null;
     }
-    if (
-      canModuleDefinitelyProvideName(
-        graph,
-        dep.absolutePath,
-        exportName,
-        visiting,
-      )
-    ) {
+    if (provides) {
       providers.push(sourceLiteral);
       if (providers.length > 1) {
-        visiting.delete(visitKey);
-        return false;
+        return null;
       }
     }
   }
 
-  visiting.delete(visitKey);
   return providers.length === 1;
 }

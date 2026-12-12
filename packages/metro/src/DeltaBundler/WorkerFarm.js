@@ -17,7 +17,7 @@ import type {
   FinalizeOptions,
   ModuleSyntaxMeta,
 } from 'metro-transform-worker';
-import type {Readable} from 'stream';
+import type {Readable} from 'node:stream';
 
 import {Worker as JestWorker} from 'jest-worker';
 import {Logger} from 'metro-core';
@@ -67,7 +67,8 @@ export default class WorkerFarm {
       this._worker = worker;
     } else {
       // eslint-disable-next-line import/no-commonjs
-      this._worker = require('./Worker') as Worker;
+      const {transform, finalizeModule} = require('./Worker');
+      this._worker = {transform, finalizeModule};
     }
   }
 
@@ -81,6 +82,7 @@ export default class WorkerFarm {
     filename: string,
     options: TransformOptions,
     fileBuffer?: Buffer,
+    assetUrlPath?: string,
   ): Promise<TransformerResult> {
     try {
       const data = await this._worker.transform(
@@ -89,6 +91,7 @@ export default class WorkerFarm {
         this._config.projectRoot,
         this._transformerConfig,
         fileBuffer,
+        assetUrlPath,
       );
 
       Logger.log(data.transformFileStartLogEntry);
@@ -133,8 +136,7 @@ export default class WorkerFarm {
 
     return new JestWorker<Worker>(absoluteWorkerPath, {
       computeWorkerKey: this._config.stickyWorkers
-        ? // $FlowFixMe[method-unbinding] added when improving typing for this parameters
-          // $FlowFixMe[incompatible-type]
+        ? // $FlowFixMe[incompatible-type]
           this._computeWorkerKey
         : undefined,
       exposedMethods,

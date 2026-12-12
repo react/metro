@@ -18,8 +18,9 @@ import DeltaBundler from '../DeltaBundler';
 import HmrServer from '../HmrServer';
 import IncrementalBundler from '../IncrementalBundler';
 import getGraphId from '../lib/getGraphId';
-import EventEmitter from 'events';
 import {mergeConfig} from 'metro-config';
+import {posixToSystemPath as p} from 'metro-resolver/private/__tests__/utils';
+import EventEmitter from 'node:events';
 
 const {
   getDefaultConfig: {getDefaultValues},
@@ -27,10 +28,24 @@ const {
 
 jest.mock('../lib/transformHelpers', () => ({
   getResolveDependencyFn:
-    () => (from: string, to: TransformResultDependency) => ({
-      type: 'sourceFile',
-      filePath: `${require('path').resolve(from, to.name)}.js`,
-    }),
+    () => (from: string, to: TransformResultDependency) => {
+      if (to.name.includes('MissingEntryPoint')) {
+        const {
+          UnableToResolveError,
+        } = require('../node-haste/DependencyGraph/ModuleResolution');
+        // Not `from`: the error reads its origin path, and `/root` exists on
+        // Linux.
+        throw new UnableToResolveError(
+          '/origin/module.js',
+          to.name,
+          'test resolution error',
+        );
+      }
+      return {
+        type: 'sourceFile',
+        filePath: `${require('node:path').resolve(from, to.name)}.js`,
+      };
+    },
 }));
 
 jest.mock('../IncrementalBundler');
@@ -47,11 +62,12 @@ describe('HmrServer', () => {
   let message;
   let id;
   const updateGraphMock = jest.fn();
+  const report = jest.fn();
 
   const hiModule = {
     dependencies: new Map<$FlowFixMe, $FlowFixMe>(),
     inverseDependencies: new Set<$FlowFixMe>(),
-    path: '/root/hi',
+    path: p('/root/hi'),
     getSource: () => "alert('hi');",
     output: [
       {
@@ -84,7 +100,8 @@ describe('HmrServer', () => {
   beforeEach(() => {
     mockedGraph = {
       dependencies: new Map<$FlowFixMe, $FlowFixMe>(),
-      entryPoint: '/root/EntryPoint.js',
+      entryPoint: p('/root/EntryPoint.js'),
+      transformOptions: {platform: 'ios'},
     };
     changeHandlerPromises.clear();
 
@@ -94,14 +111,15 @@ describe('HmrServer', () => {
     jest
       .spyOn(deltaBundlerMock, 'listen')
       .mockImplementation((graph, callback) => {
-        changeEventSource.on('change', (...args) => {
+        const listener = (...args: Array<$FlowFixMe>) => {
           const promise = callback(...args);
           changeHandlerPromises.add(promise);
           return promise;
-        });
+        };
+        changeEventSource.on('change', listener);
 
         return () => {
-          changeEventSource.removeListener('change', callback);
+          changeEventSource.removeListener('change', listener);
         };
       });
 
@@ -123,13 +141,15 @@ describe('HmrServer', () => {
       },
     });
 
-    const config = mergeConfig(getDefaultValues('/root'), {
+    report.mockClear();
+    const config = mergeConfig(getDefaultValues(p('/root')), {
       serializer: {experimentalSerializerHook: () => {}},
-      reporter: {update: jest.fn()},
+      reporter: {update: report},
       transformer: {
         unstable_allowRequireContext: false,
       },
       resolver: {platforms: []},
+      watchFolders: [p('/external/node_modules')],
       server: {
         rewriteRequestUrl(requrl) {
           const rewritten = requrl.replace(
@@ -163,12 +183,11 @@ describe('HmrServer', () => {
 
     id = config.serializer.createModuleIdFactory();
 
-    // $FlowFixMe[underconstrained-implicit-instantiation]
-    hmrServer = new HmrServer(incrementalBundlerMock, id, config);
+    hmrServer = new HmrServer<Client>(incrementalBundlerMock, id, config);
 
     connect = async (
       relativeUrl: string,
-      sendFn?: string => void,
+      sendFn?: (message: string) => void,
       {baseUrl = 'ws://localhost'}: {baseUrl?: string} = {},
     ) => {
       const absoluteUrl = baseUrl + relativeUrl;
@@ -190,7 +209,7 @@ describe('HmrServer', () => {
     message = async (
       client: Client,
       message: HmrClientMessage,
-      sendFn?: string => void,
+      sendFn?: (message: string) => void,
     ) => {
       await hmrServer.onClientMessage(
         client,
@@ -200,12 +219,74 @@ describe('HmrServer', () => {
     };
   });
 
+  test('attributes logs to the entry point of each connected client', async () => {
+    const ios = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=ios&app=dev.example.ios',
+    );
+    const android = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=android&app=dev.example.android',
+    );
+
+    const unidentified = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      jest.fn(),
+    );
+
+    await message(ios, {
+      type: 'register-entrypoints',
+      entryPoints: ['http://localhost/split.bundle?platform=ios'],
+    });
+
+    for (const [client, app, platform] of [
+      [ios, 'dev.example.ios', 'ios'],
+      [android, 'dev.example.android', 'android'],
+      [unidentified, null, null],
+    ]) {
+      await message(client, {type: 'log', level: 'error', data: ['Oops']});
+      expect(report).toHaveBeenLastCalledWith({
+        type: 'client_log',
+        level: 'error',
+        data: ['Oops'],
+        mode: undefined,
+        app,
+        platform,
+      });
+    }
+  });
+
+  test('attributes logs sent before registration completes', async () => {
+    const client = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      jest.fn(),
+    );
+
+    // React Native sends buffered logs straight after `register-entrypoints`,
+    // without waiting for `bundle-registered`.
+    const registration = message(client, {
+      type: 'register-entrypoints',
+      entryPoints: [
+        'ws://localhost/hot?bundleEntry=EntryPoint.js&platform=ios&app=dev.example.ios',
+      ],
+    });
+    await message(client, {type: 'log', level: 'error', data: ['Early']});
+
+    expect(report).toHaveBeenLastCalledWith({
+      type: 'client_log',
+      level: 'error',
+      data: ['Early'],
+      mode: undefined,
+      app: 'dev.example.ios',
+      platform: 'ios',
+    });
+    await registration;
+  });
+
   test('should retrieve the correct graph from the incremental bundler (graphId)', async () => {
     await connect('/hot?bundleEntry=EntryPoint.js&platform=ios');
 
     expect(getRevisionByGraphIdMock).toBeCalledWith(
       getGraphId(
-        '/root/EntryPoint.js',
+        p('/root/EntryPoint.js'),
         {
           customTransformOptions: {},
           dev: true,
@@ -226,13 +307,23 @@ describe('HmrServer', () => {
     );
   });
 
-  test('should retrieve for relative urls without host and protocol', async () => {
-    expect(
-      connect('/hot?bundleEntry=EntryPoint.js&platform=ios', undefined, {
-        baseUrl: '',
-      }),
-    ).rejects.toThrowError(
-      'Expecting the request url to have a valid protocol, e.g. "http://", "https://", or "//"',
+  test('should send an error message for an entry point without a protocol', async () => {
+    const sendMessage = jest.fn();
+
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage, {
+      baseUrl: '',
+    });
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {type: 'error', body: {type: 'InternalError'}},
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: expect.any(Error),
+    });
+    expect(messages[0].body.message).toContain(
+      report.mock.calls[0][0].error.message,
     );
   });
 
@@ -243,7 +334,7 @@ describe('HmrServer', () => {
 
     expect(getRevisionByGraphIdMock).toBeCalledWith(
       getGraphId(
-        '/root/EntryPoint.js',
+        p('/root/EntryPoint.js'),
         {
           customTransformOptions: {},
           dev: true,
@@ -271,7 +362,7 @@ describe('HmrServer', () => {
 
     expect(getRevisionByGraphIdMock).toBeCalledWith(
       getGraphId(
-        '/root/EntryPoint.js',
+        p('/root/EntryPoint.js'),
         {
           customTransformOptions: {},
           dev: true,
@@ -299,7 +390,7 @@ describe('HmrServer', () => {
 
     expect(getRevisionByGraphIdMock).toBeCalledWith(
       getGraphId(
-        '/root/EntryPoint.js',
+        p('/root/EntryPoint.js'),
         {
           customTransformOptions: {},
           dev: true,
@@ -327,7 +418,7 @@ describe('HmrServer', () => {
     await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
 
     const expectedMessage = `The graph \`${getGraphId(
-      '/root/EntryPoint.js',
+      p('/root/EntryPoint.js'),
       {
         customTransformOptions: {},
         dev: true,
@@ -355,6 +446,161 @@ describe('HmrServer', () => {
     });
   });
 
+  test('should send an error message when an entry point cannot be resolved', async () => {
+    const sendMessage = jest.fn();
+
+    await connect(
+      '/hot?bundleEntry=MissingEntryPoint.js&platform=ios',
+      sendMessage,
+    );
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {
+        type: 'error',
+        body: {
+          type: 'UnableToResolveError',
+          errors: [
+            {description: expect.stringContaining('test resolution error')},
+          ],
+        },
+      },
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: expect.objectContaining({type: 'UnableToResolveError'}),
+    });
+  });
+
+  test('should send an error message when the initial build of the graph fails', async () => {
+    const sendMessage = jest.fn();
+    const transformError = new TransformError('test syntax error');
+    getRevisionByGraphIdMock.mockImplementationOnce(() =>
+      Promise.reject(transformError),
+    );
+
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {
+        type: 'error',
+        body: {type: 'TransformError', message: 'test syntax error'},
+      },
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: transformError,
+    });
+  });
+
+  test('should report a registration error that cannot be formatted', async () => {
+    const error = new Error('test error without a stack');
+    error.stack = '';
+    getRevisionByGraphIdMock.mockImplementationOnce(() =>
+      Promise.reject(error),
+    );
+
+    await expect(
+      connect('/hot?bundleEntry=EntryPoint.js&platform=ios'),
+    ).rejects.toThrow();
+
+    expect(report).toHaveBeenCalledWith({type: 'bundling_error', error});
+  });
+
+  test('should send an error message when `entryPoints` is not an array', async () => {
+    const sendMessage = jest.fn();
+    const client = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      sendMessage,
+    );
+
+    await hmrServer.onClientMessage(
+      client,
+      JSON.stringify({
+        type: 'register-entrypoints',
+        entryPoints: 'http://localhost/EntryPoint.bundle?platform=ios',
+      }),
+      sendMessage,
+    );
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    expect(messages).toMatchObject([
+      {type: 'error', body: {type: 'InternalError'}},
+    ]);
+    expect(report).toHaveBeenCalledWith({
+      type: 'bundling_error',
+      error: expect.any(Error),
+    });
+  });
+
+  test('should register the other entry points when one fails', async () => {
+    const sendMessage = jest.fn();
+    const client = await hmrServer.onClientConnect(
+      'ws://localhost/hot',
+      sendMessage,
+    );
+
+    await message(
+      client,
+      {
+        type: 'register-entrypoints',
+        entryPoints: [
+          'http://localhost/MissingEntryPoint.bundle?platform=ios',
+          'http://localhost/EntryPoint.bundle?platform=ios',
+        ],
+      },
+      sendMessage,
+    );
+
+    const messageTypes = () =>
+      sendMessage.mock.calls.map(call => JSON.parse(call[0]).type);
+    expect(messageTypes().sort()).toEqual([
+      'bundle-registered',
+      'error',
+      'update',
+      'update-done',
+      'update-start',
+    ]);
+
+    sendMessage.mockReset();
+    await emitChangeEvent();
+
+    expect(messageTypes()).toEqual(['update-start', 'update', 'update-done']);
+  });
+
+  test('should keep sending updates to other clients when a client errors and then disconnects', async () => {
+    const sendMessage = jest.fn();
+    const erroredClient = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=ios',
+    );
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
+    sendMessage.mockReset();
+
+    // A socket emits `close` after `error`.
+    hmrServer.onClientError(erroredClient, new Error('test socket error'));
+    hmrServer.onClientDisconnect(erroredClient);
+    await emitChangeEvent();
+
+    expect(
+      sendMessage.mock.calls.map(call => JSON.parse(call[0]).type),
+    ).toEqual(['update-start', 'update', 'update-done']);
+  });
+
+  test('should stop listening for changes when the last client disconnects', async () => {
+    const client = await connect('/hot?bundleEntry=EntryPoint.js&platform=ios');
+    const otherClient = await connect(
+      '/hot?bundleEntry=EntryPoint.js&platform=ios',
+    );
+    expect(changeEventSource.listenerCount('change')).toBe(1);
+
+    hmrServer.onClientDisconnect(client);
+    expect(changeEventSource.listenerCount('change')).toBe(1);
+
+    hmrServer.onClientDisconnect(otherClient);
+    expect(changeEventSource.listenerCount('change')).toBe(0);
+  });
+
   test('should send an initial update when a client connects', async () => {
     const sendMessage = jest.fn();
 
@@ -366,7 +612,7 @@ describe('HmrServer', () => {
       delta: {
         added: new Map(),
         modified: new Map([[hiModule.path, hiModule]]),
-        deleted: new Set(['/root/bye']),
+        deleted: new Set([p('/root/bye')]),
       },
     });
 
@@ -385,10 +631,10 @@ describe('HmrServer', () => {
           modified: [
             {
               module: [
-                id('/root/hi'),
+                id(p('/root/hi')),
                 '__d(function() { alert("hi"); },' +
-                  id('/root/hi') +
-                  ',[],"hi",{});\n' +
+                  id(p('/root/hi')) +
+                  ',null,"hi",{});\n' +
                   '//# sourceMappingURL=http://localhost/hi.map?platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true\n' +
                   '//# sourceURL=http://localhost/hi.bundle//&platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true\n',
               ],
@@ -398,7 +644,7 @@ describe('HmrServer', () => {
                 'http://localhost/hi.bundle//&platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true',
             },
           ],
-          deleted: [id('/root/bye')],
+          deleted: [id(p('/root/bye'))],
         },
       },
       {
@@ -449,7 +695,7 @@ describe('HmrServer', () => {
       delta: {
         added: new Map(),
         modified: new Map([[hiModule.path, hiModule]]),
-        deleted: new Set(['/root/bye']),
+        deleted: new Set([p('/root/bye')]),
       },
     });
     await emitChangeEvent();
@@ -469,10 +715,10 @@ describe('HmrServer', () => {
           modified: [
             {
               module: [
-                id('/root/hi'),
+                id(p('/root/hi')),
                 '__d(function() { alert("hi"); },' +
-                  id('/root/hi') +
-                  ',[],"hi",{});\n' +
+                  id(p('/root/hi')) +
+                  ',null,"hi",{});\n' +
                   '//# sourceMappingURL=http://localhost/hi.map?platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true\n' +
                   '//# sourceURL=http://localhost/hi.bundle//&platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true\n',
               ],
@@ -483,7 +729,7 @@ describe('HmrServer', () => {
                 'http://localhost/hi.map?platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true',
             },
           ],
-          deleted: [id('/root/bye')],
+          deleted: [id(p('/root/bye'))],
         },
       },
       {
@@ -508,7 +754,7 @@ describe('HmrServer', () => {
       delta: {
         added: new Map(),
         modified: new Map([[hiModule.path, hiModule]]),
-        deleted: new Set(['/root/bye']),
+        deleted: new Set([p('/root/bye')]),
       },
     });
 
@@ -528,10 +774,10 @@ describe('HmrServer', () => {
           modified: [
             {
               module: [
-                id('/root/hi'),
+                id(p('/root/hi')),
                 '__d(function() { alert("hi"); },' +
-                  id('/root/hi') +
-                  ',[],"hi",{});\n' +
+                  id(p('/root/hi')) +
+                  ',null,"hi",{});\n' +
                   '//# sourceMappingURL=http://localhost/hi.map?platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true\n' +
                   '//# sourceURL=http://localhost/hi.bundle//&platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true\n',
               ],
@@ -539,7 +785,7 @@ describe('HmrServer', () => {
                 'http://localhost/hi.bundle//&platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true',
             },
           ],
-          deleted: [id('/root/bye')],
+          deleted: [id(p('/root/bye'))],
         },
       },
       {
@@ -566,7 +812,7 @@ describe('HmrServer', () => {
       delta: {
         added: new Map(),
         modified: new Map([[hiModule.path, hiModule]]),
-        deleted: new Set(['/root/bye']),
+        deleted: new Set([p('/root/bye')]),
       },
     });
 
@@ -590,7 +836,7 @@ describe('HmrServer', () => {
                 'http://localhost/hi.bundle//&platform=ios&unusedExtraParam=42&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true',
             },
           ],
-          deleted: [id('/root/bye')],
+          deleted: [id(p('/root/bye'))],
         },
       },
       {
@@ -617,7 +863,7 @@ describe('HmrServer', () => {
       delta: {
         added: new Map(),
         modified: new Map([[hiModule.path, hiModule]]),
-        deleted: new Set(['/root/bye']),
+        deleted: new Set([p('/root/bye')]),
       },
     });
 
@@ -641,13 +887,67 @@ describe('HmrServer', () => {
                 'http://localhost/hi.bundle//&platform=ios&TEST_URL_WAS_REWRITTEN=true&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true',
             },
           ],
-          deleted: [id('/root/bye')],
+          deleted: [id(p('/root/bye'))],
         },
       },
       {
         type: 'update-done',
       },
     ]);
+  });
+
+  test('should resolve [metro-watchFolders] prefix in entry point', async () => {
+    await connect(
+      '/hot?bundleEntry=./[metro-watchFolders]/0/expo-router/entry.js&platform=ios',
+    );
+
+    expect(getRevisionByGraphIdMock).toBeCalledWith(
+      getGraphId(
+        p('/external/node_modules/expo-router/entry.js'),
+        {
+          customTransformOptions: {},
+          dev: true,
+          minify: false,
+          platform: 'ios',
+          type: 'module',
+          unstable_transformProfile: 'default',
+        },
+        {
+          shallow: false,
+          lazy: false,
+          unstable_allowRequireContext: false,
+          resolverOptions: {
+            dev: true,
+          },
+        },
+      ),
+    );
+  });
+
+  test('should resolve [metro-project] prefix in entry point', async () => {
+    await connect('/hot?bundleEntry=./[metro-project]/src/App.js&platform=ios');
+
+    expect(getRevisionByGraphIdMock).toBeCalledWith(
+      getGraphId(
+        p('/root/src/App.js'),
+        {
+          customTransformOptions: {},
+          dev: true,
+          minify: false,
+          platform: 'ios',
+          type: 'module',
+          unstable_transformProfile: 'default',
+        },
+        {
+          shallow: false,
+          lazy: false,
+          unstable_allowRequireContext: false,
+          resolverOptions: {
+            dev: true,
+          },
+        },
+      ),
+    );
   });
 
   test('should return error messages when there is a transform error', async () => {
@@ -695,6 +995,6 @@ describe('HmrServer', () => {
 });
 
 class TransformError extends SyntaxError {
-  +type: string = 'TransformError';
+  readonly type: string = 'TransformError';
   filename: string;
 }

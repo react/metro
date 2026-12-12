@@ -11,16 +11,15 @@
 
 import type {WorkerMessage, WorkerMetadata} from '../flow-types';
 import typeof TWorker from '../worker';
-import typeof FS from 'fs';
+import typeof FS from 'node:fs';
 
 import {HastePlugin} from '..';
 import {Worker} from '../worker';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as vm from 'vm';
+import * as path from 'node:path';
+import * as vm from 'node:vm';
 
-jest.mock('fs', () => {
-  const path = require('path');
+jest.mock('node:fs', () => {
+  const path = require('node:path');
   const mockFs = {
     [path.join('/project', 'fruits', 'Banana.js')]: `
         const Strawberry = require("Strawberry");
@@ -48,7 +47,17 @@ jest.mock('fs', () => {
   };
 
   return {
-    ...jest.createMockFromModule('fs'),
+    ...jest.createMockFromModule('node:fs'),
+    statSync: jest.fn((filePath: string) => {
+      const entry = mockFs[filePath];
+      if (entry == null) {
+        throw new Error(`Cannot stat path '${filePath}'.`);
+      }
+      return {
+        mtime: new Date(1700000000000),
+        size: typeof entry === 'string' ? entry.length : 8,
+      };
+    }),
     readFileSync: jest.fn((path, options) => {
       const entry = mockFs[path];
       if (entry) {
@@ -65,11 +74,14 @@ jest.mock('fs', () => {
   };
 });
 
+const fs: FS = jest.requireMock('node:fs');
+
 const defaults: WorkerMessage = {
   computeSha1: false,
   filePath: path.join('/project', 'notexist.js'),
   maybeReturnContent: false,
   pluginsToRun: [],
+  returnStats: false,
 };
 
 const defaultHasteConfig = {
@@ -111,6 +123,7 @@ describe('worker', () => {
     filePath: path.join('/project', 'notexist.js'),
     maybeReturnContent: false,
     pluginsToRun: [],
+    returnStats: false,
   };
 
   test('simply computes SHA-1s when requested (works well with binary data)', async () => {
@@ -237,9 +250,47 @@ describe('worker', () => {
     });
   });
 
+  test('returns the stats of the content it reads, when asked', async () => {
+    expect(
+      await worker({
+        ...defaults,
+        computeSha1: true,
+        filePath: path.join('/project', 'fruits', 'apple.png'),
+        returnStats: true,
+      }),
+    ).toEqual({
+      pluginData: [],
+      sha1: '4caece539b039b16e16206ea2478f8c5ffb2ca05',
+      stats: {mtime: 1700000000000, size: 8},
+    });
+  });
+
+  test('returns stats for data derived without reading content', async () => {
+    expect(
+      await workerWithHaste({
+        ...defaults,
+        filePath: path.join('/project', 'fruits', 'Pear.js'),
+        returnStats: true,
+      }),
+    ).toEqual({
+      pluginData: ['Pear'],
+      stats: {mtime: 1700000000000, size: expect.any(Number)},
+    });
+    expect(fs.readFileSync).not.toHaveBeenCalled();
+  });
+
+  test('does not stat a file unless asked', async () => {
+    await worker({
+      ...defaults,
+      computeSha1: true,
+      filePath: path.join('/project', 'fruits', 'Banana.js'),
+    });
+    expect(fs.statSync).not.toHaveBeenCalled();
+  });
+
   test('can be loaded directly without transpilation', async () => {
     const code = await jest
-      .requireActual<FS>('fs')
+      .requireActual<FS>('node:fs')
       .promises.readFile(require.resolve('../worker.js'), 'utf8');
     expect(() => new vm.Script(code)).not.toThrow();
   });

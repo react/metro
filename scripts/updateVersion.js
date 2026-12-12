@@ -11,9 +11,9 @@
 
 'use strict';
 
-const fs = require('fs');
 const invariant = require('invariant');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 
 function updateVersion(version /*: ?string */) {
   if (version == null) {
@@ -67,7 +67,7 @@ function updateAllPackageManifests(
 
 // given a dependency object (from package.json) update version for local pkgs
 function updateCrossDepsInline(
-  allDeps /*: {[string]: unknown, ...} */, // json object
+  allDeps /*: {[key: string]: unknown, ...} */, // json object
   subDeps /*: ReadonlySet<string> */,
   version /*: string */,
 ) {
@@ -84,7 +84,7 @@ function updateCrossDepsInline(
 function mutateManifestFile(
   filePath /*: string */,
   mutator /*: (manifest: {
-    [string]: string | number | Array<unknown> | {[string]: unknown, ...},
+    [key: string]: string | number | Array<unknown> | {[key: string]: unknown, ...},
   }) => void */,
 ) {
   const manifest = JSON.parse(fs.readFileSync(filePath, 'utf8'));

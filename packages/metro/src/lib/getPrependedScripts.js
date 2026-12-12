@@ -41,16 +41,27 @@ export default async function getPrependedScripts(
     type: 'script',
   };
 
+  const resolve = await transformHelpers.getResolveDependencyFn(
+    bundler,
+    options.platform,
+    resolverOptions,
+  );
+  const moduleSystem = resolve(`${config.projectRoot}/.`, {
+    name: defaults.moduleSystem,
+    data: {
+      key: defaults.moduleSystem,
+      locs: [],
+      asyncType: null,
+      isESMImport: false,
+    },
+  }).filePath;
+
   const dependencies = await deltaBundler.getDependencies(
-    [defaults.moduleSystem, ...polyfillModuleNames],
+    [moduleSystem, ...polyfillModuleNames],
     {
-      resolve: await transformHelpers.getResolveDependencyFn(
-        bundler,
-        options.platform,
-        resolverOptions,
-      ),
+      resolve,
       transform: await transformHelpers.getTransformFn(
-        [defaults.moduleSystem, ...polyfillModuleNames],
+        [moduleSystem, ...polyfillModuleNames],
         bundler,
         deltaBundler,
         config,
@@ -73,6 +84,7 @@ export default async function getPrependedScripts(
   return [
     _getPrelude({
       dev: options.dev,
+      treeShake: options.unstable_treeShake === true,
       globalPrefix: config.transformer.globalPrefix,
       requireCycleIgnorePatterns: config.resolver.requireCycleIgnorePatterns,
       unstable_forceFullRefreshPatterns:
@@ -84,11 +96,13 @@ export default async function getPrependedScripts(
 
 function _getPrelude({
   dev,
+  treeShake,
   globalPrefix,
   requireCycleIgnorePatterns,
   unstable_forceFullRefreshPatterns,
 }: {
   dev: boolean,
+  treeShake: boolean,
   globalPrefix: string,
   requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
   unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>,
@@ -96,6 +110,7 @@ function _getPrelude({
 }): Module<> {
   const code = getPreludeCode({
     isDev: dev,
+    treeShake,
     globalPrefix,
     requireCycleIgnorePatterns,
     unstable_forceFullRefreshPatterns,

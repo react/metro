@@ -11,27 +11,33 @@
 
 import type {
   BundlerResolution,
+  ResolutionObservations,
   TransformResultDependency,
 } from '../DeltaBundler/types';
+import type {DynamicRoot} from '../lib/dynamicRoots';
 import type {ResolverInputOptions} from '../shared/types';
-import type Package from './Package';
+import type {ModuleResolver} from './DependencyGraph/ModuleResolution';
 import type {ConfigT} from 'metro-config';
 import type {
   ChangeEvent,
   DependencyPlugin,
+  FileMapRoot,
   FileSystem,
   HasteMap,
   HealthCheckResult,
   WatcherStatus,
   default as MetroFileMap,
 } from 'metro-file-map';
-import type {FileSystemLookup} from 'metro-resolver';
 
+import {getDynamicRoots} from '../lib/dynamicRoots';
+import {getMetroBabelRuntimePackageJsonPath} from '../lib/metroBabelRuntime';
+import {getMetroRuntimePackageJsonPath} from '../lib/metroRuntime';
 import createFileMap from './DependencyGraph/createFileMap';
-import {ModuleResolver} from './DependencyGraph/ModuleResolution';
+import createModuleResolver from './DependencyGraph/createModuleResolver';
+import ResolutionCache, {
+  getOrCreateMap,
+} from './DependencyGraph/ResolutionCache';
 import {PackageCache} from './PackageCache';
-import EventEmitter from 'events';
-import fs from 'fs';
 import {
   AmbiguousModuleResolutionError,
   Logger,
@@ -40,33 +46,22 @@ import {
 import canonicalize from 'metro-core/private/canonicalize';
 import {DuplicateHasteCandidatesError} from 'metro-file-map';
 import {InvalidPackageError} from 'metro-resolver';
+import EventEmitter from 'node:events';
+import path from 'node:path';
 import nullthrows from 'nullthrows';
-import path from 'path';
 
 const {createActionStartEntry, createActionEndEntry, log} = Logger;
 
 const NULL_PLATFORM = Symbol();
-
-function getOrCreateMap<T>(
-  map: Map<string | symbol, Map<string | symbol, T>>,
-  field: string,
-): Map<string | symbol, T> {
-  let subMap = map.get(field);
-  if (!subMap) {
-    subMap = new Map();
-    map.set(field, subMap);
-  }
-  return subMap;
-}
 
 export default class DependencyGraph extends EventEmitter {
   _config: ConfigT;
   _haste: MetroFileMap;
   _fileSystem: FileSystem;
   #packageCache: PackageCache;
-  _hasteMap: HasteMap;
+  _hasteMap: ?HasteMap;
   #dependencyPlugin: ?DependencyPlugin;
-  _moduleResolver: ModuleResolver<Package>;
+  _moduleResolver: ModuleResolver;
   _resolutionCache: Map<
     // Custom resolver options
     string | symbol,
@@ -84,13 +79,18 @@ export default class DependencyGraph extends EventEmitter {
       >,
     >,
   >;
+  // Holds resolutions in place of `_resolutionCache`, with
+  // `resolver.unstable_incrementalResolution` on.
+  readonly #incrementalResolutionCache: ?ResolutionCache;
   _initializedPromise: Promise<void>;
+  #dynamicRoots: ReadonlyArray<DynamicRoot> = [];
+  #dynamicRootsSource: ?ReadonlyArray<FileMapRoot> = null;
 
   constructor(
     config: ConfigT,
     options?: {
-      +hasReducedPerformance?: boolean,
-      +watch?: boolean,
+      readonly hasReducedPerformance?: boolean,
+      readonly watch?: boolean,
     },
   ) {
     super();
@@ -110,6 +110,10 @@ export default class DependencyGraph extends EventEmitter {
       throwOnModuleCollision: false,
       watch,
     });
+    this.#incrementalResolutionCache = config.resolver
+      .unstable_incrementalResolution
+      ? new ResolutionCache(hasteMap)
+      : null;
 
     // We can have a lot of graphs listening to Haste for changes.
     // Bump this up to silence the max listeners EventEmitter warning.
@@ -118,7 +122,8 @@ export default class DependencyGraph extends EventEmitter {
     this._haste = fileMap;
     this._haste.on('status', status => this._onWatcherStatus(status));
 
-    this._initializedPromise = fileMap.build().then(({fileSystem}) => {
+    this._initializedPromise = fileMap.build().then(async ({fileSystem}) => {
+      await this._addMetroRuntimeRoots();
       log(createActionEndEntry(initializingMetroLogEntry));
       config.reporter.update({type: 'dep_graph_loaded'});
 
@@ -131,9 +136,48 @@ export default class DependencyGraph extends EventEmitter {
         this._onWatcherHealthCheck(result),
       );
       this._resolutionCache = new Map();
-      this.#packageCache = this._createPackageCache();
+      this.#packageCache = new PackageCache({
+        getClosestPackage: (absoluteModulePath, observations) =>
+          this._getClosestPackage(absoluteModulePath, observations),
+      });
       this._createModuleResolver();
     });
+  }
+
+  /**
+   * `metro:runtime` and `metro:babel-runtime` resolve into the metro-runtime
+   * that Metro depends on and its `@babel/runtime`, wherever they are
+   * installed, so their files must be in the file map even when no configured
+   * root contains them. metro-runtime is added first, so that an
+   * `@babel/runtime` nested within it needs no root of its own.
+   */
+  async _addMetroRuntimeRoots(): Promise<void> {
+    for (const getPackageJsonPath of [
+      getMetroRuntimePackageJsonPath,
+      getMetroBabelRuntimePackageJsonPath,
+    ]) {
+      let packageJsonPath;
+      try {
+        packageJsonPath = getPackageJsonPath();
+      } catch {
+        // Reported by the `metro:` scheme resolver, if it is ever used.
+        continue;
+      }
+      await this._haste.addRoot(path.dirname(packageJsonPath));
+    }
+  }
+
+  /**
+   * Roots held by the file map in addition to `projectRoot` and
+   * `watchFolders`. The same array is returned until the roots change.
+   */
+  getDynamicRoots(): ReadonlyArray<DynamicRoot> {
+    const fileMapRoots = this._haste.getRoots();
+    if (fileMapRoots !== this.#dynamicRootsSource) {
+      this.#dynamicRoots = getDynamicRoots(fileMapRoots);
+      this.#dynamicRootsSource = fileMapRoots;
+    }
+    return this.#dynamicRoots;
   }
 
   _onWatcherHealthCheck(result: HealthCheckResult) {
@@ -150,101 +194,59 @@ export default class DependencyGraph extends EventEmitter {
     await this._initializedPromise;
   }
 
-  _onHasteChange({eventsQueue}: ChangeEvent) {
-    this._resolutionCache = new Map();
-    eventsQueue.forEach(({filePath}) =>
-      this.#packageCache.invalidate(filePath),
+  _onHasteChange(changeEvent: ChangeEvent) {
+    const {changes, rootDir} = changeEvent;
+    if (this.#incrementalResolutionCache != null) {
+      this.#incrementalResolutionCache.invalidate(changeEvent);
+    } else {
+      this._resolutionCache = new Map();
+    }
+    [
+      ...changes.addedFiles,
+      ...changes.modifiedFiles,
+      ...changes.removedFiles,
+    ].forEach(([canonicalPath]) =>
+      this.#packageCache.invalidate(path.join(rootDir, canonicalPath)),
     );
     this._createModuleResolver();
     this.emit('change');
   }
 
   _createModuleResolver() {
-    const fileSystemLookup = (path: string): ReturnType<FileSystemLookup> => {
-      const result = this._fileSystem.lookup(path);
-      if (result.exists) {
-        return {
-          exists: true,
-          realPath: result.realPath,
-          type: result.type,
-        };
-      }
-      return {exists: false};
-    };
-
-    this._moduleResolver = new ModuleResolver({
-      assetExts: new Set(this._config.resolver.assetExts),
-      dirExists: (filePath: string) => {
-        try {
-          return fs.lstatSync(filePath).isDirectory();
-        } catch (e) {}
-        return false;
-      },
-      disableHierarchicalLookup:
-        this._config.resolver.disableHierarchicalLookup,
-      doesFileExist: this.doesFileExist,
-      emptyModulePath: this._config.resolver.emptyModulePath,
-      extraNodeModules: this._config.resolver.extraNodeModules,
-      fileSystemLookup,
-      getHasteModulePath: (name, platform) =>
-        this._hasteMap.getModule(name, platform, true),
-      getHastePackagePath: (name, platform) =>
-        this._hasteMap.getPackage(name, platform, true),
-      mainFields: this._config.resolver.resolverMainFields,
-      nodeModulesPaths: this._config.resolver.nodeModulesPaths,
+    this._moduleResolver = createModuleResolver({
+      config: this._config,
+      fileSystem: this._fileSystem,
+      hasteMap: this._hasteMap,
       packageCache: this.#packageCache,
-      preferNativePlatform: true,
-      projectRoot: this._config.projectRoot,
-      reporter: this._config.reporter,
-      resolveAsset: (dirPath: string, assetName: string, extension: string) => {
-        const basePath = dirPath + path.sep + assetName;
-        const assets = [
-          basePath + extension,
-          ...this._config.resolver.assetResolutions.map(
-            resolution => basePath + '@' + resolution + 'x' + extension,
-          ),
-        ]
-          .map(assetPath => fileSystemLookup(assetPath).realPath)
-          .filter(Boolean);
-
-        return assets.length ? assets : null;
-      },
-      resolveRequest: this._config.resolver.resolveRequest,
-      sourceExts: this._config.resolver.sourceExts,
-      unstable_conditionNames: this._config.resolver.unstable_conditionNames,
-      unstable_conditionsByPlatform:
-        this._config.resolver.unstable_conditionsByPlatform,
-      unstable_enablePackageExports:
-        this._config.resolver.unstable_enablePackageExports,
-      unstable_incrementalResolution:
-        this._config.resolver.unstable_incrementalResolution,
     });
   }
 
   _getClosestPackage(
     absoluteModulePath: string,
+    observations?: ?ResolutionObservations,
   ): ?{packageJsonPath: string, packageRelativePath: string} {
     const result = this._fileSystem.hierarchicalLookup(
       absoluteModulePath,
       'package.json',
       {
         breakOnSegment: 'node_modules',
-        invalidatedBy: null,
         subpathType: 'f',
       },
+      observations,
     );
+    if (result != null && observations != null) {
+      // The package's manifest is read, so its contents are observed too.
+      const manifest = this._fileSystem.lookup(result.absolutePath);
+      if (manifest.exists) {
+        observations.content.add(manifest.canonicalPath);
+      }
+    }
     return result
       ? {
           packageJsonPath: result.absolutePath,
           packageRelativePath: result.containerRelativePath,
         }
       : null;
-  }
-
-  _createPackageCache(): PackageCache {
-    return new PackageCache({
-      getClosestPackage: absolutePath => this._getClosestPackage(absolutePath),
-    });
   }
 
   getAllFiles(): Array<string> {
@@ -274,7 +276,8 @@ export default class DependencyGraph extends EventEmitter {
   }
 
   async end() {
-    await this.ready();
+    // A failed build is surfaced by ready(), and shouldn't prevent teardown.
+    await this._initializedPromise.catch(() => {});
     await this._haste.end();
   }
 
@@ -304,14 +307,14 @@ export default class DependencyGraph extends EventEmitter {
     resolverOptions: ResolverInputOptions,
 
     // TODO: Fold assumeFlatNodeModules into resolverOptions and add to graphId
-    {assumeFlatNodeModules}: {assumeFlatNodeModules: boolean} = {
+    extraOptions: {assumeFlatNodeModules: boolean} = {
       assumeFlatNodeModules: false,
     },
   ): BundlerResolution {
     const to = dependency.name;
     const isSensitiveToOriginFolder =
       // Resolution is always relative to the origin folder unless we assume a flat node_modules
-      !assumeFlatNodeModules ||
+      !extraOptions.assumeFlatNodeModules ||
       // Path requests are resolved relative to the origin folder
       to.includes('/') ||
       to === '.' ||
@@ -329,42 +332,95 @@ export default class DependencyGraph extends EventEmitter {
       to + (dependency.data.isESMImport === true ? '\0esm' : '\0cjs');
     const platformKey = platform ?? NULL_PLATFORM;
 
+    const incrementalResolutionCache = this.#incrementalResolutionCache;
+    if (incrementalResolutionCache != null) {
+      return incrementalResolutionCache.resolve(
+        resolverOptionsKey,
+        originKey,
+        originModulePath,
+        targetKey,
+        platformKey,
+        () =>
+          this.#resolveUncached(
+            originModulePath,
+            dependency,
+            platform,
+            resolverOptions,
+          ),
+      );
+    }
+
     // Traverse the resolver cache, which is a tree of maps
     const mapByResolverOptions = this._resolutionCache;
     const mapByOrigin = getOrCreateMap(
       mapByResolverOptions,
       resolverOptionsKey,
     );
-    const mapByTarget = getOrCreateMap(mapByOrigin, originKey);
-    const mapByPlatform = getOrCreateMap(mapByTarget, targetKey);
-    let resolution: ?BundlerResolution = mapByPlatform.get(platformKey);
+    // A virtual module may be anchored at the importing module itself, so its
+    // resolution is memoised per origin file rather than per directory: the
+    // same specifier in two sibling files may be two modules. Only virtual
+    // resolutions are stored per file, so the per-directory memo is checked
+    // first and a hit there needs no second lookup.
+    let resolution: ?BundlerResolution =
+      mapByOrigin.get(originKey)?.get(targetKey)?.get(platformKey) ??
+      mapByOrigin.get(originModulePath)?.get(targetKey)?.get(platformKey);
 
     if (!resolution) {
-      try {
-        resolution = this._moduleResolver.resolveDependency(
-          originModulePath,
-          dependency,
-          true,
-          platform,
-          resolverOptions,
-        );
-      } catch (error) {
-        if (error instanceof DuplicateHasteCandidatesError) {
-          throw new AmbiguousModuleResolutionError(originModulePath, error);
-        }
-        if (error instanceof InvalidPackageError) {
-          throw new PackageResolutionError({
-            packageError: error,
-            originModulePath,
-            targetModuleName: to,
-          });
-        }
-        throw error;
-      }
+      resolution = this.#resolveUncached(
+        originModulePath,
+        dependency,
+        platform,
+        resolverOptions,
+      );
     }
 
-    mapByPlatform.set(platformKey, resolution);
+    const memoOriginKey =
+      resolution.type === 'virtualModule' ? originModulePath : originKey;
+    getOrCreateMap(getOrCreateMap(mapByOrigin, memoOriginKey), targetKey).set(
+      platformKey,
+      resolution,
+    );
     return resolution;
+  }
+
+  #resolveUncached(
+    originModulePath: string,
+    dependency: TransformResultDependency,
+    platform: string | null,
+    resolverOptions: ResolverInputOptions,
+  ): BundlerResolution {
+    try {
+      return this._moduleResolver.resolveDependency(
+        originModulePath,
+        dependency,
+        true,
+        platform,
+        resolverOptions,
+      );
+    } catch (error) {
+      if (error instanceof DuplicateHasteCandidatesError) {
+        throw new AmbiguousModuleResolutionError(originModulePath, error);
+      }
+      if (error instanceof InvalidPackageError) {
+        throw new PackageResolutionError({
+          packageError: error,
+          originModulePath,
+          targetModuleName: dependency.name,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The modules given a resolution that a change event from the file map may
+   * have invalidated, by the path each resolves from. Null without
+   * `resolver.unstable_incrementalResolution`.
+   */
+  unstable_getInvalidatedModules(
+    changeEvent: ChangeEvent,
+  ): ?ReadonlySet<string> {
+    return this.#incrementalResolutionCache?.invalidate(changeEvent) ?? null;
   }
 
   doesFileExist = (filePath: string): boolean => {
@@ -372,7 +428,7 @@ export default class DependencyGraph extends EventEmitter {
   };
 
   getHasteName(filePath: string): string {
-    const hasteName = this._hasteMap.getModuleNameByPath(filePath);
+    const hasteName = this._hasteMap?.getModuleNameByPath(filePath);
 
     if (hasteName) {
       return hasteName;

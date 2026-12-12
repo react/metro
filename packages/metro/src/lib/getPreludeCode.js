@@ -9,18 +9,26 @@
  * @oncall react_native
  */
 
+import createExportAll from 'metro-transform-plugins/private/createExportAll';
+
+export function getExportHelperName(globalPrefix: string): string {
+  return `${globalPrefix}__metroExport`;
+}
+
 export default function getPreludeCode({
   extraVars,
+  treeShake,
   isDev,
   globalPrefix,
   requireCycleIgnorePatterns,
   unstable_forceFullRefreshPatterns,
 }: {
-  +extraVars?: {[string]: unknown, ...},
-  +isDev: boolean,
-  +globalPrefix: string,
-  +requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
-  +unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>,
+  readonly extraVars?: {[key: string]: unknown, ...},
+  readonly treeShake?: boolean,
+  readonly isDev: boolean,
+  readonly globalPrefix: string,
+  readonly requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
+  readonly unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>,
 }): string {
   const vars = [
     // Ensure these variable names match the ones referenced in metro-runtime
@@ -47,21 +55,29 @@ export default function getPreludeCode({
     );
   }
 
-  return `var ${vars.join(',')};${processEnv(
+  const helper = getExportHelperName(globalPrefix);
+  const exportHelper =
+    treeShake === true
+      ? `Object.defineProperty(globalThis,${JSON.stringify(helper)},{configurable:true,value:` +
+        'function(exports,name,get){Object.defineProperty(exports,name===undefined?"__esModule":name,' +
+        'get?{enumerable:true,get:get}:{value:true})}});' +
+        `globalThis.${helper}.readDefault=function(source){return source&&source.__esModule?source.default:source};` +
+        `globalThis.${helper}.createExportAll=${createExportAll};`
+      : '';
+  return `var ${vars.join(',')};${exportHelper}${processEnv(
     isDev ? 'development' : 'production',
   )}`;
 }
 
 const excluded = new Set(['__BUNDLE_START_TIME__', '__DEV__', 'process']);
 
-function formatExtraVars(extraVars: ?{[string]: unknown, ...}): Array<string> {
+function formatExtraVars(
+  extraVars: ?{[key: string]: unknown, ...},
+): Array<string> {
   const assignments = [];
 
   for (const key in extraVars) {
     if (extraVars.hasOwnProperty(key) && !excluded.has(key)) {
-      /* $FlowFixMe[incompatible-type](>=0.95.0 site=react_native_fb) This comment suppresses an
-       * error found when Flow v0.95 was deployed. To see the error, delete
-       * this comment and run Flow. */
       assignments.push(`${key}=${JSON.stringify(extraVars[key])}`);
     }
   }

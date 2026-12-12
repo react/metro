@@ -12,17 +12,22 @@
 import type {DeltaResult, Module, ReadOnlyGraph} from '../types';
 import type {HmrModule} from 'metro-runtime/src/modules/types';
 
+import {
+  VIRTUAL_MODULE_URL_PARAM,
+  getModuleSourcePath,
+  isVirtualModulePath,
+} from '../../lib/modulePath';
 import {isJsModule, wrapModule} from './helpers/js';
+import debugModule from 'debug';
 import * as jscSafeUrl from 'jsc-safe-url';
 import {addParamsToDefineCall} from 'metro-transform-plugins';
-import path from 'path';
+import path from 'node:path';
 
-// eslint-disable-next-line import/no-commonjs
-const debug = require('debug')('Metro:HMR');
+const debug = debugModule('Metro:HMR');
 
 type Options = Readonly<{
   clientUrl: URL,
-  createModuleId: string => number,
+  createModuleId: (absolutePath: string) => number,
   includeAsyncPaths: boolean,
   projectRoot: string,
   serverRoot: string,
@@ -38,17 +43,15 @@ function generateModules(
 
   for (const module of sourceModules) {
     if (isJsModule(module)) {
+      const sourcePath = getModuleSourcePath(module.path);
       const getPathname = (extension: 'bundle' | 'map') => {
         return (
           path
             .relative(
               options.serverRoot ?? options.projectRoot,
-              path.join(
-                path.dirname(module.path),
-                path.basename(module.path, path.extname(module.path)) +
-                  '.' +
-                  extension,
-              ),
+              // Keep the file extension, as for async bundle paths, so that the
+              // server resolves the URL to this exact file.
+              sourcePath + '.' + extension,
             )
             .split(path.sep)
             // using this Metro particular convention for encoding file paths as URL paths.
@@ -59,6 +62,12 @@ function generateModules(
 
       const clientUrl = new URL(options.clientUrl);
       clientUrl.searchParams.delete('excludeSource');
+      if (graph.transformOptions.platform != null) {
+        clientUrl.searchParams.set('platform', graph.transformOptions.platform);
+      }
+      if (isVirtualModulePath(module.path)) {
+        clientUrl.searchParams.set(VIRTUAL_MODULE_URL_PARAM, 'true');
+      }
 
       clientUrl.pathname = getPathname('map');
       const sourceMappingURL = clientUrl.toString();
@@ -96,6 +105,7 @@ function prepareModule(
 ): string {
   const code = wrapModule(module, {
     ...options,
+    platform: graph.transformOptions.platform,
     sourceUrl: options.clientUrl.toString(),
     dev: true,
   });
@@ -104,7 +114,6 @@ function prepareModule(
   // Transform the inverse dependency paths to ids.
   const inverseDependenciesById = Object.create(null);
   Object.keys(inverseDependencies).forEach((path: string) => {
-    // $FlowFixMe[prop-missing]
     // $FlowFixMe[invalid-computed-prop]
     inverseDependenciesById[options.createModuleId(path)] = inverseDependencies[
       path
@@ -114,7 +123,7 @@ function prepareModule(
 }
 
 /**
- * Instead of adding the whole inverseDependncies object into each changed
+ * Instead of adding the whole inverseDependencies object into each changed
  * module (which can be really huge if the dependency graph is big), we only
  * add the needed inverseDependencies for each changed module (we do this by
  * traversing upwards the dependency graph).
@@ -124,7 +133,7 @@ function getInverseDependencies(
   graph: ReadOnlyGraph<>,
   inverseDependencies: {[key: string]: Array<string>, ...} = {},
 ): {[key: string]: Array<string>, ...} {
-  // Dependency alredy traversed.
+  // Dependency already traversed.
   if (path in inverseDependencies) {
     return inverseDependencies;
   }
@@ -148,9 +157,9 @@ export default function hmrJSBundle(
   graph: ReadOnlyGraph<>,
   options: Options,
 ): {
-  +added: ReadonlyArray<HmrModule>,
-  +deleted: ReadonlyArray<number>,
-  +modified: ReadonlyArray<HmrModule>,
+  readonly added: ReadonlyArray<HmrModule>,
+  readonly deleted: ReadonlyArray<number>,
+  readonly modified: ReadonlyArray<HmrModule>,
 } {
   return {
     added: generateModules(delta.added.values(), graph, options),

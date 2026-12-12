@@ -11,36 +11,35 @@
 
 'use strict';
 
-import fs from 'fs';
 // $FlowFixMe[untyped-import] micromatch is used for glob matching in sideEffects patterns.
 import micromatch from 'micromatch';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
 /**
  * Build a `(modulePath) => boolean` function that reads sideEffects from
  * each module's nearest package.json (with an in-process cache).
  */
 export function buildHasSideEffectsFn(): (modulePath: string) => boolean {
-  const dirToInfo: Map<string, {sideEffects: mixed, root: string} | null> =
+  const dirToInfo: Map<string, {sideEffects: unknown, root: string} | null> =
     new Map();
-  const pkgSideEffects: Map<string, mixed> = new Map();
 
-  function lookupDir(dir: string): {sideEffects: mixed, root: string} | null {
+  function lookupDir(dir: string): {sideEffects: unknown, root: string} | null {
     if (dirToInfo.has(dir)) {
       return dirToInfo.get(dir) ?? null;
     }
+    // Match DependencyGraph's package boundary for unmanifested dependencies.
+    if (path.basename(dir) === 'node_modules') {
+      return null;
+    }
     const pkgJsonPath = path.join(dir, 'package.json');
     if (fs.existsSync(pkgJsonPath)) {
-      let sideEffects: mixed = undefined;
-      if (!pkgSideEffects.has(pkgJsonPath)) {
-        try {
-          const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
-          sideEffects = pkg.sideEffects;
-        } catch {}
-        pkgSideEffects.set(pkgJsonPath, sideEffects);
-      } else {
-        sideEffects = pkgSideEffects.get(pkgJsonPath);
-      }
+      let sideEffects: unknown = undefined;
+      try {
+        sideEffects = JSON.parse(
+          fs.readFileSync(pkgJsonPath, 'utf8'),
+        ).sideEffects;
+      } catch {}
       const info = {sideEffects, root: dir};
       dirToInfo.set(dir, info);
       return info;
@@ -57,26 +56,9 @@ export function buildHasSideEffectsFn(): (modulePath: string) => boolean {
 
   return (modulePath: string): boolean => {
     const info = lookupDir(path.dirname(modulePath));
-    if (info == null) {
-      return true; // no package.json found → assume side effects
-    }
-    const {sideEffects} = info;
-    if (sideEffects == null || sideEffects === true || sideEffects === false) {
-      const normalizedSideEffects: boolean | void =
-        sideEffects == null ? undefined : sideEffects;
-      return hasSideEffects(modulePath, normalizedSideEffects, info.root);
-    }
-    if (Array.isArray(sideEffects)) {
-      const patterns: Array<string> = [];
-      for (const item of sideEffects) {
-        if (typeof item !== 'string') {
-          return true;
-        }
-        patterns.push(item);
-      }
-      return hasSideEffects(modulePath, patterns, info.root);
-    }
-    return true;
+    return (
+      info == null || hasSideEffects(modulePath, info.sideEffects, info.root)
+    );
   };
 }
 
@@ -94,21 +76,38 @@ export function buildHasSideEffectsFn(): (modulePath: string) => boolean {
  */
 export default function hasSideEffects(
   modulePath: string,
-  sideEffects: boolean | ReadonlyArray<string> | void,
+  sideEffects: unknown,
   packageRoot: string,
 ): boolean {
-  if (sideEffects == null || sideEffects === true) {
-    return true;
+  if (typeof sideEffects === 'boolean') {
+    return sideEffects;
   }
-  if (sideEffects === false) {
-    return false;
+  if (!Array.isArray(sideEffects)) {
+    return true;
   }
   const relativePath = path
     .relative(packageRoot, modulePath)
     .split(path.sep)
     .join('/');
-  return (
-    micromatch.isMatch(relativePath, sideEffects) ||
-    micromatch.isMatch('./' + relativePath, sideEffects)
-  );
+  for (const pattern of sideEffects) {
+    if (typeof pattern !== 'string' || pattern.length === 0) {
+      return true;
+    }
+    try {
+      // A slashless pattern is shorthand for **/<pattern>. A leading ./
+      // counts as a slash and anchors the pattern to the package root.
+      if (
+        micromatch.isMatch(relativePath, pattern, {
+          basename: !pattern.includes('/'),
+          dot: true,
+        })
+      ) {
+        return true;
+      }
+    } catch {
+      // An invalid glob is not evidence that a module can be discarded.
+      return true;
+    }
+  }
+  return false;
 }

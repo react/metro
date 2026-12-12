@@ -7,13 +7,6 @@
  * @format
  */
 
-let plugins;
-try {
-  plugins = require('./.prettier-plugins.fb.js');
-} catch {
-  plugins = ['prettier-plugin-hermes-parser'];
-}
-
 module.exports = {
   arrowParens: 'avoid',
   bracketSameLine: true,
@@ -21,12 +14,18 @@ module.exports = {
   requirePragma: true,
   singleQuote: true,
   trailingComma: 'all',
-  plugins,
   overrides: [
     {
       files: ['*.js', '*.flow'],
       options: {
-        parser: 'hermes',
+        parser: 'flow',
+      },
+    },
+    {
+      files: ['docs/*.md'],
+      options: {
+        parser: 'markdown',
+        requirePragma: false,
       },
     },
   ],

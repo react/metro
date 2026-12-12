@@ -1,19 +1,19 @@
 [ignore]
-<PROJECT_ROOT>/packages/.*/build/.*
-<PROJECT_ROOT>/\.hg/.*
+packages/*/build/**
+.hg/**
+.sl/**
+.git/**
+.claude/**
 # this transient dep bundles tests with their package, which flow attempts to parse
 # and crashes out as the test includes purposely malformed json
-<PROJECT_ROOT>\(/.*\)?/node_modules/resolve/test/.*
+**/node_modules/resolve/test/**
+**/node_modules/invariant/**
 
 [options]
 emoji=true
-
 format.bracket_spacing=false
 
 munge_underscores=true
-enums=true
-casting_syntax=as
-experimental.pattern_matching=true
 
 module.name_mapper='\(metro-[^/]*\)' -> '<PROJECT_ROOT>/packages/\1/src/index.js'
 
@@ -38,4 +38,4 @@ untyped-import
 untyped-type-import
 
 [version]
-^0.304.0
+^0.346.0

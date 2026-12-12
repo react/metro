@@ -12,12 +12,15 @@
 
 import type {PluginOptions, State} from '../inline-requires-plugin';
 import type {Plugins} from '@babel/core';
+import type {Node as BabelNode} from '@babel/types';
 import type {PluginTesterOptions} from 'babel-plugin-tester';
 
+import importExportPlugin from '../import-export-plugin';
 import inlineRequiresPlugin from '../inline-requires-plugin';
 import validateOutputAst from './validateOutputAst';
 import * as babel from '@babel/core';
 import pluginTester from 'babel-plugin-tester';
+import vm from 'node:vm';
 import nullthrows from 'nullthrows';
 
 type TestCases = PluginTesterOptions<PluginOptions, State>['tests'];
@@ -237,6 +240,118 @@ const TEST_CASES: TestCases = {
     code: ['const a = require("Foo", "Bar", 47);', '', 'a();'].join('\n'),
     snapshot: true,
   },
+
+  'inlines destructured requires': {
+    code: [
+      'const {a, b: c, "d-e": de} = require("foo");',
+      'a();',
+      'c.x();',
+      'de();',
+    ].join('\n'),
+    snapshot: true,
+  },
+
+  'inlines destructured requires referenced across scopes': {
+    code: [
+      'const {a, b} = require("foo");',
+      'function f() {',
+      '  return a() + b();',
+      '}',
+      'function g() {',
+      '  if (b()) {',
+      '    a();',
+      '  }',
+      '}',
+    ].join('\n'),
+    snapshot: true,
+  },
+
+  'deletes unused destructured requires': {
+    code: ['const {a} = require("foo");'].join('\n'),
+    snapshot: true,
+  },
+
+  'ignores empty destructured requires': {
+    code: ['const {} = require("foo");'].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured requires with defaults': {
+    code: ['const {', '  a = 1', '} = require("foo");', 'a();'].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured requires with rest elements': {
+    code: [
+      'const {',
+      '  a,',
+      '  ...rest',
+      '} = require("foo");',
+      'a(rest);',
+    ].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores nested destructured requires': {
+    code: [
+      'const {',
+      '  a: {',
+      '    b',
+      '  }',
+      '} = require("foo");',
+      'b();',
+    ].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured requires with computed keys': {
+    code: ['const {', '  [key]: a', '} = require("foo");', 'a();'].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured requires that are re-assigned': {
+    code: [
+      'let {',
+      '  a,',
+      '  b',
+      '} = require("foo");',
+      'b = 1;',
+      'a(b);',
+    ].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured properties that are re-assigned': {
+    code: [
+      'var X = require("X");',
+      'const {a} = require("X");',
+      'X.a = function() {',
+      '  a();',
+      '};',
+    ].join('\n'),
+    snapshot: true,
+  },
+
+  'ignores requires exported by name': {
+    code: ['var foo = require("foo");', 'foo();', 'export { foo };'].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured requires exported by name': {
+    code: [
+      'const {',
+      '  a',
+      '} = require("foo");',
+      'a();',
+      'export { a };',
+    ].join('\n'),
+    snapshot: false,
+  },
+
+  'ignores destructured requires in `ignoredRequires`': {
+    code: ['const {', '  a', '} = require("CommonFoo");', 'a();'].join('\n'),
+    snapshot: false,
+  },
 };
 
 describe.each([true, false])('memoizeCalls=%s:', memoizeCalls => {
@@ -256,6 +371,95 @@ describe.each([true, false])('memoizeCalls=%s:', memoizeCalls => {
 });
 
 describe('inline-requires', () => {
+  test.each([[false], [true]])(
+    'ignores requires referenced in type annotations (memoizeCalls=%s)',
+    memoizeCalls => {
+      const source = [
+        'const foo = require("foo");',
+        'const {a} = require("bar");',
+        'type T = typeof foo | typeof a;',
+        'foo(a);',
+      ].join('\n');
+      const transformFlow = (plugins: Plugins) =>
+        babel.transformSync(source, {
+          babelrc: false,
+          configFile: false,
+          parserOpts: {plugins: ['flow']},
+          plugins,
+        })?.code;
+      expect(transformFlow([[inlineRequiresPlugin, {memoizeCalls}]])).toBe(
+        transformFlow([]),
+      );
+    },
+  );
+
+  test.each([[false], [true]])(
+    'inlines destructured requires exported by the import-export plugin (memoizeCalls=%s)',
+    memoizeCalls => {
+      // The import-export plugin runs first in the same pass and inserts
+      // `exports.a = a` after `a()`, with no source location.
+      const code = nullthrows(
+        babel.transformSync(
+          ['const {a} = require("foo");', 'a();', 'export {a};'].join('\n'),
+          {
+            babelrc: false,
+            configFile: false,
+            sourceType: 'module',
+            plugins: [
+              [
+                importExportPlugin,
+                {
+                  importAll: '_$$_IMPORT_ALL',
+                  importDefault: '_$$_IMPORT_DEFAULT',
+                  resolve: false,
+                },
+              ],
+              [inlineRequiresPlugin, {memoizeCalls}],
+            ],
+          },
+        )?.code,
+      );
+      expect(code).not.toMatch(/const \{/);
+      const foo = {a: jest.fn()};
+      const exports: {a?: unknown} = {};
+      vm.runInNewContext(code, {require: () => foo, exports});
+      expect(foo.a).toHaveBeenCalledTimes(1);
+      expect(exports.a).toBe(foo.a);
+    },
+  );
+
+  test.each([
+    ['an optional call', 'cb?.(foo.a);'],
+    ['an optional member', 'cb?.[foo.a];'],
+    ['a later link of an optional chain', 'cb?.x.y(foo.a);'],
+    ['a logical assignment', 'let x = 1; x ||= foo.a;'],
+    ['a default value', 'const {x = foo.a} = {x: 2};'],
+    ['an optional call, destructured', 'cb?.(a);'],
+  ])(
+    'memoizes a require whose first reference, in %s, is skipped',
+    (_, skipped) => {
+      const code = nullthrows(
+        babel.transformSync(
+          [
+            'const foo = require("foo");',
+            'const {a} = require("foo");',
+            'const cb = null;',
+            skipped,
+            'out.push(foo.a, a);',
+          ].join('\n'),
+          {
+            babelrc: false,
+            configFile: false,
+            plugins: [[inlineRequiresPlugin, {memoizeCalls: true}]],
+          },
+        )?.code,
+      );
+      const out: Array<unknown> = [];
+      vm.runInNewContext(code, {require: () => ({a: 1}), out});
+      expect(out).toEqual([1, 1]);
+    },
+  );
+
   const transform = (
     source: ReadonlyArray<string>,
     plugins?: Plugins = [[inlineRequiresPlugin, {}]],

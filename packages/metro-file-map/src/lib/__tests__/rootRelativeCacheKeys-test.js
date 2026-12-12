@@ -9,7 +9,7 @@
  */
 
 import type {BuildParameters, FileMapPlugin} from '../../flow-types';
-import typeof PathModule from 'path';
+import typeof PathModule from 'node:path';
 
 import rootRelativeCacheKeys from '../rootRelativeCacheKeys';
 
@@ -19,10 +19,11 @@ const getMockPlugin = (cacheKey: string): FileMapPlugin<> => ({
 });
 
 const buildParameters: BuildParameters = {
+  additionalBasenames: ['A'],
+  additionalFiles: ['/root/a/.env'],
   computeSha1: false,
   enableSymlinks: false,
   extensions: ['a'],
-  forceNodeFilesystemAPI: false,
   ignorePattern: /a/,
   plugins: [getMockPlugin('1')],
   retainAllFiles: false,
@@ -67,7 +68,6 @@ test('returns a distinct cache key for any change', () => {
     key: T,
     newVal: BuildParameters[T],
   ): BuildParameters => {
-    // $FlowFixMe[invalid-computed-prop] Can't use a union for a computed prop
     // $FlowFixMe[incompatible-indexer]
     return {...buildParameters, [key]: newVal};
   };
@@ -77,13 +77,14 @@ test('returns a distinct cache key for any change', () => {
       // Boolean
       case 'computeSha1':
       case 'enableSymlinks':
-      case 'forceNodeFilesystemAPI':
       case 'retainAllFiles':
         return varyDefault(key, !buildParameters[key]);
       // Strings
       case 'cacheBreaker':
         return varyDefault(key, 'foo');
       // String arrays
+      case 'additionalBasenames':
+      case 'additionalFiles':
       case 'extensions':
       case 'roots':
         return varyDefault(key, ['foo']);
@@ -116,19 +117,29 @@ test('returns a distinct cache key for any change', () => {
   }
 });
 
+test('returns the same cache key whatever the order of additionalFiles', () => {
+  const key = (additionalFiles: ReadonlyArray<string>) =>
+    rootRelativeCacheKeys({...buildParameters, additionalFiles})
+      .relativeConfigHash;
+  expect(key(['/root/a/.env', '/root/b/.env'])).toBe(
+    key(['/root/b/.env', '/root/a/.env']),
+  );
+});
+
 describe('cross-platform cache keys', () => {
   afterEach(() => {
-    jest.unmock('path');
+    jest.unmock('node:path');
   });
 
   test('returns the same cache key for Windows and POSIX path parameters', () => {
     let mockPathModule;
-    jest.mock('path', () => mockPathModule);
+    jest.mock('node:path', () => mockPathModule);
 
     jest.resetModules();
     mockPathModule = jest.requireActual<PathModule>('path').posix;
     const configHashPosix = require('../rootRelativeCacheKeys').default({
       ...buildParameters,
+      additionalFiles: ['/root/a/.env', '/b/c/.env.local'],
       rootDir: '/root',
       roots: ['/root/a', '/b/c'],
     }).relativeConfigHash;
@@ -137,6 +148,7 @@ describe('cross-platform cache keys', () => {
     mockPathModule = jest.requireActual<PathModule>('path').win32;
     const configHashWin32 = require('../rootRelativeCacheKeys').default({
       ...buildParameters,
+      additionalFiles: ['c:\\root\\a\\.env', 'c:\\b\\c\\.env.local'],
       rootDir: 'c:\\root',
       roots: ['c:\\root\\a', 'c:\\b\\c'],
     }).relativeConfigHash;

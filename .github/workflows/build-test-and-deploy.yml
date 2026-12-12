@@ -1,12 +1,14 @@
-name: facebook/metro/build-test-and-deploy
+name: react/metro/build-test-and-deploy
 on:
   pull_request:
-    types: [opened, synchronize]
   push:
+    branches:
+      - main
     tags:
 # The job is triggered for any tag push. Tag format validation will be done
 # as part of the deploy job for clearer error reporting for bad tag formatting
       - '**'
+  workflow_dispatch:
 
 # ref us unique per PR (refs/pull/<pr_number>/merge)
 # and per pushed tag (refs/tags/<tag_name>)
@@ -26,20 +28,22 @@ permissions:
 jobs:
   run-js-checks:
     runs-on: ubuntu-latest
-    name: "Type check, lint, smoke test"
+    name: "Type check, lint, format, smoke test"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/yarn-install
       - run: yarn typecheck
       - run: yarn typecheck-ts
       - run: yarn lint
+      - run: yarn lint-markdown
+      - run: yarn format-check
       - run: yarn test-smoke
 
   test-with-coverage:
     runs-on: ubuntu-latest
     name: "Tests with coverage"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/yarn-install
       - run: yarn test-coverage
       - run: "./.github/scripts/install_codecov.sh"
@@ -52,15 +56,47 @@ jobs:
         runs-on: ['ubuntu-latest', 'windows-latest', 'macos-latest']
         # Sync with nightly-tests.yml
         node-version: [
-          '20.19.4', # minimum supported
-          'lts/-1',  # previous lts
+          '22.13.0', # minimum supported
           'lts/*',   # latest lts
-          'latest'   # latest node version
+          '*'        # latest stable node version ('latest' includes prereleases)
         ]
     uses: ./.github/workflows/test.yml
     with:
       node-version: ${{ matrix.node-version }}
       runs-on: ${{ matrix.runs-on }}
+
+  # Yarn hoists everything into the root node_modules, which can hide
+  # undeclared dependencies. pnpm's isolated node_modules catches them.
+  test-pnpm:
+    runs-on: ubuntu-latest
+    name: "Tests [pnpm, isolated node_modules]"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 'lts/*'
+      # yarn.lock is the source of truth - generate pnpm-lock.yaml from it
+      - run: pnpm import
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run typecheck-ts
+      - run: pnpm run lint
+      - name: Run Jest Tests
+        run: |
+          max_attempts=3
+          attempt=1
+          until pnpm exec jest --ci --maxWorkers 4; do
+            if [ $attempt -ge $max_attempts ]; then
+              echo "Tests failed after $max_attempts attempts"
+              exit 1
+            fi
+            echo "Attempt $attempt failed, retrying..."
+            attempt=$((attempt + 1))
+            sleep 5
+          done
 
   deploy:
     # runs only on tag pushes
@@ -72,7 +108,7 @@ jobs:
       contents: read
       id-token: write  # Required for npm provenance / OIDC trusted publishing
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/yarn-install
       - run: "./.github/scripts/publish.sh"
         env:
