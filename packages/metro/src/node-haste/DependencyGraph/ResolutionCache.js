@@ -35,20 +35,10 @@ type Entry = {
   readonly platformKey: string | symbol,
 };
 
-const EMPTY: ReadonlyArray<string> = [];
-
-function toArray(strings: ReadonlySet<string>): ReadonlyArray<string> {
-  return strings.size === 0 ? EMPTY : Array.from(strings);
-}
-
-function toRecord({
-  existence,
-  content,
-  haste,
-}: ResolutionObservations): ObservationRecord {
+function toRecord({lookups, haste}: ResolutionObservations): ObservationRecord {
   return {
-    existence: toArray(existence),
-    content: toArray(content),
+    // A copy holds only the lookups made, without room to grow.
+    lookups: lookups.slice(),
     haste: haste == null ? null : Array.from(haste),
   };
 }

@@ -9,16 +9,16 @@
  * @oncall react_native
  */
 
+import type {ObservedLookup} from '../DeltaBundler/types';
 import type {ChangeEvent, HastePlugin} from 'metro-file-map';
 
 import {getPluginChanges} from 'metro-file-map';
 import path from 'node:path';
 
-// What a key observed, in the buckets of `ResolutionObservations`, each
-// without duplicates.
+// What a key observed: the lookups it made, which may be shared with other
+// records, and the Haste names it looked up, as in `ResolutionObservations`.
 export type ObservationRecord = Readonly<{
-  existence: ReadonlyArray<string>,
-  content: ReadonlyArray<string>,
+  lookups: ReadonlyArray<ObservedLookup>,
   haste: ?ReadonlyArray<string>,
 }>;
 
@@ -127,14 +127,23 @@ function recordIsInvalidated(
   record: ObservationRecord,
   {addedOrRemoved, modified, hasteNames}: ObservedChanges,
 ): boolean {
-  for (const canonicalPath of record.existence) {
-    if (addedOrRemoved.has(canonicalPath)) {
-      return true;
+  for (const lookup of record.lookups) {
+    if (typeof lookup === 'string') {
+      if (addedOrRemoved.has(lookup)) {
+        return true;
+      }
+      continue;
     }
-  }
-  for (const canonicalPath of record.content) {
-    if (addedOrRemoved.has(canonicalPath) || modified.has(canonicalPath)) {
-      return true;
+    const {existence, content} = lookup;
+    for (const canonicalPath of existence) {
+      if (addedOrRemoved.has(canonicalPath)) {
+        return true;
+      }
+    }
+    for (const canonicalPath of content) {
+      if (addedOrRemoved.has(canonicalPath) || modified.has(canonicalPath)) {
+        return true;
+      }
     }
   }
   if (record.haste != null) {

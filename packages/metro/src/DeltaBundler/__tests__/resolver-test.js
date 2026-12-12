@@ -12,11 +12,7 @@
 'use strict';
 
 import type {ResolverInputOptions} from '../../shared/types';
-import type {
-  BundlerResolution,
-  ResolutionObservations,
-  TransformResultDependency,
-} from '../types';
+import type {BundlerResolution, TransformResultDependency} from '../types';
 import type {InputConfigT} from 'metro-config';
 
 const {getDefaultConfig, mergeConfig} = require('metro-config');
@@ -128,13 +124,18 @@ function dep(name: string): TransformResultDependency {
     await dependencyGraph.ready();
 
     return {
-      // Resolves without the resolution cache, recording what is observed.
+      // Resolves without the resolution cache, and gives what the lookups it
+      // made observed.
       observe: (
         from: string,
         dependency: TransformResultDependency,
       ): {
         resolution: BundlerResolution,
-        observations: ResolutionObservations,
+        observations: {
+          existence: Set<string>,
+          content: Set<string>,
+          haste: ?Set<string>,
+        },
       } => {
         const observations = createObservations();
         // $FlowFixMe[prop-missing] - The module resolver is private, and is the only way to read what a resolution observed.
@@ -146,7 +147,22 @@ function dep(name: string): TransformResultDependency {
           {dev: true},
           observations,
         );
-        return {resolution, observations};
+        const existence = new Set<string>();
+        const content = new Set<string>();
+        for (const lookup of observations.lookups) {
+          if (typeof lookup === 'string') {
+            existence.add(lookup);
+          } else {
+            lookup.existence.forEach(canonicalPath =>
+              existence.add(canonicalPath),
+            );
+            lookup.content.forEach(canonicalPath => content.add(canonicalPath));
+          }
+        }
+        return {
+          resolution,
+          observations: {existence, content, haste: observations.haste},
+        };
       },
       resolve: (
         from: string,
@@ -3417,6 +3433,16 @@ function dep(name: string): TransformResultDependency {
             haste: null,
           },
         });
+      });
+
+      test('records lookups remembered from another resolution in full', async () => {
+        setMockFileSystem({'index.js': '', 'other.js': '', real: {'x.js': ''}});
+        fs.symlinkSync(p('/root/real'), p('/root/link'));
+        resolver = await createResolver(incremental, 'ios');
+        const first = resolver.observe(p('/root/index.js'), dep('./link/x'));
+        const second = resolver.observe(p('/root/other.js'), dep('./link/x'));
+        expect(first.observations.content).toEqual(canonical('link'));
+        expect(second).toEqual(first);
       });
 
       test('records every asset variant probed', async () => {

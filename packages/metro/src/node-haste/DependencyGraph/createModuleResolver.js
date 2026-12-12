@@ -9,13 +9,17 @@
  * @oncall react_native
  */
 
-import type {ResolutionObservations} from '../../DeltaBundler/types';
+import type {
+  LookupObservations,
+  ResolutionObservations,
+} from '../../DeltaBundler/types';
 import type {PackageCache} from '../PackageCache';
 import type {ConfigT} from 'metro-config';
 import type {FileSystem, HasteMap} from 'metro-file-map';
 import type {FileSystemLookup} from 'metro-resolver';
 
 import getSchemeResolvers from '../../lib/getSchemeResolvers';
+import memoizeObserved from './memoizeObserved';
 import {ModuleResolver} from './ModuleResolution';
 import path from 'node:path';
 
@@ -32,20 +36,24 @@ export default function createModuleResolver({
   hasteMap,
   packageCache,
 }: CreateModuleResolverOptions): ModuleResolver {
-  const fileSystemLookup = (
-    filePath: string,
-    observations?: ?ResolutionObservations,
-  ): ReturnType<FileSystemLookup> => {
-    const result = fileSystem.lookup(filePath, observations);
-    if (result.exists) {
-      return {
-        exists: true,
-        realPath: result.realPath,
-        type: result.type,
-      };
-    }
-    return {exists: false};
-  };
+  // A module resolver is created again for every change event, so lookups are
+  // remembered only until the next one, as held resolutions are given out.
+  const fileSystemLookup = memoizeObserved(
+    (
+      filePath: string,
+      observations: ?LookupObservations,
+    ): ReturnType<FileSystemLookup> => {
+      const result = fileSystem.lookup(filePath, observations);
+      if (result.exists) {
+        return {
+          exists: true,
+          realPath: result.realPath,
+          type: result.type,
+        };
+      }
+      return {exists: false};
+    },
+  );
 
   return new ModuleResolver({
     assetExts: new Set(config.resolver.assetExts),
@@ -61,32 +69,31 @@ export default function createModuleResolver({
       hasteMap?.getModule(name, platform, true),
     getHastePackagePath: (name, platform) =>
       hasteMap?.getPackage(name, platform, true),
-    getPackage: (
-      packageJsonPath: string,
-      observations?: ?ResolutionObservations,
-    ) => {
-      let filePath = packageJsonPath;
-      if (config.resolver.unstable_incrementalResolution) {
-        // Read through the file map, so that a manifest outside it is treated
-        // as missing, and what was read is observed.
-        const result = fileSystem.lookup(packageJsonPath, observations);
-        if (!result.exists || result.type !== 'f') {
+    getPackage: memoizeObserved(
+      (packageJsonPath: string, observations: ?LookupObservations) => {
+        let filePath = packageJsonPath;
+        if (config.resolver.unstable_incrementalResolution) {
+          // Read through the file map, so that a manifest outside it is treated
+          // as missing, and what was read is observed.
+          const result = fileSystem.lookup(packageJsonPath, observations);
+          if (!result.exists || result.type !== 'f') {
+            return null;
+          }
+          observations?.content.add(result.canonicalPath);
+          filePath = result.realPath;
+        }
+        try {
+          return packageCache.getPackage(filePath).packageJson ?? null;
+        } catch {
+          // Non-existence or malformed JSON, we treat both as non-existent
           return null;
         }
-        observations?.content.add(result.canonicalPath);
-        filePath = result.realPath;
-      }
-      try {
-        return packageCache.getPackage(filePath).packageJson ?? null;
-      } catch {
-        // Non-existence or malformed JSON, we treat both as non-existent
-        return null;
-      }
-    },
-    getPackageForModule: (
-      absolutePath: string,
-      observations?: ?ResolutionObservations,
-    ) => packageCache.getPackageForModule(absolutePath, observations),
+      },
+    ),
+    getPackageForModule: memoizeObserved(
+      (absolutePath: string, observations: ?LookupObservations) =>
+        packageCache.getPackageForModule(absolutePath, observations),
+    ),
     mainFields: config.resolver.resolverMainFields,
     nodeModulesPaths: config.resolver.nodeModulesPaths,
     preferNativePlatform: true,
