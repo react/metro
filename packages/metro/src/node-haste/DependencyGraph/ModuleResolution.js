@@ -278,28 +278,21 @@ export class ModuleResolver {
         dev: resolverOptions.dev,
         disableHierarchicalLookup,
         extraNodeModules,
-        fileSystemLookup:
-          observations == null
-            ? fileSystemLookup
-            : filePath => fileSystemLookup(filePath, observations),
-        getPackage:
-          observations == null
-            ? getPackage
-            : packageJsonPath => getPackage(packageJsonPath, observations),
-        getPackageForModule:
-          observations == null
-            ? getPackageForModule
-            : absolutePath => getPackageForModule(absolutePath, observations),
+        // Capabilities are wrapped, so that more arguments from a custom
+        // resolver (e.g. through `Array.prototype.map`) aren't taken for
+        // observations.
+        fileSystemLookup: filePath => fileSystemLookup(filePath, observations),
+        getPackage: packageJsonPath =>
+          getPackage(packageJsonPath, observations),
+        getPackageForModule: absolutePath =>
+          getPackageForModule(absolutePath, observations),
         isESMImport: dependency.data.isESMImport,
         mainFields,
         nodeModulesPaths,
         originModulePath,
         preferNativePlatform,
-        resolveAsset:
-          observations == null
-            ? resolveAsset
-            : (dirPath, assetName, extension) =>
-                resolveAsset(dirPath, assetName, extension, observations),
+        resolveAsset: (dirPath, assetName, extension) =>
+          resolveAsset(dirPath, assetName, extension, observations),
         // Recorded by name, found or not: lookups fall back across platforms
         resolveHasteModule: (name: string) => {
           observeHasteName?.(name);
