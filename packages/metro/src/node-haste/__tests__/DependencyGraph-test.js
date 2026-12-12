@@ -124,8 +124,10 @@ describe('DependencyGraph', () => {
           resolverOptions,
           observations: ?{...ResolutionObservations},
         ) => {
-          observations?.existence.add('foo.js');
-          observations?.existence.add('foo.ios.js');
+          observations?.lookups.push({
+            existence: ['foo.js', 'foo.ios.js'],
+            content: [],
+          });
           return {type: 'sourceFile', filePath: '/foo.js'};
         },
       );
