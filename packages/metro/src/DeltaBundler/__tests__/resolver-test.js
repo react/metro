@@ -12,7 +12,11 @@
 'use strict';
 
 import type {ResolverInputOptions} from '../../shared/types';
-import type {TransformResultDependency} from '../types';
+import type {
+  BundlerResolution,
+  ResolutionObservations,
+  TransformResultDependency,
+} from '../types';
 import type {InputConfigT} from 'metro-config';
 
 const {getDefaultConfig, mergeConfig} = require('metro-config');
@@ -115,12 +119,35 @@ function dep(name: string): TransformResultDependency {
 
   async function createResolver(config: InputConfigT = {}, platform?: string) {
     const DependencyGraph = require('../../node-haste/DependencyGraph').default;
+    const {
+      createObservations,
+    } = require('../../node-haste/DependencyGraph/ModuleResolution');
     const dependencyGraph = new DependencyGraph(
       mergeConfig(await getDefaultConfig(p('/root')), defaultConfig, config),
     );
     await dependencyGraph.ready();
 
     return {
+      // Resolves without the resolution cache, recording what is observed.
+      observe: (
+        from: string,
+        dependency: TransformResultDependency,
+      ): {
+        resolution: BundlerResolution,
+        observations: ResolutionObservations,
+      } => {
+        const observations = createObservations();
+        // $FlowFixMe[prop-missing] - The module resolver is private, and is the only way to read what a resolution observed.
+        const resolution = dependencyGraph._moduleResolver.resolveDependency(
+          from,
+          dependency,
+          true,
+          platform ?? null,
+          {dev: true},
+          observations,
+        );
+        return {resolution, observations};
+      },
       resolve: (
         from: string,
         dependency: TransformResultDependency,
@@ -3289,21 +3316,21 @@ function dep(name: string): TransformResultDependency {
       const canonical = (...posixPaths: Array<string>) =>
         new Set(posixPaths.map(posixPath => joinPath(...posixPath.split('/'))));
 
-      test('resolutions carry no observations by default', async () => {
-        setMockFileSystem({'index.js': '', 'a.js': ''});
-        resolver = await createResolver();
-        expect(
-          resolver.resolve(p('/root/index.js'), dep('./a')),
-        ).not.toHaveProperty('unstable_observations');
-      });
-
-      test('records every candidate probed for a relative import', async () => {
+      test('resolutions are given without what they observed', async () => {
         setMockFileSystem({'index.js': '', 'a.js': ''});
         resolver = await createResolver(incremental, 'ios');
         expect(resolver.resolve(p('/root/index.js'), dep('./a'))).toEqual({
           type: 'sourceFile',
           filePath: p('/root/a.js'),
-          unstable_observations: {
+        });
+      });
+
+      test('records every candidate probed for a relative import', async () => {
+        setMockFileSystem({'index.js': '', 'a.js': ''});
+        resolver = await createResolver(incremental, 'ios');
+        expect(resolver.observe(p('/root/index.js'), dep('./a'))).toEqual({
+          resolution: {type: 'sourceFile', filePath: p('/root/a.js')},
+          observations: {
             // A more specific candidate appearing changes the result
             existence: canonical(
               'a',
@@ -3331,11 +3358,13 @@ function dep(name: string): TransformResultDependency {
         });
         resolver = await createResolver(incremental, 'ios');
         expect(
-          resolver.resolve(p('/root/deep/dir/index.js'), dep('pkg')),
+          resolver.observe(p('/root/deep/dir/index.js'), dep('pkg')),
         ).toEqual({
-          type: 'sourceFile',
-          filePath: p('/root/node_modules/pkg/main.js'),
-          unstable_observations: {
+          resolution: {
+            type: 'sourceFile',
+            filePath: p('/root/node_modules/pkg/main.js'),
+          },
+          observations: {
             existence: canonical(
               // The closest package to the origin
               'deep/dir/index.js',
@@ -3371,10 +3400,9 @@ function dep(name: string): TransformResultDependency {
         setMockFileSystem({'index.js': '', real: {'x.js': ''}});
         fs.symlinkSync(p('/root/real'), p('/root/link'));
         resolver = await createResolver(incremental, 'ios');
-        expect(resolver.resolve(p('/root/index.js'), dep('./link/x'))).toEqual({
-          type: 'sourceFile',
-          filePath: p('/root/real/x.js'),
-          unstable_observations: {
+        expect(resolver.observe(p('/root/index.js'), dep('./link/x'))).toEqual({
+          resolution: {type: 'sourceFile', filePath: p('/root/real/x.js')},
+          observations: {
             existence: canonical(
               'real/x',
               'real/x.ios.js',
@@ -3399,8 +3427,8 @@ function dep(name: string): TransformResultDependency {
         });
         resolver = await createResolver(incremental, 'ios');
         expect(
-          resolver.resolve(p('/root/index.js'), dep('./asset.png'))
-            .unstable_observations,
+          resolver.observe(p('/root/index.js'), dep('./asset.png'))
+            .observations,
         ).toEqual({
           existence: canonical(
             'asset.png',
@@ -3439,11 +3467,10 @@ function dep(name: string): TransformResultDependency {
           'ios',
         );
         expect(
-          resolver.resolve(p('/root/withBrowser/index.js'), dep('./gone')),
+          resolver.observe(p('/root/withBrowser/index.js'), dep('./gone')),
         ).toEqual({
-          type: 'sourceFile',
-          filePath: p('/root/empty.js'),
-          unstable_observations: {
+          resolution: {type: 'sourceFile', filePath: p('/root/empty.js')},
+          observations: {
             existence: canonical(
               // What led to the empty module
               'withBrowser/gone',
@@ -3460,14 +3487,6 @@ function dep(name: string): TransformResultDependency {
         });
       });
 
-      test('origins sharing a cached resolution share its observations', async () => {
-        setMockFileSystem({'index.js': '', 'other.js': '', 'a.js': ''});
-        resolver = await createResolver(incremental, 'ios');
-        const first = resolver.resolve(p('/root/index.js'), dep('./a'));
-        const second = resolver.resolve(p('/root/other.js'), dep('./a'));
-        expect(second).toBe(first);
-        expect(second.unstable_observations?.existence.size).toBeGreaterThan(0);
-      });
       describe('a custom resolver reading manifests', () => {
         const files = {
           'index.js': '',
@@ -3499,7 +3518,7 @@ function dep(name: string): TransformResultDependency {
           setMockFileSystem(files);
           const read: Array<?string> = [];
           resolver = await createResolver(config(read, true), 'ios');
-          const {unstable_observations: observations} = resolver.resolve(
+          const {observations} = resolver.observe(
             p('/root/index.js'),
             dep('./a'),
           );
@@ -3576,8 +3595,8 @@ function dep(name: string): TransformResultDependency {
           resolver = await createResolver(incremental, 'ios');
           // Bare specifiers go to the Haste map, which stays empty
           expect(
-            resolver.resolve(p('/root/index.js'), dep('pkg'))
-              .unstable_observations?.haste,
+            resolver.observe(p('/root/index.js'), dep('pkg')).observations
+              .haste,
           ).toBe(null);
         });
 
@@ -3602,8 +3621,8 @@ function dep(name: string): TransformResultDependency {
             'ios',
           );
           expect(
-            resolver.resolve(p('/root/index.js'), dep('./gone'))
-              .unstable_observations?.haste,
+            resolver.observe(p('/root/index.js'), dep('./gone')).observations
+              .haste,
           ).toEqual(new Set(['EmptyOverride']));
         });
 
@@ -3613,14 +3632,12 @@ function dep(name: string): TransformResultDependency {
             'hasteModule.js': '@providesModule hasteModule',
           });
           resolver = await createResolver(withHaste, 'ios');
-          const resolution = resolver.resolve(
+          const {resolution, observations} = resolver.observe(
             p('/root/index.js'),
             dep('hasteModule'),
           );
           expect(resolution.filePath).toBe(p('/root/hasteModule.js'));
-          expect(resolution.unstable_observations?.haste).toEqual(
-            new Set(['hasteModule']),
-          );
+          expect(observations.haste).toEqual(new Set(['hasteModule']));
         });
 
         test('records a name that is not found, since it may appear later', async () => {
@@ -3629,13 +3646,14 @@ function dep(name: string): TransformResultDependency {
             node_modules: {pkg: {'index.js': ''}},
           });
           resolver = await createResolver(withHaste, 'ios');
-          const resolution = resolver.resolve(p('/root/index.js'), dep('pkg'));
+          const {resolution, observations} = resolver.observe(
+            p('/root/index.js'),
+            dep('pkg'),
+          );
           expect(resolution.filePath).toBe(
             p('/root/node_modules/pkg/index.js'),
           );
-          expect(resolution.unstable_observations?.haste).toEqual(
-            new Set(['pkg']),
-          );
+          expect(observations.haste).toEqual(new Set(['pkg']));
         });
 
         test('records only the package name of a deep import', async () => {
@@ -3645,8 +3663,8 @@ function dep(name: string): TransformResultDependency {
           });
           resolver = await createResolver(withHaste, 'ios');
           expect(
-            resolver.resolve(p('/root/index.js'), dep('pkg/lib/thing'))
-              .unstable_observations?.haste,
+            resolver.observe(p('/root/index.js'), dep('pkg/lib/thing'))
+              .observations.haste,
           ).toEqual(new Set(['pkg']));
         });
 
@@ -3654,8 +3672,8 @@ function dep(name: string): TransformResultDependency {
           setMockFileSystem({'index.js': '', 'a.js': ''});
           resolver = await createResolver(withHaste, 'ios');
           expect(
-            resolver.resolve(p('/root/index.js'), dep('./a'))
-              .unstable_observations?.haste,
+            resolver.observe(p('/root/index.js'), dep('./a')).observations
+              .haste,
           ).toBe(null);
         });
 
@@ -3676,14 +3694,12 @@ function dep(name: string): TransformResultDependency {
             },
             'ios',
           );
-          const resolution = resolver.resolve(
+          const {resolution, observations} = resolver.observe(
             p('/root/index.js'),
             dep('aPackage'),
           );
           expect(resolution.filePath).toBe(p('/root/aPackage/index.js'));
-          expect(resolution.unstable_observations?.haste).toEqual(
-            new Set(['aPackage']),
-          );
+          expect(observations.haste).toEqual(new Set(['aPackage']));
         });
       });
     });

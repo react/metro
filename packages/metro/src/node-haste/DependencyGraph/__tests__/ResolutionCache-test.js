@@ -9,36 +9,35 @@
  * @oncall react_native
  */
 
-import type {BundlerResolution} from '../../../DeltaBundler/types';
+import type {
+  BundlerResolution,
+  ResolutionObservations,
+} from '../../../DeltaBundler/types';
 import type {ChangeEvent} from 'metro-file-map';
 
 import ResolutionCache from '../ResolutionCache';
 
-function sourceFile(
-  filePath: string,
+type Resolve = (observations: {...ResolutionObservations}) => BundlerResolution;
+
+// Resolves to `resolution`, observing the existence of `existence`.
+function observing(
+  resolution: BundlerResolution,
   existence: ReadonlyArray<string>,
-): BundlerResolution {
-  return {
-    type: 'sourceFile',
-    filePath,
-    unstable_observations: {
-      existence: new Set(existence),
-      content: new Set(),
-      haste: null,
-    },
+): Resolve {
+  return observations => {
+    for (const canonicalPath of existence) {
+      observations.existence.add(canonicalPath);
+    }
+    return resolution;
   };
 }
 
-function virtualModule(
-  filePath: string,
-  existence: ReadonlyArray<string>,
-): BundlerResolution {
-  return {
-    ...sourceFile(filePath, existence),
-    type: 'virtualModule',
-    source: Buffer.from(''),
-    sha1: '',
-  };
+function sourceFile(filePath: string): BundlerResolution {
+  return {type: 'sourceFile', filePath};
+}
+
+function virtualModule(filePath: string): BundlerResolution {
+  return {type: 'virtualModule', filePath, source: Buffer.from(''), sha1: ''};
 }
 
 function changeEvent(
@@ -69,7 +68,7 @@ describe('ResolutionCache', () => {
   // Resolves a dependency on `./foo` from a module in `/root`.
   const resolveFoo = (
     originModulePath: string,
-    resolve: () => BundlerResolution,
+    resolve: Resolve,
     platform: string = 'ios',
   ) =>
     cache.resolve('{}', '/root', originModulePath, './foo', platform, resolve);
@@ -84,8 +83,8 @@ describe('ResolutionCache', () => {
   });
 
   test('gives modules of a directory one resolution, per platform', () => {
-    const ios = sourceFile('/root/foo.ios.js', []);
-    const android = sourceFile('/root/foo.android.js', []);
+    const ios = sourceFile('/root/foo.ios.js');
+    const android = sourceFile('/root/foo.android.js');
     const resolve = jest.fn(() => ios);
 
     expect(resolveFoo('/root/a.js', resolve)).toBe(ios);
@@ -95,8 +94,8 @@ describe('ResolutionCache', () => {
   });
 
   test('gives each module its own resolution of a virtual module', () => {
-    const fromA = virtualModule('virtual:/root/a.js.foo', []);
-    const fromB = virtualModule('virtual:/root/b.js.foo', []);
+    const fromA = virtualModule('virtual:/root/a.js.foo');
+    const fromB = virtualModule('virtual:/root/b.js.foo');
     const resolveFromA = jest.fn(() => fromA);
 
     expect(resolveFoo('/root/a.js', resolveFromA)).toBe(fromA);
@@ -106,8 +105,8 @@ describe('ResolutionCache', () => {
   });
 
   test('resolves again after any change event', () => {
-    const before = sourceFile('/root/foo.js', []);
-    const after = sourceFile('/root/foo.js', []);
+    const before = sourceFile('/root/foo.js');
+    const after = sourceFile('/root/foo.js');
     resolveFoo('/root/a.js', () => before);
 
     cache.invalidate(changeEvent({modifiedFiles: [file('unrelated.js')]}));
@@ -116,10 +115,18 @@ describe('ResolutionCache', () => {
   });
 
   test('reports the modules given a resolution that a change invalidates', () => {
-    resolveFoo('/root/a.js', () => sourceFile('/root/foo.js', ['foo.ios.js']));
+    resolveFoo(
+      '/root/a.js',
+      observing(sourceFile('/root/foo.js'), ['foo.ios.js']),
+    );
     resolveFoo('/root/b.js', resolveHeld);
-    cache.resolve('{}', '/root', '/root/c.js', './bar', 'ios', () =>
-      sourceFile('/root/bar.js', ['bar.ios.js']),
+    cache.resolve(
+      '{}',
+      '/root',
+      '/root/c.js',
+      './bar',
+      'ios',
+      observing(sourceFile('/root/bar.js'), ['bar.ios.js']),
     );
 
     expect(
@@ -132,11 +139,15 @@ describe('ResolutionCache', () => {
   });
 
   test('keeps the modules of a resolution that is resolved again', () => {
-    resolveFoo('/root/a.js', () => sourceFile('/root/foo.js', ['foo.ios.js']));
+    resolveFoo(
+      '/root/a.js',
+      observing(sourceFile('/root/foo.js'), ['foo.ios.js']),
+    );
     resolveFoo('/root/b.js', resolveHeld);
     cache.invalidate(changeEvent({modifiedFiles: [file('unrelated.js')]}));
-    resolveFoo('/root/a.js', () =>
-      sourceFile('/root/foo.js', ['foo.native.js']),
+    resolveFoo(
+      '/root/a.js',
+      observing(sourceFile('/root/foo.js'), ['foo.native.js']),
     );
 
     expect(
@@ -148,8 +159,9 @@ describe('ResolutionCache', () => {
   });
 
   test('applies a change event once', () => {
-    const resolution = sourceFile('/root/foo.js', ['foo.ios.js']);
-    const resolve = jest.fn(() => resolution);
+    const resolve = jest.fn(
+      observing(sourceFile('/root/foo.js'), ['foo.ios.js']),
+    );
     resolveFoo('/root/a.js', resolve);
     const event = changeEvent({addedFiles: [file('foo.ios.js')]});
 
@@ -174,7 +186,7 @@ describe('ResolutionCache', () => {
     });
 
     test('is not held', () => {
-      const resolution = sourceFile('/root/foo.js', []);
+      const resolution = sourceFile('/root/foo.js');
       expect(resolveFoo('/root/a.js', () => resolution)).toBe(resolution);
     });
 

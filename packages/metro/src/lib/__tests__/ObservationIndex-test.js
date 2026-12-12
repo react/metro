@@ -9,8 +9,7 @@
  * @oncall react_native
  */
 
-import type {ResolutionObservations} from '../../DeltaBundler/types';
-import type {ObservedChanges} from '../ObservationIndex';
+import type {ObservationRecord, ObservedChanges} from '../ObservationIndex';
 import type {ChangeEvent} from 'metro-file-map';
 
 import ObservationIndex, {getObservedChanges} from '../ObservationIndex';
@@ -25,12 +24,8 @@ function record({
   existence?: ReadonlyArray<string>,
   content?: ReadonlyArray<string>,
   haste?: ReadonlyArray<string>,
-}): ResolutionObservations {
-  return {
-    existence: new Set(existence),
-    content: new Set(content),
-    haste: haste == null ? null : new Set(haste),
-  };
+}): ObservationRecord {
+  return {existence, content, haste: haste ?? null};
 }
 
 function changes({
