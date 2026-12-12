@@ -15,6 +15,11 @@ import type {TransformOptions} from './DeltaBundler/Worker';
 import type {DynamicRoot} from './lib/dynamicRoots';
 import type {ConfigT} from 'metro-config';
 import type {ChangeEvent} from 'metro-file-map';
+import type {
+  FinalizedOutput,
+  FinalizeOptions,
+  ModuleSyntaxMeta,
+} from 'metro-transform-worker';
 import type EventEmitter from 'node:events';
 
 import Transformer from './DeltaBundler/Transformer';
@@ -112,6 +117,21 @@ export default class Bundler {
       filePath,
       transformOptions,
       fileBuffer,
+    );
+  }
+
+  async finalizeModule(
+    transformResultKey: string,
+    code: string,
+    moduleSyntax: ModuleSyntaxMeta,
+    options: FinalizeOptions,
+  ): Promise<FinalizedOutput> {
+    await this.ready();
+    return nullthrows(this._transformer).finalizeModule(
+      transformResultKey,
+      code,
+      moduleSyntax,
+      options,
     );
   }
 

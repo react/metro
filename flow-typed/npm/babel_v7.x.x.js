@@ -1156,6 +1156,7 @@ declare module '@babel/generator' {
   }
 
   declare export type Options = {
+    inputSourceMap?: _BabelSourceMap,
     /**
      * Optional string to add as a block comment at the start of the output file
      */

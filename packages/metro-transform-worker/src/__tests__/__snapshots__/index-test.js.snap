@@ -118,10 +118,10 @@ exports[`transforms async generators 1`] = `
 
 exports[`transforms import/export syntax when experimental flag is on 1`] = `
 Object {
-  "mappings": ";;;EAAA,IAAOA,CAAC,GAAAC,kBAAA,CAAAC,cAAA;AAAY,G",
+  "mappings": ";;;EAAA,IAAAA,EAAA,GAAAC,OAAA,CAAAC,cAAA;AAAoB,G",
   "names": Array [
-    "c",
-    "_$$_IMPORT_DEFAULT",
+    "_c",
+    "require",
     "_dependencyMap",
   ],
 }

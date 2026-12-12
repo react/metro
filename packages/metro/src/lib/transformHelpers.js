@@ -111,7 +111,9 @@ async function calcTransformerOptions(
 
   return {
     ...baseOptions,
-    experimentalImportSupport: transform?.experimentalImportSupport || false,
+    experimentalImportSupport:
+      options.unstable_treeShake === true ||
+      transform?.experimentalImportSupport === true,
     inlineRequires: transform?.inlineRequires || false,
     nonInlinedRequires:
       transform?.nonInlinedRequires || baseIgnoredInlineRequires,
@@ -120,6 +122,9 @@ async function calcTransformerOptions(
       transform?.unstable_memoizeInlineRequires || false,
     unstable_nonMemoizedInlineRequires:
       transform?.unstable_nonMemoizedInlineRequires || [],
+    ...(options.unstable_treeShake === true
+      ? {unstable_treeShake: true}
+      : null),
   };
 }
 

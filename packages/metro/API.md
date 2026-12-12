@@ -118,6 +118,7 @@ export type JsTransformerConfig = Readonly<{
   unstable_allowRequireContext: boolean;
   unstable_memoizeInlineRequires?: boolean | undefined;
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
+  unstable_treeShake?: boolean | undefined;
   unstable_supportsInlineModules?: boolean | undefined;
 }>;
 
@@ -177,6 +178,7 @@ export class MetroServer {
   getWatchFolders(): ReadonlyArray<string>;
   processRequest: (req: IncomingMessage, res: ServerResponse, next: (e: null | undefined | Error) => void) => void;
   ready(): Promise<void>;
+  unstable_buildGraphForSerialization(bundleOptions: BundleOptions): Promise<GraphForSerialization>;
 }
 
 export type MixedOutput = {readonly data: unknown; readonly type: string};
@@ -188,6 +190,9 @@ export type Module<T = MixedOutput> = Readonly<{
   path: string;
   getSource: () => Buffer;
   unstable_transformResultKey?: null | undefined | string;
+  moduleSyntax?: ModuleSyntaxMeta | undefined;
+  sideEffects?: boolean | ReadonlyArray<string> | undefined;
+  sideEffectsRoot?: string | undefined;
 }>;
 
 export type ReadOnlyDependencies<T = MixedOutput> = ReadonlyMap<string, Module<T>>;
@@ -387,6 +392,7 @@ export type TransformResult<T = MixedOutput> = Readonly<{
   dependencies: ReadonlyArray<TransformResultDependency>;
   output: ReadonlyArray<T>;
   unstable_transformResultKey?: null | undefined | string;
+  moduleSyntax?: ModuleSyntaxMeta | undefined;
 }>;
 
 export type TransformResultDependency = Readonly<{
@@ -398,6 +404,8 @@ export type TransformResultDependency = Readonly<{
     isOptional?: boolean | undefined;
     locs: ReadonlyArray<ReadonlySourceLocation>;
     contextParams?: RequireContextParams | undefined;
+    importBindings?: ReadonlyArray<ImportBinding> | undefined;
+    reexportBindings?: ReadonlyArray<ReexportBinding> | undefined;
   }>;
 }>;
 

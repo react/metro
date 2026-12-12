@@ -62,6 +62,7 @@ type ModuleDefinition = {
   hasError: boolean,
   hot?: HotModuleReloadingData,
   importedAll: any,
+  earlyNamespace?: Exports,
   importedDefault: any,
   isInitialized: boolean,
   path?: string,
@@ -293,7 +294,10 @@ function metroImportAll(
   const maybeInitializedModule = modules.get(moduleIdReallyIsNumber);
 
   if (maybeInitializedModule && maybeInitializedModule.importedAll !== EMPTY) {
-    return maybeInitializedModule.importedAll;
+    return (
+      maybeInitializedModule.earlyNamespace ??
+      maybeInitializedModule.importedAll
+    );
   }
 
   const exports: Exports = metroRequire(moduleIdReallyIsNumber);
@@ -320,8 +324,55 @@ function metroImportAll(
   const initializedModule: ModuleDefinition = modules.get(
     moduleIdReallyIsNumber,
   );
-  return (initializedModule.importedAll = importedAll);
+  initializedModule.importedAll = importedAll;
+  return initializedModule.earlyNamespace ?? importedAll;
 }
+// A hoisted function may see a namespace before its dependency's turn to
+// execute. Keep the same namespace object, but don't start the factory early.
+metroImportAll.early = function (id: ModuleID): Exports {
+  const module = modules.get(id);
+  if (module == null || module.isInitialized) {
+    return metroImportAll(id);
+  }
+  if (module.earlyNamespace == null) {
+    function resolve(): Exports {
+      if (!module.isInitialized) {
+        return module.publicModule.exports;
+      }
+      if (module.importedAll === EMPTY) {
+        metroImportAll(id);
+      }
+      return module.importedAll;
+    }
+    module.earlyNamespace = new Proxy(
+      {},
+      {
+        get(_target, key) {
+          if (!module.isInitialized) {
+            throw new ReferenceError(
+              'Cannot access export before initialization',
+            );
+          }
+          return resolve()[key];
+        },
+        ownKeys() {
+          return Reflect.ownKeys(resolve());
+        },
+        getOwnPropertyDescriptor(_target, key) {
+          const descriptor = Object.getOwnPropertyDescriptor(resolve(), key);
+          if (descriptor != null) {
+            descriptor.configurable = true;
+          }
+          return descriptor;
+        },
+        has(_target, key) {
+          return key in resolve();
+        },
+      },
+    );
+  }
+  return module.earlyNamespace;
+};
 metroRequire.importAll = metroImportAll;
 
 // The `require.context()` syntax is never executed in the runtime because it is converted
@@ -915,6 +966,7 @@ if (__DEV__) {
     mod.hasError = false;
     mod.error = undefined;
     mod.importedAll = EMPTY;
+    mod.earlyNamespace = undefined;
     mod.importedDefault = EMPTY;
     mod.isInitialized = false;
     const prevExports = mod.publicModule.exports;

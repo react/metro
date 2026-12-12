@@ -49,6 +49,7 @@ export default function createModuleResolver({
 
   return new ModuleResolver({
     assetExts: new Set(config.resolver.assetExts),
+    collectPackageSideEffects: config.transformer.unstable_treeShake,
     disableHierarchicalLookup: config.resolver.disableHierarchicalLookup,
     emptyModulePath: config.resolver.emptyModulePath,
     extraNodeModules: config.resolver.extraNodeModules,

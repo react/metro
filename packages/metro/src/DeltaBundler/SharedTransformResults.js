@@ -90,6 +90,9 @@ export default class SharedTransformResults<T> {
         const result = {
           dependencies: computed.result.dependencies,
           output: computed.result.output,
+          ...(computed.result.moduleSyntax != null
+            ? {moduleSyntax: computed.result.moduleSyntax}
+            : null),
         };
         this.#settled.set(moduleKeyString, {
           key: computed.key,

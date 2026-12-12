@@ -61,6 +61,7 @@ module.exports = {
   getTransformPluginCacheKeyFiles: () => [
     require.resolve(__filename),
     require.resolve('./constant-folding-plugin'),
+    require.resolve('./createExportAll'),
     require.resolve('./import-export-plugin'),
     require.resolve('./inline-plugin'),
     require.resolve('./inline-requires-plugin'),

@@ -173,6 +173,8 @@ type TransformerConfigT = {
   // equal transform options. Experimental.
   unstable_shareTransformResults: boolean,
   unstable_workerThreads: boolean,
+  /** Enable tree shaking (production only). Default: false. */
+  unstable_treeShake: boolean,
 };
 
 type MetalConfigT = {

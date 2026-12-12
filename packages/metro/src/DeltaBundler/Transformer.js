@@ -19,6 +19,11 @@ import type {Computed} from './SharedTransformResults';
 import type {ReleasedModules} from './types';
 import type {TransformerConfig, TransformOptions} from './Worker';
 import type {ConfigT} from 'metro-config';
+import type {
+  FinalizedOutput,
+  FinalizeOptions,
+  ModuleSyntaxMeta,
+} from 'metro-transform-worker';
 
 import {getAssetUrlPath} from '../Assets';
 import {normalizePathSeparatorsToPosix} from '../lib/pathUtils';
@@ -118,6 +123,7 @@ class TransformSlots {
 export default class Transformer {
   _config: ConfigT;
   _cache: Cache<TransformResult<>>;
+  _finalizationCache: Cache<FinalizedOutput>;
   _baseHash: string;
   _getDynamicRoots: () => ReadonlyArray<DynamicRoot>;
   _getSha1: GetOrComputeSha1Fn;
@@ -136,6 +142,8 @@ export default class Transformer {
 
     this._config.watchFolders.forEach(verifyRootExists);
     this._cache = new Cache(config.cacheStores);
+    // $FlowFixMe[incompatible-type] cache stores are shared; this cache holds finalized module payloads.
+    this._finalizationCache = new Cache(config.cacheStores);
     this._getDynamicRoots = opts.getDynamicRoots ?? (() => []);
     this._getSha1 = opts.getOrComputeSha1;
     this._sharedResults = sharesTransformResults(config)
@@ -203,6 +211,7 @@ export default class Transformer {
       unstable_transformProfile,
       unstable_memoizeInlineRequires,
       unstable_nonMemoizedInlineRequires,
+      unstable_treeShake,
       ...extra
     } = transformerOptions;
 
@@ -253,6 +262,7 @@ export default class Transformer {
       unstable_memoizeInlineRequires,
       unstable_nonMemoizedInlineRequires,
       unstable_transformProfile,
+      unstable_treeShake,
     ]);
 
     let sha1: string;
@@ -423,6 +433,71 @@ export default class Transformer {
         }
       });
     });
+  }
+
+  async finalizeModule(
+    transformResultKey: string,
+    code: string,
+    moduleSyntax: ModuleSyntaxMeta,
+    options: FinalizeOptions,
+  ): Promise<FinalizedOutput> {
+    const effectiveTransformResultKey =
+      transformResultKey !== ''
+        ? transformResultKey
+        : crypto.createHash('sha1').update(code).digest('hex');
+    const cacheKey = stableHash([
+      'finalize-module-v3',
+      effectiveTransformResultKey,
+      transformResultKey === '' ? [moduleSyntax, options.sourceMap] : null,
+      options.filename,
+      options.dependencyMapName,
+      options.esmDependencyIndices,
+      options.esmDefaultSources,
+      options.defaultOnlyStarSources,
+      options.immutableDefaultSources,
+      options.acyclicSources,
+      options.isAcyclic,
+      options.exportHelperName,
+      options.globalPrefix,
+      options.compact === true,
+      options.minify,
+      options.dev,
+      options.minifierPath,
+      options.minifierConfig,
+      options.parserPlugins,
+      options.usedExports.type === 'named'
+        ? [...options.usedExports.names].sort()
+        : options.usedExports.type,
+      options.eliminatedReexportSources,
+      options.reexportDemandBySource,
+    ]);
+
+    try {
+      const cached = await this._finalizationCache.get(cacheKey);
+      if (cached != null) {
+        return cached;
+      }
+    } catch (error) {
+      this._config.reporter.update({
+        type: 'cache_read_error',
+        error,
+      });
+    }
+
+    const finalized = await this._workerFarm.finalizeModule(
+      code,
+      moduleSyntax,
+      options,
+    );
+
+    this._finalizationCache.set(cacheKey, finalized).catch(error => {
+      this._config.reporter.update({
+        type: 'cache_write_error',
+        error,
+      });
+    });
+
+    return finalized;
   }
 
   async end(): Promise<void> {

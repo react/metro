@@ -36,6 +36,7 @@ import util from 'node:util';
 
 type Options = Readonly<{
   assetExts: ReadonlySet<string>,
+  collectPackageSideEffects: boolean,
   disableHierarchicalLookup: boolean,
   emptyModulePath: string,
   extraNodeModules: ?any,
@@ -324,6 +325,26 @@ export class ModuleResolver {
     );
   }
 
+  _getSideEffectsFields(
+    filePath: string,
+    observations: ?ResolutionObservations,
+  ): {
+    sideEffects?: boolean | ReadonlyArray<string>,
+    sideEffectsRoot?: string,
+  } {
+    if (!this._options.collectPackageSideEffects) {
+      return {};
+    }
+    const pkg = this._options.getPackageForModule(filePath, observations);
+    if (pkg?.packageJson.sideEffects == null) {
+      return {};
+    }
+    return {
+      sideEffects: pkg.packageJson.sideEffects,
+      sideEffectsRoot: pkg.rootPath,
+    };
+  }
+
   /**
    * TODO: Return Resolution instead of coercing to BundlerResolution here
    */
@@ -332,26 +353,31 @@ export class ModuleResolver {
     observations: ?{...ResolutionObservations},
   ): BundlerResolution {
     switch (resolution.type) {
-      case 'sourceFile':
-        return observations == null
-          ? resolution
-          : {
-              filePath: resolution.filePath,
-              type: 'sourceFile',
-              unstable_observations: observations,
-            };
+      case 'sourceFile': {
+        if (observations == null && !this._options.collectPackageSideEffects) {
+          return resolution;
+        }
+        return {
+          ...resolution,
+          ...this._getSideEffectsFields(resolution.filePath, observations),
+          ...(observations != null
+            ? {unstable_observations: observations}
+            : null),
+        };
+      }
       case 'assetFiles':
         // FIXME: we should forward ALL the paths/metadata,
         // not just an arbitrary item!
         const arbitrary = getArrayLowestItem(resolution.filePaths);
         invariant(arbitrary != null, 'invalid asset resolution');
-        return observations == null
-          ? {filePath: arbitrary, type: 'sourceFile'}
-          : {
-              filePath: arbitrary,
-              type: 'sourceFile',
-              unstable_observations: observations,
-            };
+        return {
+          filePath: arbitrary,
+          type: 'sourceFile',
+          ...this._getSideEffectsFields(arbitrary, observations),
+          ...(observations != null
+            ? {unstable_observations: observations}
+            : null),
+        };
       case 'empty':
         const emptyModule = this._getEmptyModule();
         if (observations == null) {
