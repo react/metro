@@ -401,7 +401,6 @@ describe('Watcher with a backend that is not live on start', () => {
     const warn = jest.spyOn(console, 'warn');
 
     const crawled = watcher.crawl(emptyState());
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
     await jest.advanceTimersByTimeAsync(11000);
     await crawled;
 

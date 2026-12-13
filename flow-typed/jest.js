@@ -938,6 +938,12 @@ type JestObjectType = {
    * setInterval(), and setImmediate()).
    */
   runAllTimers(): void,
+  // MODIFIED: Added the async timer methods and advanceTimersToNextTimer from Jest 29.5.
+  /**
+   * Asynchronous equivalent of `runAllTimers`. It also yields to the event
+   * loop, so scheduled promise callbacks run before the timers.
+   */
+  runAllTimersAsync(): Promise<void>,
   /**
    * Exhausts all tasks queued by setImmediate().
    */
@@ -948,11 +954,32 @@ type JestObjectType = {
    */
   advanceTimersByTime(msToRun: number): void,
   /**
+   * Asynchronous equivalent of `advanceTimersByTime`. It also yields to the
+   * event loop, so scheduled promise callbacks run before the timers.
+   */
+  advanceTimersByTimeAsync(msToRun: number): Promise<void>,
+  /**
+   * Advances all timers by the needed milliseconds so that only the next
+   * timeouts/intervals will run. Optionally, steps can be given to run that
+   * many next timeouts/intervals.
+   */
+  advanceTimersToNextTimer(steps?: number): void,
+  /**
+   * Asynchronous equivalent of `advanceTimersToNextTimer`. It also yields to
+   * the event loop, so scheduled promise callbacks run before the timers.
+   */
+  advanceTimersToNextTimerAsync(steps?: number): Promise<void>,
+  /**
    * Executes only the macro-tasks that are currently pending (i.e., only the
    * tasks that have been queued by setTimeout() or setInterval() up to this
    * point)
    */
   runOnlyPendingTimers(): void,
+  /**
+   * Asynchronous equivalent of `runOnlyPendingTimers`. It also yields to the
+   * event loop, so scheduled promise callbacks run before the timers.
+   */
+  runOnlyPendingTimersAsync(): Promise<void>,
   /**
    * Explicitly supplies the mock object that the module system should return
    * for the specified module. Note: It is recommended to use jest.mock()
