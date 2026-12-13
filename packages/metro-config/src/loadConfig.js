@@ -480,7 +480,7 @@ export async function loadConfigFile(
           TS_EXTENSIONS.has(extension)
         ) {
           prefix +=
-            'Ensure your Node.js version supports loading TypeScript. (>=24.0.0 or >=22.6.0 with --experimental-strip-types).\n';
+            'Node.js loads TypeScript by default. Ensure type stripping has not been disabled, e.g. by --no-experimental-strip-types.\n';
         }
         // error.stack is a getter that includes error.message. Access it now
         // to cache the current value before modifying message, so that we
