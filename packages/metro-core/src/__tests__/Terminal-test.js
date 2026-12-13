@@ -11,9 +11,17 @@
 
 'use strict';
 
-import type {Socket} from 'node:net';
-
 const Terminal = require('../Terminal').default;
+
+// The parts of a stream that Terminal uses, recording what is written to it.
+type FakeStream = {
+  buffer: Array<string>,
+  columns: number,
+  cursor: number,
+  lines: number,
+  write: (str: string, callback?: () => void) => void,
+  ...
+};
 
 // We're explicitly using node:timers, which Jest doesn't automatically mock
 // with useFakeTimers. Global timers are mocked.
@@ -21,30 +29,6 @@ jest.mock('node:timers', () => ({
   setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout,
 }));
-
-type WriteFn = (str: string, callback?: () => void) => void;
-
-// Stands in for a stream of the given prototype's class (so `instanceof`
-// checks pass), counting `bytesWritten` across calls to its `write`.
-function createFakeStream<T extends {readonly write: WriteFn, ...}>(
-  prototype: interface {},
-  createProps: (countBytes: (str: string) => void) => T,
-): T {
-  let bytesWritten = 0;
-  const stream = createProps(str => {
-    bytesWritten += str.length;
-  });
-  Object.setPrototypeOf(stream, prototype);
-  Object.defineProperty(stream, 'bytesWritten', {get: () => bytesWritten});
-  return stream;
-}
-
-// Terminal only uses `write`, `bytesWritten` and the TTY properties a fake
-// stream provides.
-function asSocket(stream: interface {readonly write: WriteFn}): Socket {
-  // $FlowFixMe[incompatible-type] A fake stream implements only what Terminal uses
-  return stream;
-}
 
 // Runs timers until `promise` settles.
 async function settle<T>(promise: Promise<T>): Promise<T> {
@@ -66,48 +50,49 @@ afterEach(() => {
 describe.each([false, true])(
   'Terminal, TTY print allowed: %s',
   (ttyPrint: boolean) => {
-    function prepare({isTTY, ttyPrint}: {isTTY: boolean, ttyPrint: boolean}) {
+    function prepare({
+      isTTY,
+      ttyPrint,
+    }: Readonly<{isTTY: boolean, ttyPrint: boolean}>) {
       const lines = 10;
       const columns = 10;
-      const stream: {
-        buffer: Array<string>,
-        cursor: number,
-        columns: number,
-        lines: number,
-        write: WriteFn,
-      } = createFakeStream(
+      let bytesWritten = 0;
+      const stream: FakeStream = {
+        cursor: 0,
+        buffer: ' '.repeat(columns * lines).split(''),
+        columns,
+        lines,
+        write(str, callback = () => {}) {
+          bytesWritten += str.length;
+          // Characters and the escape sequences Terminal uses: cursor up, and
+          // clear screen down
+          for (const token of str.match(/\x1B\[\d*[AJ]|[^]/g) ?? []) {
+            if (token === '\n') {
+              stream.cursor =
+                stream.cursor - (stream.cursor % columns) + columns;
+            } else if (token === '\r') {
+              stream.cursor -= stream.cursor % columns;
+            } else if (token.startsWith('\x1B[') && token.endsWith('A')) {
+              stream.cursor -= parseInt(token.slice(2), 10) * columns;
+            } else if (token.startsWith('\x1B[')) {
+              stream.buffer.fill(' ', stream.cursor);
+            } else {
+              stream.buffer[stream.cursor] = token;
+              ++stream.cursor;
+            }
+          }
+          setTimeout(callback, 33);
+        },
+      };
+      Object.setPrototypeOf(
+        stream,
         isTTY
           ? require('node:tty').WriteStream.prototype
           : require('node:net').Socket,
-        countBytes => ({
-          cursor: 0,
-          buffer: ' '.repeat(columns * lines).split(''),
-          columns,
-          lines,
-          write(str: string, callback: () => void = () => {}) {
-            countBytes(str);
-            // Characters and the escape sequences Terminal uses: cursor up, and
-            // clear screen down
-            for (const token of str.match(/\x1B\[\d*[AJ]|[^]/g) ?? []) {
-              if (token === '\n') {
-                stream.cursor =
-                  stream.cursor - (stream.cursor % columns) + columns;
-              } else if (token === '\r') {
-                stream.cursor -= stream.cursor % columns;
-              } else if (token.startsWith('\x1B[') && token.endsWith('A')) {
-                stream.cursor -= parseInt(token.slice(2), 10) * columns;
-              } else if (token.startsWith('\x1B[')) {
-                stream.buffer.fill(' ', stream.cursor);
-              } else {
-                stream.buffer[stream.cursor] = token;
-                ++stream.cursor;
-              }
-            }
-            setTimeout(callback, 33);
-          },
-        }),
       );
-      const terminal = new Terminal(asSocket(stream), {ttyPrint});
+      Object.defineProperty(stream, 'bytesWritten', {get: () => bytesWritten});
+      // $FlowFixMe[incompatible-type] - a partial fake of a Socket or TTY stream
+      const terminal = new Terminal(stream, {ttyPrint});
       return {stream, terminal};
     }
 
@@ -337,7 +322,7 @@ describe.each([false, true])(
         const {stream, terminal} = prepare({isTTY: true, ttyPrint});
         const write = stream.write;
         let pendingWrites = 0;
-        stream.write = (str: string, callback: () => void = () => {}) => {
+        stream.write = (str, callback = () => {}) => {
           ++pendingWrites;
           write.call(stream, str, () => {
             --pendingWrites;
@@ -365,18 +350,24 @@ describe.each([false, true])(
 
 test('keeps logs in order with output written to stderr', async () => {
   const order: Array<string> = [];
-  const makeStream = (name: string) =>
-    createFakeStream(require('node:tty').WriteStream.prototype, countBytes => ({
+  const makeStream = (name: string) => {
+    let bytesWritten = 0;
+    const stream = {
       columns: 10,
       write(str: string, callback: () => void = () => {}) {
         order.push(name + ':' + str);
-        countBytes(str);
+        bytesWritten += str.length;
         setTimeout(callback, 33);
       },
-    }));
+    };
+    Object.setPrototypeOf(stream, require('node:tty').WriteStream.prototype);
+    Object.defineProperty(stream, 'bytesWritten', {get: () => bytesWritten});
+    return stream;
+  };
   const stdout = makeStream('stdout');
   const stderr = makeStream('stderr');
-  const terminal = new Terminal(asSocket(stdout));
+  // $FlowFixMe[incompatible-type] - a partial fake of a TTY stream
+  const terminal = new Terminal(stdout);
   terminal.log('foo');
   terminal.log('bar');
   stderr.write('external\n');

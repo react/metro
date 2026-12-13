@@ -700,7 +700,6 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
     await jest.advanceTimersByTimeAsync(100);
     emitChange({modifiedFiles: ['baz']});
     deltas.push(getDelta());
-    // $FlowFixMe[prop-missing] Jest's library definition lacks the async timer methods
     await jest.runAllTimersAsync();
     await Promise.all(deltas);
 
