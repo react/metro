@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -18,6 +19,9 @@ jest
   .mock('../WorkerFarm')
   .mock('/path/to/transformer.js', () => ({}), {virtual: true});
 
+import type {TransformerConfig, TransformOptions} from '../Worker';
+import type {ConfigT} from 'metro-config';
+
 // Must be required after mocks above
 const Transformer = require('../Transformer').default;
 const {getDefaultValues} = require('metro-config').getDefaultConfig;
@@ -26,11 +30,45 @@ const path = require('node:path');
 
 const fs = jest.requireMock('node:fs');
 
+type GetTransformCacheKeyMock = JestMockFn<
+  [Readonly<{transformerConfig: TransformerConfig, ...}>],
+  string,
+>;
+type WorkerFarmMock = JestMockFn<[ConfigT, TransformerConfig], void>;
+
+const mockGetTransformCacheKey: GetTransformCacheKeyMock = jest.requireMock(
+  '../getTransformCacheKey',
+);
+const MockWorkerFarm: WorkerFarmMock =
+  jest.requireMock('../WorkerFarm').default;
+const mockWorkerTransform: JestMockFn<ReadonlyArray<unknown>, unknown> =
+  // $FlowFixMe[prop-missing] Jest automocks the class's methods
+  MockWorkerFarm.prototype.transform;
+
+interface TestCacheStore {
+  get(key: Buffer): unknown;
+  set(key: Buffer, value: unknown): unknown;
+}
+
+function cacheStores(
+  ...stores: ReadonlyArray<TestCacheStore>
+): ConfigT['cacheStores'] {
+  // $FlowFixMe[incompatible-type] Test stores hold partial transform results and are never cleared
+  return stores;
+}
+
+// Transform options pass through the transformer to the mocked worker, so
+// tests give only the fields they check.
+function options(partial: Partial<TransformOptions> = {}): TransformOptions {
+  // $FlowFixMe[incompatible-type] Tests give only the fields they check
+  return partial;
+}
+
 describe('Transformer', function () {
   let watchFolders;
   let projectRoot;
-  let commonOptions;
-  const getOrComputeSha1 = jest.fn(() => ({
+  let commonOptions: ConfigT;
+  const getOrComputeSha1 = jest.fn(async (filePath: string) => ({
     sha1: '0123456789012345678901234567890123456789',
   }));
 
@@ -61,7 +99,7 @@ describe('Transformer', function () {
     fs.mkdirSync('/root', {recursive: true});
     fs.writeFileSync('/path/to/transformer.js', '');
 
-    require('../getTransformCacheKey').mockClear();
+    mockGetTransformCacheKey.mockClear();
   });
 
   test('uses new cache layers when transforming if requested to do so', async () => {
@@ -71,18 +109,18 @@ describe('Transformer', function () {
     const transformerInstance = new Transformer(
       {
         ...commonOptions,
-        cacheStores: [{get, set}],
+        cacheStores: cacheStores({get, set}),
         watchFolders,
       },
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
+    mockWorkerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
 
-    await transformerInstance.transformFile('./foo.js', {});
+    await transformerInstance.transformFile('./foo.js', options());
 
     // We got the SHA-1 of the file from the dependency graph.
     expect(getOrComputeSha1).toBeCalledWith('./foo.js');
@@ -116,7 +154,7 @@ describe('Transformer', function () {
       new Transformer(
         {
           ...commonOptions,
-          cacheStores: [{get: jest.fn(), set: jest.fn()}],
+          cacheStores: cacheStores({get: jest.fn(), set: jest.fn()}),
           resolver: {...commonOptions.resolver, unstable_allowVirtualModules},
           // The resolver option is the only source of this value.
           transformer: {
@@ -128,15 +166,14 @@ describe('Transformer', function () {
         {getOrComputeSha1},
       );
 
-      const {transformerConfig} = require('../getTransformCacheKey').mock
-        .calls[0][0].transformerConfig;
+      const {transformerConfig} =
+        mockGetTransformCacheKey.mock.calls[0][0].transformerConfig;
       expect(transformerConfig.unstable_supportsInlineModules).toBe(expected);
       expect(
         Object.hasOwn(transformerConfig, 'unstable_supportsInlineModules'),
       ).toBe(expected === true);
 
-      const WorkerFarm = require('../WorkerFarm').default;
-      expect(WorkerFarm.mock.lastCall[1].transformerConfig).toBe(
+      expect(MockWorkerFarm.mock.lastCall[1].transformerConfig).toBe(
         transformerConfig,
       );
     },
@@ -147,7 +184,7 @@ describe('Transformer', function () {
     new Transformer(
       {
         ...commonOptions,
-        cacheStores: [{get: jest.fn(), set: jest.fn()}],
+        cacheStores: cacheStores({get: jest.fn(), set: jest.fn()}),
         transformer: {
           ...commonOptions.transformer,
           unstable_shareTransformResults: true,
@@ -157,8 +194,8 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    const {transformerConfig} = require('../getTransformCacheKey').mock
-      .calls[0][0].transformerConfig;
+    const {transformerConfig} =
+      mockGetTransformCacheKey.mock.calls[0][0].transformerConfig;
     expect(
       Object.hasOwn(transformerConfig, 'unstable_shareTransformResults'),
     ).toBe(false);
@@ -179,7 +216,7 @@ describe('Transformer', function () {
       const transformerInstance = new Transformer(
         {
           ...commonOptions,
-          cacheStores: [{get, set: jest.fn()}],
+          cacheStores: cacheStores({get, set: jest.fn()}),
           transformer: {
             ...commonOptions.transformer,
             unstable_shareTransformResults,
@@ -189,8 +226,14 @@ describe('Transformer', function () {
         {getOrComputeSha1},
       );
 
-      const first = await transformerInstance.transformFile('./foo.js', {});
-      const second = await transformerInstance.transformFile('./foo.js', {});
+      const first = await transformerInstance.transformFile(
+        './foo.js',
+        options(),
+      );
+      const second = await transformerInstance.transformFile(
+        './foo.js',
+        options(),
+      );
 
       expect(get).toHaveBeenCalledTimes(expectedReads);
       expect(second.output === first.output).toBe(expectShared);
@@ -209,7 +252,7 @@ describe('Transformer', function () {
     const transformerInstance = new Transformer(
       {
         ...commonOptions,
-        cacheStores: [{get, set: jest.fn()}],
+        cacheStores: cacheStores({get, set: jest.fn()}),
         transformer: {
           ...commonOptions.transformer,
           unstable_shareTransformResults: true,
@@ -219,12 +262,14 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    const dev = await transformerInstance.transformFile('./foo.js', {
-      dev: true,
-    });
-    const prod = await transformerInstance.transformFile('./foo.js', {
-      dev: false,
-    });
+    const dev = await transformerInstance.transformFile(
+      './foo.js',
+      options({dev: true}),
+    );
+    const prod = await transformerInstance.transformFile(
+      './foo.js',
+      options({dev: false}),
+    );
 
     expect(get).toHaveBeenCalledTimes(2);
     expect(prod.output).not.toBe(dev.output);
@@ -241,7 +286,7 @@ describe('Transformer', function () {
     const transformerInstance = new Transformer(
       {
         ...commonOptions,
-        cacheStores: [{get, set: jest.fn()}],
+        cacheStores: cacheStores({get, set: jest.fn()}),
         transformer: {
           ...commonOptions.transformer,
           unstable_shareTransformResults: true,
@@ -251,25 +296,31 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    const first = await transformerInstance.transformFile('./foo.js', {});
+    const first = await transformerInstance.transformFile(
+      './foo.js',
+      options(),
+    );
     transformerInstance.releaseSharedResults({
       paths: ['./foo.js'],
       heldOutputs: new Set([first.output]),
     });
-    await transformerInstance.transformFile('./foo.js', {});
+    await transformerInstance.transformFile('./foo.js', options());
     expect(get).toHaveBeenCalledTimes(1);
 
     transformerInstance.releaseSharedResults({
       paths: ['./foo.js'],
       heldOutputs: new Set(),
     });
-    const third = await transformerInstance.transformFile('./foo.js', {});
+    const third = await transformerInstance.transformFile(
+      './foo.js',
+      options(),
+    );
     expect(get).toHaveBeenCalledTimes(2);
     expect(third.output).not.toBe(first.output);
   });
 
   test('with transformer.unstable_shareTransformResults and empty cacheStores, transforms once and shares the result', async () => {
-    const transform = require('../WorkerFarm').default.prototype.transform;
+    const transform = mockWorkerTransform;
     transform.mockClear();
     transform.mockImplementation(async () => ({
       sha1: '0123456789012345678901234567890123456789',
@@ -288,8 +339,14 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    const first = await transformerInstance.transformFile('./foo.js', {});
-    const second = await transformerInstance.transformFile('./foo.js', {});
+    const first = await transformerInstance.transformFile(
+      './foo.js',
+      options(),
+    );
+    const second = await transformerInstance.transformFile(
+      './foo.js',
+      options(),
+    );
 
     expect(transform).toHaveBeenCalledTimes(1);
     expect(second.output).toBe(first.output);
@@ -301,7 +358,7 @@ describe('Transformer', function () {
     const transformerInstance = new Transformer(
       {
         ...commonOptions,
-        cacheStores: [{get: jest.fn(), set}],
+        cacheStores: cacheStores({get: jest.fn(), set}),
         transformer: {
           ...commonOptions.transformer,
           unstable_shareTransformResults: true,
@@ -311,12 +368,15 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
     // The file changed between hashing and transforming it.
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
+    mockWorkerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {dependencies: [], output: [{type: 'js/module', data: {}}]},
     });
 
-    const result = await transformerInstance.transformFile('./foo.js', {});
+    const result = await transformerInstance.transformFile(
+      './foo.js',
+      options(),
+    );
 
     expect(set).toHaveBeenCalledTimes(1);
     expect(set.mock.calls[0][0].toString('hex')).toMatch(
@@ -337,7 +397,7 @@ describe('Transformer', function () {
       {
         ...commonOptions,
         reporter: mockReporter,
-        cacheStores: [{get, set: jest.fn()}],
+        cacheStores: cacheStores({get, set: jest.fn()}),
         transformer: {
           ...commonOptions.transformer,
           unstable_shareTransformResults: true,
@@ -348,8 +408,8 @@ describe('Transformer', function () {
     );
 
     const results = await Promise.allSettled([
-      transformerInstance.transformFile('./foo.js', {}),
-      transformerInstance.transformFile('./foo.js', {}),
+      transformerInstance.transformFile('./foo.js', options()),
+      transformerInstance.transformFile('./foo.js', options()),
     ]);
 
     expect(results).toEqual([
@@ -378,19 +438,19 @@ describe('Transformer', function () {
       {
         ...commonOptions,
         reporter: mockReporter,
-        cacheStores: [{get, set}],
+        cacheStores: cacheStores({get, set}),
         watchFolders,
       },
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
+    mockWorkerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
 
     await expect(
-      transformerInstance.transformFile('./foo.js', {}),
+      transformerInstance.transformFile('./foo.js', options()),
     ).rejects.toBe(readError);
 
     expect(get).toHaveBeenCalledTimes(1);
@@ -403,10 +463,12 @@ describe('Transformer', function () {
 
   test('logs cache write errors to reporter', async () => {
     class MockStore {
-      get = jest.fn();
-      set = jest.fn().mockImplementation(() => {
-        throw writeError;
-      });
+      get: JestMockFn<[Buffer], unknown> = jest.fn();
+      set: JestMockFn<[Buffer, unknown], void> = jest
+        .fn<[Buffer, unknown], void>()
+        .mockImplementation(() => {
+          throw writeError;
+        });
     }
     const store = new MockStore();
     const writeError = new Error('Cache write error');
@@ -418,13 +480,13 @@ describe('Transformer', function () {
       {
         ...commonOptions,
         reporter: mockReporter,
-        cacheStores: [store],
+        cacheStores: cacheStores(store),
         watchFolders,
       },
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
+    mockWorkerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
@@ -440,7 +502,7 @@ describe('Transformer', function () {
     });
 
     await Promise.all([
-      transformerInstance.transformFile('./foo.js', {}),
+      transformerInstance.transformFile('./foo.js', options()),
       waitForError,
     ]);
 
@@ -465,19 +527,18 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
+    mockWorkerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
 
-    await transformerInstance.transformFile('./foo.js', {});
+    await transformerInstance.transformFile('./foo.js', options());
 
-    expect(require('../getTransformCacheKey')).not.toBeCalled();
+    expect(mockGetTransformCacheKey).not.toBeCalled();
   });
 
   test('passes an indexed watch folder URL path to asset transforms', async () => {
-    const workerTransform =
-      require('../WorkerFarm').default.prototype.transform;
+    const workerTransform = mockWorkerTransform;
     workerTransform.mockClear();
     workerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
@@ -494,9 +555,10 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    await transformerInstance.transformFile('/external/imgs/a.png', {
-      type: 'asset',
-    });
+    await transformerInstance.transformFile(
+      '/external/imgs/a.png',
+      options({type: 'asset'}),
+    );
 
     expect(workerTransform).toHaveBeenCalledWith(
       path.join('..', 'external', 'imgs', 'a.png'),
@@ -507,8 +569,7 @@ describe('Transformer', function () {
   });
 
   test('passes a dynamic root URL path to asset transforms, reading roots on each transform', async () => {
-    const workerTransform =
-      require('../WorkerFarm').default.prototype.transform;
+    const workerTransform = mockWorkerTransform;
     workerTransform.mockClear();
     workerTransform.mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
@@ -527,9 +588,10 @@ describe('Transformer', function () {
     );
     dynamicRoots = [{id: '01234567', rootDir: '/other'}];
 
-    await transformerInstance.transformFile('/other/imgs/a.png', {
-      type: 'asset',
-    });
+    await transformerInstance.transformFile(
+      '/other/imgs/a.png',
+      options({type: 'asset'}),
+    );
 
     expect(getDynamicRoots).toHaveBeenCalled();
     expect(workerTransform).toHaveBeenCalledWith(
@@ -542,24 +604,23 @@ describe('Transformer', function () {
 
   test('does not start workers if the transformer cache key throws', () => {
     const error = new Error("Cannot find module 'babel-preset-expo'");
-    require('../getTransformCacheKey').mockImplementationOnce(() => {
+    mockGetTransformCacheKey.mockImplementationOnce(() => {
       throw error;
     });
-    const WorkerFarm = require('../WorkerFarm').default;
-    WorkerFarm.mockClear();
+    MockWorkerFarm.mockClear();
 
     expect(
       () =>
         new Transformer(
           {
             ...commonOptions,
-            cacheStores: [{get: jest.fn(), set: jest.fn()}],
+            cacheStores: cacheStores({get: jest.fn(), set: jest.fn()}),
             watchFolders,
           },
           {getOrComputeSha1},
         ),
     ).toThrow(error);
-    expect(WorkerFarm).not.toBeCalled();
+    expect(MockWorkerFarm).not.toBeCalled();
   });
 
   describe('with unstable_hedgeCacheReadsAfterMs', () => {
@@ -568,11 +629,11 @@ describe('Transformer', function () {
       sha1: '0123456789012345678901234567890123456789',
       result: {output: 'local'},
     };
-    let transform;
+    let transform: JestMockFn<ReadonlyArray<unknown>, unknown>;
 
     beforeEach(() => {
       jest.useFakeTimers();
-      transform = require('../WorkerFarm').default.prototype.transform;
+      transform = mockWorkerTransform;
       transform.mockReset();
       transform.mockResolvedValue(local);
     });
@@ -581,11 +642,11 @@ describe('Transformer', function () {
       jest.useRealTimers();
     });
 
-    function createTransformer(get) {
+    function createTransformer(get: TestCacheStore['get']) {
       return new Transformer(
         {
           ...commonOptions,
-          cacheStores: [{get, set: jest.fn()}],
+          cacheStores: cacheStores({get, set: jest.fn()}),
           unstable_hedgeCacheReadsAfterMs: 100,
           watchFolders,
         },
@@ -593,13 +654,13 @@ describe('Transformer', function () {
       );
     }
 
-    function after(ms, value) {
+    function after<T>(ms: number, value: T): Promise<T> {
       return new Promise(resolve => setTimeout(() => resolve(value), ms));
     }
 
     test('uses a cache hit that arrives within the delay', async () => {
       const transformer = createTransformer(() => after(50, {output: 'cache'}));
-      const promise = transformer.transformFile('./foo.js', {});
+      const promise = transformer.transformFile('./foo.js', options());
       await jest.advanceTimersByTimeAsync(50);
 
       expect(await promise).toMatchObject({output: 'cache'});
@@ -608,7 +669,7 @@ describe('Transformer', function () {
 
     test('transforms immediately on a cache miss within the delay', async () => {
       const transformer = createTransformer(() => after(50, null));
-      const promise = transformer.transformFile('./foo.js', {});
+      const promise = transformer.transformFile('./foo.js', options());
       await jest.advanceTimersByTimeAsync(50);
 
       expect(await promise).toMatchObject({output: 'local'});
@@ -619,7 +680,7 @@ describe('Transformer', function () {
       const transformer = createTransformer(() =>
         after(1000, {output: 'cache'}),
       );
-      const promise = transformer.transformFile('./foo.js', {});
+      const promise = transformer.transformFile('./foo.js', options());
       await jest.advanceTimersByTimeAsync(100);
 
       expect(await promise).toMatchObject({output: 'local'});
@@ -631,7 +692,7 @@ describe('Transformer', function () {
       const transformer = createTransformer(() =>
         after(200, {output: 'cache'}),
       );
-      const promise = transformer.transformFile('./foo.js', {});
+      const promise = transformer.transformFile('./foo.js', options());
       await jest.advanceTimersByTimeAsync(200);
 
       expect(await promise).toMatchObject({output: 'cache'});
@@ -644,26 +705,24 @@ describe('Transformer', function () {
         {
           ...commonOptions,
           maxWorkers: 1,
-          cacheStores: [
-            {
-              get: key =>
-                key.toString('hex').endsWith(SLOW_SHA1)
-                  ? after(300, {output: 'cache'})
-                  : Promise.resolve(null),
-              set: jest.fn(),
-            },
-          ],
+          cacheStores: cacheStores({
+            get: key =>
+              key.toString('hex').endsWith(SLOW_SHA1)
+                ? after(300, {output: 'cache'})
+                : Promise.resolve(null),
+            set: jest.fn(),
+          }),
           unstable_hedgeCacheReadsAfterMs: 100,
           watchFolders,
         },
         {getOrComputeSha1},
       );
       const busy = [
-        transformer.transformFile('./a.js', {}),
-        transformer.transformFile('./b.js', {}),
+        transformer.transformFile('./a.js', options()),
+        transformer.transformFile('./b.js', options()),
       ];
-      getOrComputeSha1.mockReturnValueOnce({sha1: SLOW_SHA1});
-      const slow = transformer.transformFile('./slow.js', {});
+      getOrComputeSha1.mockImplementationOnce(async () => ({sha1: SLOW_SHA1}));
+      const slow = transformer.transformFile('./slow.js', options());
       await jest.advanceTimersByTimeAsync(300);
 
       expect(await slow).toMatchObject({output: 'cache'});
@@ -681,7 +740,7 @@ describe('Transformer', function () {
       const transformer = createTransformer(() =>
         after(300, {output: 'cache'}),
       );
-      const promise = transformer.transformFile('./foo.js', {});
+      const promise = transformer.transformFile('./foo.js', options());
       await jest.advanceTimersByTimeAsync(300);
 
       expect(await promise).toMatchObject({output: 'cache'});
@@ -694,7 +753,9 @@ describe('Transformer', function () {
         }),
       );
       const transformer = createTransformer(() => after(300, null));
-      const promise = transformer.transformFile('./foo.js', {}).catch(e => e);
+      const promise = transformer
+        .transformFile('./foo.js', options())
+        .catch(e => e);
       await jest.advanceTimersByTimeAsync(300);
 
       expect(await promise).toEqual(new Error('worker crashed'));
@@ -705,16 +766,16 @@ describe('Transformer', function () {
       const transformer = new Transformer(
         {
           ...commonOptions,
-          cacheStores: [
+          cacheStores: cacheStores(
             {get: () => null, set: jest.fn()},
             {get: () => after(1000, {output: 'cache'}), set: remoteSet},
-          ],
+          ),
           unstable_hedgeCacheReadsAfterMs: 100,
           watchFolders,
         },
         {getOrComputeSha1},
       );
-      const promise = transformer.transformFile('./foo.js', {});
+      const promise = transformer.transformFile('./foo.js', options());
       await jest.advanceTimersByTimeAsync(100);
 
       expect(await promise).toMatchObject({output: 'local'});
@@ -729,28 +790,28 @@ describe('Transformer', function () {
         {
           ...commonOptions,
           maxWorkers: 1,
-          cacheStores: [
-            {
-              get: key =>
-                key.toString('hex').endsWith(SLOW_SHA1)
-                  ? after(300, null).then(() => {
-                      throw new Error('cache unavailable');
-                    })
-                  : Promise.resolve(null),
-              set: jest.fn(),
-            },
-          ],
+          cacheStores: cacheStores({
+            get: key =>
+              key.toString('hex').endsWith(SLOW_SHA1)
+                ? after(300, null).then(() => {
+                    throw new Error('cache unavailable');
+                  })
+                : Promise.resolve(null),
+            set: jest.fn(),
+          }),
           unstable_hedgeCacheReadsAfterMs: 100,
           watchFolders,
         },
         {getOrComputeSha1},
       );
       const busy = [
-        transformer.transformFile('./a.js', {}),
-        transformer.transformFile('./b.js', {}),
+        transformer.transformFile('./a.js', options()),
+        transformer.transformFile('./b.js', options()),
       ];
-      getOrComputeSha1.mockReturnValueOnce({sha1: SLOW_SHA1});
-      const slow = transformer.transformFile('./slow.js', {}).catch(e => e);
+      getOrComputeSha1.mockImplementationOnce(async () => ({sha1: SLOW_SHA1}));
+      const slow = transformer
+        .transformFile('./slow.js', options())
+        .catch(e => e);
       await jest.advanceTimersByTimeAsync(300);
 
       expect(await slow).toEqual(new Error('cache unavailable'));

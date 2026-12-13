@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -61,7 +62,10 @@ test('require-context/empty.js - release', async () => {
   ).resolves.toMatchSnapshot();
 });
 
-async function execTest(entry, {dev = true}: Readonly<{dev: boolean}> = {}) {
+async function execTest(
+  entry: string,
+  {dev = true}: Readonly<{dev?: boolean}> = {},
+) {
   const config = await Metro.loadConfig(
     {
       config: require.resolve('../metro.config.js'),

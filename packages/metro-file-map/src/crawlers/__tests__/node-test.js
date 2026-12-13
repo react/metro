@@ -4,11 +4,29 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
 
+import type {
+  CrawlerOptions,
+  CrawlResult,
+  FileData,
+  FileMetadata,
+  FileSystem,
+  PerfLogger,
+} from '../../flow-types';
 import type TreeFSType from '../../lib/TreeFS';
+import type {CrawlWatcher} from '../node';
+
+type TestCrawlerOptions = Readonly<{
+  ...Omit<
+    CrawlerOptions,
+    'computeSha1' | 'includeSymlinks' | 'onStatus' | 'previousState',
+  >,
+  previousState: Readonly<{fileSystem: FileSystem}>,
+}>;
 
 let mockPathModule;
 jest.mock('node:path', () => mockPathModule);
@@ -22,7 +40,10 @@ jest.mock('node:fs', () => {
   const slash = require('slash');
   let mtime = 32;
   const size = 42;
-  const stat = (path, callback) => {
+  const stat = (
+    path: string,
+    callback: (error: null, stats: {...}) => void,
+  ) => {
     setTimeout(
       () =>
         callback(null, {
@@ -174,7 +195,7 @@ jest.mock('node:fs', () => {
   };
 });
 
-const pearMatcher = path => /pear/.test(path);
+const pearMatcher = (path: string) => /pear/.test(path);
 
 describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   // Convenience function to write paths with posix separators but convert them
@@ -183,22 +204,43 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     platform === 'win32'
       ? filePath.replace(/\//g, '\\').replace(/^\\/, 'C:\\')
       : filePath;
-  const createMap = obj =>
+  const createMap = (obj: {readonly [path: string]: FileMetadata}): FileData =>
     new Map(Object.keys(obj).map(key => [p(key), obj[key]]));
 
   const rootDir = p('/project');
+  const processFile = () => {
+    throw new Error('Not implemented');
+  };
   let TreeFS: Class<TreeFSType>;
   let emptyFS: TreeFSType;
   let getFS: (files: FileData) => TreeFSType;
-  let nodeCrawl;
+  let nodeCrawl: (
+    options: CrawlerOptions,
+    watchers?: ?ReadonlyArray<?CrawlWatcher>,
+  ) => Promise<CrawlResult>;
+
+  const crawl = (
+    {previousState, ...options}: TestCrawlerOptions,
+    watchers?: ReadonlyArray<CrawlWatcher>,
+  ): Promise<CrawlResult> =>
+    nodeCrawl(
+      {
+        ...options,
+        computeSha1: false,
+        includeSymlinks: false,
+        onStatus: () => {},
+        previousState: {...previousState, clocks: new Map()},
+      },
+      watchers,
+    );
 
   beforeEach(() => {
     jest.resetModules();
     mockPathModule = jest.requireActual<{}>('path')[platform];
     mockP = p;
     TreeFS = require('../../lib/TreeFS').default;
-    emptyFS = new TreeFS({rootDir, files: new Map()});
-    getFS = files => new TreeFS({rootDir, files});
+    emptyFS = new TreeFS({rootDir, files: new Map(), processFile});
+    getFS = files => new TreeFS({rootDir, files, processFile});
   });
 
   test('updates only changed files', async () => {
@@ -212,7 +254,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [32, 42, 1, null, 0],
     });
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -242,7 +284,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [32, 42, 0, null, 0],
     });
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -258,7 +300,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('completes with empty roots', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -279,7 +321,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       warn: jest.fn(),
     };
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: mockConsole,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -301,7 +343,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const fs = require('node:fs');
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -334,7 +376,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [null, null, 0, null, 0],
     });
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -361,7 +403,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     const lookup = jest.spyOn(fileSystem, 'lookup');
     const linkStats = jest.spyOn(fileSystem, 'linkStats');
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem},
       extensions: ['js'],
@@ -394,7 +436,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [null, null, 0, null, 0],
     });
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -420,7 +462,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [null, null, 0, null, 0],
     });
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -433,10 +475,13 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     // Their contents may have been read outside the file map, so they're
     // reported as changed.
     expect(changedFiles).toEqual(
-      createMap({
-        'fruits/directory/strawberry.js': [expect.any(Number), 42, 0, null, 0],
-        'fruits/tomato.js': [expect.any(Number), 42, 0, null, 0],
-      }),
+      new Map([
+        [
+          p('fruits/directory/strawberry.js'),
+          [expect.any(Number), 42, 0, null, 0],
+        ],
+        [p('fruits/tomato.js'), [expect.any(Number), 42, 0, null, 0]],
+      ]),
     );
     expect(fs.lstat).toHaveBeenCalledTimes(2);
   });
@@ -450,7 +495,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       onSymlink: (symlink: string) => reported[i].push(`link:${symlink}`),
     });
 
-    await nodeCrawl(
+    await crawl(
       {
         console: global.console,
         previousState: {fileSystem: emptyFS},
@@ -476,7 +521,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const err = new Error('aborted for test');
     await expect(
-      nodeCrawl({
+      crawl({
         console: global.console,
         abortSignal: AbortSignal.abort(err),
         previousState: {fileSystem: emptyFS},
@@ -493,8 +538,8 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     const abortController = new AbortController();
 
     // Pass a fake perf logger that will trigger the abort controller
-    const fakePerfLogger = {
-      point(name, opts) {
+    const fakePerfLogger: PerfLogger = {
+      point() {
         abortController.abort(err);
       },
       annotate() {
@@ -507,7 +552,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
 
     nodeCrawl = require('../node').default;
     await expect(
-      nodeCrawl({
+      crawl({
         console: global.console,
         perfLogger: fakePerfLogger,
         abortSignal: abortController.signal,
@@ -523,7 +568,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('only crawls files with a listed extension', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -539,7 +584,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('crawls dotfiles and multi-part extensions with a listed extension', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js', 'env', 'd.ts'],
@@ -561,7 +606,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('also crawls files with a listed basename', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       additionalBasenames: ['BUCK'],
       console: global.console,
       previousState: {fileSystem: emptyFS},
@@ -579,10 +624,10 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('crawls a root that is the parent of rootDir', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {
-        fileSystem: new TreeFS({rootDir: p('/project/fruits')}),
+        fileSystem: new TreeFS({rootDir: p('/project/fruits'), processFile}),
       },
       extensions: ['js'],
       ignore: pearMatcher,
@@ -603,7 +648,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const ignore = jest.fn(pearMatcher);
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -623,7 +668,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const ignore = jest.fn(pearMatcher);
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],

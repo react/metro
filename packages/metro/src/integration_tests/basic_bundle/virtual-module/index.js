@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -24,12 +25,12 @@ const weakId = require.resolveWeak('test:bump');
 const dynamicRequire = require;
 
 module.exports = {
-  fromVirtual: virtual.default(10),
+  fromVirtual: virtual.default(10) as number,
   // Same source, different importer: a separate module instance sharing the
   // counter it imports.
-  fromSibling: bumpFromSibling(100),
+  fromSibling: bumpFromSibling(100) as number,
   // Requiring by the weak id reaches the same instance as the static require.
-  fromWeakId: dynamicRequire(weakId).default(1000),
+  fromWeakId: dynamicRequire(weakId).default(1000) as number,
   weakIdIsOwnModuleId: weakId === virtual.ownModuleId,
-  fromTyped: double(10.5),
+  fromTyped: double(10.5) as number,
 };
