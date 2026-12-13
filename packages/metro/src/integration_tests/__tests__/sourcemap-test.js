@@ -91,19 +91,14 @@ function extractInlineSourceMap(code: string) {
 
 function getErrorFromCode(code: string): {line: number, column: number} {
   // Create a vm context to execute the bundle and get back the Error object.
-  // $FlowFixMe[incompatible-type] - the bundle evaluates to an Error
-  const error: Error = execBundle(code);
+  const error = execBundle(code);
 
   // Override the Error stacktrace serializer to be able to get the raw stack.
   const oldStackTrace = Error.prepareStackTrace;
   Error.prepareStackTrace = (err, structuredStackTrace) => structuredStackTrace;
 
-  const stack: ReadonlyArray<{
-    getLineNumber(): number,
-    getColumnNumber(): number,
-    ...
-  }> =
-    // $FlowFixMe[incompatible-type] - with prepareStackTrace overridden, `stack` is an array of call sites
+  const stack =
+    // $FlowFixMe[incompatible-type] - ErrorBundle.js evaluates to an Error
     typeof error.stack === 'string' ? stackTrace.parse(error) : error.stack;
 
   try {
@@ -123,7 +118,7 @@ function getErrorFromCode(code: string): {line: number, column: number} {
 function symbolicate(
   {line, column}: {line: number, column: number},
   map: string,
-): {source: string, line: number, column: number} {
+) {
   const consumer = new sourceMap.SourceMapConsumer(map);
   const originalTrace = consumer.originalPositionFor({
     line,
@@ -138,11 +133,7 @@ function symbolicate(
     }),
   );
 
-  const {source, line: originalLine, column: originalColumn} = originalTrace;
-  if (source == null || originalLine == null || originalColumn == null) {
-    throw new Error(`No original position for ${line}:${column}`);
-  }
-  return {source, line: originalLine, column: originalColumn};
+  return originalTrace;
 }
 
 function substrFromFile(
