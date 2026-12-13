@@ -8,10 +8,6 @@
  * @oncall react_native
  */
 
-declare var require: {
-  (id: string | number): any,
-  resolveWeak: (id: string) => string | number,
-};
 
 const {default: bumpFromSibling} = require('./sibling');
 // `test:bump` is resolved by the test's `resolveRequest` to a virtual

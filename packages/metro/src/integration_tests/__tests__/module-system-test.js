@@ -15,7 +15,7 @@ const Metro = require('../../..');
 jest.useRealTimers();
 jest.setTimeout(60 * 1000);
 
-const build = async (resolver: {...}) => {
+const build = async (resolver) => {
   const baseConfig = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });

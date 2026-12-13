@@ -19,7 +19,7 @@ const VISITOR_METHODS_MARKER_NAME = 'VISITOR METHODS';
 const NODE_PATH_METHOD_MARKER_NAME = 'NODE PATH METHODS';
 const TYPE_IMPORTS_MARKER_NAME = 'BABEL TYPE IMPORTS';
 
-function main(filePath: string): string {
+function main(filePath) {
   const inputContent = fs.readFileSync(filePath, 'utf8');
   const withVisitorMethods = replaceGeneratedBlock(
     inputContent,

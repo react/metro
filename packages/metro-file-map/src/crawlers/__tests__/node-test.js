@@ -8,13 +8,12 @@
  * @oncall react_native
  */
 
-import type TreeFSType from '../../lib/TreeFS';
 
 let mockPathModule;
 jest.mock('node:path', () => mockPathModule);
 
 // The platform-specific path helper `p` for the fs mock
-let mockP: (filePath: string) => string;
+let mockP;
 
 jest.useRealTimers();
 
@@ -179,7 +178,7 @@ const pearMatcher = path => /pear/.test(path);
 describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   // Convenience function to write paths with posix separators but convert them
   // to system separators
-  const p: (filePath: string) => string = filePath =>
+  const p = filePath =>
     platform === 'win32'
       ? filePath.replace(/\//g, '\\').replace(/^\\/, 'C:\\')
       : filePath;
@@ -187,14 +186,14 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     new Map(Object.keys(obj).map(key => [p(key), obj[key]]));
 
   const rootDir = p('/project');
-  let TreeFS: Class<TreeFSType>;
-  let emptyFS: TreeFSType;
-  let getFS: (files: FileData) => TreeFSType;
+  let TreeFS;
+  let emptyFS;
+  let getFS;
   let nodeCrawl;
 
   beforeEach(() => {
     jest.resetModules();
-    mockPathModule = jest.requireActual<{}>('path')[platform];
+    mockPathModule = jest.requireActual('path')[platform];
     mockP = p;
     TreeFS = require('../../lib/TreeFS').default;
     emptyFS = new TreeFS({rootDir, files: new Map()});
@@ -443,11 +442,11 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
 
   test("reports each root's directories and symlinks to its watcher", async () => {
     nodeCrawl = require('../node').default;
-    const reported: Array<Array<string>> = [[], []];
-    const watcherFor = (i: number) => ({
-      onDirectory: (dir: string) => reported[i].push(dir),
+    const reported = [[], []];
+    const watcherFor = (i) => ({
+      onDirectory: (dir) => reported[i].push(dir),
       onSkippedDirectory: async () => {},
-      onSymlink: (symlink: string) => reported[i].push(`link:${symlink}`),
+      onSymlink: (symlink) => reported[i].push(`link:${symlink}`),
     });
 
     await nodeCrawl(

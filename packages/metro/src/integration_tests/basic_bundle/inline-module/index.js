@@ -8,10 +8,6 @@
  * @oncall react_native
  */
 
-declare var require: {
-  (id: string | number): any,
-  resolveWeak: (id: string) => string | number,
-};
 
 // The same source from a different origin is a different module with its own
 // module scope.

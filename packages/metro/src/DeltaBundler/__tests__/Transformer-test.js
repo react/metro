@@ -514,7 +514,7 @@ describe('Transformer', function () {
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
-    let dynamicRoots: ReadonlyArray<{id: string, rootDir: string}> = [];
+    let dynamicRoots = [];
     const getDynamicRoots = jest.fn(() => dynamicRoots);
 
     const transformerInstance = new Transformer(

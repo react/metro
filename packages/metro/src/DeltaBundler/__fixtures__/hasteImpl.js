@@ -16,7 +16,7 @@ const fs = require('node:fs');
  * Simple hasteImpl that parses @providesModule annotation from JS modules.
  */
 module.exports = {
-  getHasteName(filename: string) {
+  getHasteName(filename) {
     const matches = fs
       .readFileSync(filename, 'utf8')
       .match(/@providesModule ([^\n]+)/);

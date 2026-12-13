@@ -18,7 +18,7 @@ jest.setTimeout(60 * 1000);
 
 // Workaround for https://github.com/nodejs/node/issues/54484:
 // Fetch with {Connection: 'close'} to prevent Node reusing connections across tests
-const fetchAndClose = (path: string) =>
+const fetchAndClose = (path) =>
   fetch(path, {
     headers: {Connection: 'close'},
   });
@@ -29,10 +29,10 @@ describe('runServer custom middleware', () => {
   let httpServer;
   let serverClosedPromise;
 
-  const loadConfig = (server: {...} = {}) =>
+  const loadConfig = (server = {}) =>
     Metro.loadConfig({config: require.resolve('../metro.config.js')}, {server});
 
-  async function startServer(config: {...}, options: {...} = {}) {
+  async function startServer(config, options = {}) {
     let onCloseResolve;
     serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
     ({httpServer} = await Metro.runServer(config, {
@@ -46,7 +46,7 @@ describe('runServer custom middleware', () => {
 
   // Reads the body: undici crashes if the server closes the socket while an
   // unread body is paused.
-  const request = async (pathname: string) => {
+  const request = async (pathname) => {
     const response = await fetchAndClose(
       'http://localhost:' + httpServer.address().port + pathname,
     );
@@ -64,8 +64,8 @@ describe('runServer custom middleware', () => {
   test('mounts config middleware inside framework middleware', async () => {
     const calls = [];
     const record =
-      (name: string) =>
-      (req, res, next): void => {
+      (name) =>
+      (req, res, next) => {
         calls.push(name);
         next();
       };

@@ -30,25 +30,19 @@ jest.setTimeout(60 * 1000);
 
 // Workaround for https://github.com/nodejs/node/issues/54484:
 // Fetch with {Connection: 'close'} to prevent Node reusing connections across tests
-const fetchAndClose = (path: string) =>
+const fetchAndClose = (path) =>
   fetch(path, {
     headers: {Connection: 'close'},
   });
 
-const sourcesOfIndexMap = (indexMap: {
-  readonly sections: ReadonlyArray<{
-    readonly map: {readonly sources: ReadonlyArray<string>, ...},
-    ...
-  }>,
-  ...
-}): Array<string> => indexMap.sections.flatMap(section => section.map.sources);
+const sourcesOfIndexMap = (indexMap) => indexMap.sections.flatMap(section => section.map.sources);
 
 describe('Metro development server serves bundles via HTTP', () => {
   let httpServer;
   const bundlesDownloaded = new Set();
   let serverClosedPromise;
 
-  async function downloadAndExec(pathname: string, context = {}): unknown {
+  async function downloadAndExec(pathname, context = {}) {
     const response = await fetchAndClose(
       'http://localhost:' + httpServer.address().port + pathname,
     );
@@ -337,10 +331,10 @@ describe('Metro development server with a custom serializer', () => {
   let preModuleCounts;
   let mutatePreModules;
 
-  const url = (pathname: string) =>
+  const url = (pathname) =>
     'http://localhost:' + httpServer.address().port + pathname;
 
-  const virtualModule = (modulePath: string, code: string) => ({
+  const virtualModule = (modulePath, code) => ({
     dependencies: new Map(),
     getSource: () => Buffer.from(code),
     inverseDependencies: new CountingSet(),

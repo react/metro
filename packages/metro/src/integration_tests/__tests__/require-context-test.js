@@ -61,7 +61,7 @@ test('require-context/empty.js - release', async () => {
   ).resolves.toMatchSnapshot();
 });
 
-async function execTest(entry, {dev = true}: Readonly<{dev: boolean}> = {}) {
+async function execTest(entry, {dev = true} = {}) {
   const config = await Metro.loadConfig(
     {
       config: require.resolve('../metro.config.js'),

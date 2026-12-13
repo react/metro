@@ -20,13 +20,9 @@ jest.useRealTimers();
 jest.setTimeout(60 * 1000);
 
 function checkHttpEndpoint(
-  port: number,
-  secure: boolean,
-): Promise<{
-  success: boolean,
-  status: number,
-  url: string,
-}> {
+  port,
+  secure,
+) {
   const protocol = secure ? 'https' : 'http';
   const url = `${protocol}://localhost:${port}/TestBundle.bundle?platform=ios&dev=true&minify=false`;
   const client = secure ? https : http;
@@ -57,13 +53,9 @@ function checkHttpEndpoint(
 }
 
 function checkWebSocket(
-  port: number,
-  secure: boolean,
-): Promise<{
-  success: boolean,
-  message: string,
-  url: string,
-}> {
+  port,
+  secure,
+) {
   const protocol = secure ? 'wss' : 'ws';
   const url = `${protocol}://localhost:${port}/hot`;
 

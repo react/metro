@@ -27,7 +27,7 @@ beforeAll(async () => {
   });
 });
 
-async function buildAndExecRamBundle(entry: string): mixed {
+async function buildAndExecRamBundle(entry) {
   const bundlePath = path.join(os.tmpdir(), `rambundle-${Date.now()}.js`);
   try {
     await Metro.runBuild(config, {

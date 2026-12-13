@@ -25,7 +25,7 @@ jest.setTimeout(60 * 1000);
 
 // Workaround for https://github.com/nodejs/node/issues/54484:
 // Fetch with {Connection: 'close'} to prevent Node reusing connections across tests
-const fetchAndClose = (url: string) =>
+const fetchAndClose = (url) =>
   fetch(url, {
     headers: {Connection: 'close'},
   });
@@ -37,7 +37,7 @@ describe("Metro's own @babel/runtime outside every configured root", () => {
   let serverClosedPromise;
   let helperUrlPathname;
 
-  const urlOf = (pathname: string) =>
+  const urlOf = (pathname) =>
     'http://localhost:' + httpServer.address().port + pathname;
 
   beforeEach(async () => {

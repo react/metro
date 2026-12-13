@@ -38,7 +38,7 @@ afterEach(() => {
 
 describe.each([false, true])(
   'Terminal, TTY print allowed: %s',
-  (ttyPrint: boolean) => {
+  (ttyPrint) => {
     function prepare({isTTY, ttyPrint}) {
       const lines = 10;
       const columns = 10;

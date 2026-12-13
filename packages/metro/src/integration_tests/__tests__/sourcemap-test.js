@@ -79,7 +79,7 @@ test('creates correct inline sourcemaps', async () => {
   ).toBeTruthy();
 });
 
-function extractInlineSourceMap(code: string) {
+function extractInlineSourceMap(code) {
   const idx = code.lastIndexOf(INLINE_SOURCE_MAP_STR);
 
   return Buffer.from(
