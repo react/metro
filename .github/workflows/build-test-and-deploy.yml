@@ -56,7 +56,7 @@ jobs:
         runs-on: ['ubuntu-latest', 'windows-latest', 'macos-latest']
         # Sync with nightly-tests.yml
         node-version: [
-          '22.13.0', # minimum supported
+          '22.18.0', # minimum supported
           'lts/*',   # latest lts
           '*'        # latest stable node version ('latest' includes prereleases)
         ]
