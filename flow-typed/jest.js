@@ -948,6 +948,16 @@ type JestObjectType = {
    */
   advanceTimersByTime(msToRun: number): void,
   /**
+   * Like advanceTimersByTime(), but also runs any promise callbacks scheduled
+   * by the timers it executes.
+   */
+  advanceTimersByTimeAsync(msToRun: number): Promise<void>,
+  /**
+   * Advances to the next timer and runs it, along with any promise callbacks
+   * it schedules.
+   */
+  advanceTimersToNextTimerAsync(steps?: number): Promise<void>,
+  /**
    * Executes only the macro-tasks that are currently pending (i.e., only the
    * tasks that have been queued by setTimeout() or setInterval() up to this
    * point)

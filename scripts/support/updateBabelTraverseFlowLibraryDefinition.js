@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -45,7 +46,7 @@ function main(filePath: string): string {
 // (e.g. `Identifier`). Import them aliased to the `BabelNode`-prefixed names
 // (e.g. `Identifier as BabelNodeIdentifier`) so this definition can reference
 // `BabelNode` and `BabelNode*` throughout.
-function generateBabelTypeImports(content) {
+function generateBabelTypeImports(content: string): string {
   // Scan every `BabelNode*` name referenced outside the import block itself, so
   // only referenced names are imported.
   const scannable = stripGeneratedBlock(content, TYPE_IMPORTS_MARKER_NAME);
@@ -62,7 +63,7 @@ function generateBabelTypeImports(content) {
   return `  import type {\n${specifiers.join('\n')}\n  } from '@babel/types';`;
 }
 
-function generateVisitorMethods() {
+function generateVisitorMethods(): string {
   const uniqueTypes = new Set([
     ...t.TYPES,
     ...Object.keys(t.FLIPPED_ALIAS_KEYS),
@@ -89,7 +90,7 @@ function generateVisitorMethods() {
   return lines.join('\n');
 }
 
-function generateNodePathMethods() {
+function generateNodePathMethods(): string {
   const isTypes = [
     ...new Set([
       ...t.TYPES,
@@ -104,7 +105,11 @@ function generateNodePathMethods() {
   return `${is.join('\n')}\n${asserts.join('\n')}`;
 }
 
-function replaceGeneratedBlock(content, markerName, code) {
+function replaceGeneratedBlock(
+  content: string,
+  markerName: string,
+  code: string,
+): string {
   const insertPosition = getGeneratedCodeInsertPosition(content, markerName);
   const prelude = content.substring(0, insertPosition.start);
   const postlude = content.substring(insertPosition.end);
@@ -115,7 +120,7 @@ function replaceGeneratedBlock(content, markerName, code) {
 // Returns `content` with the body of the given generated block removed, so the
 // block's own content isn't scanned when deciding what that block should
 // contain.
-function stripGeneratedBlock(content, markerName) {
+function stripGeneratedBlock(content: string, markerName: string): string {
   const insertPosition = getGeneratedCodeInsertPosition(content, markerName);
   return (
     content.substring(0, insertPosition.start) +
@@ -123,7 +128,10 @@ function stripGeneratedBlock(content, markerName) {
   );
 }
 
-function getGeneratedCodeInsertPosition(content, markerName) {
+function getGeneratedCodeInsertPosition(
+  content: string,
+  markerName: string,
+): {start: number, end: number} {
   const beginMarker = `BEGIN GENERATED ${markerName}`;
   const endMarker = `END GENERATED ${markerName}`;
 

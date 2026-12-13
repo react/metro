@@ -4,11 +4,19 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
 
 'use strict';
+
+import type {RunServerResult} from '../..';
+import type {
+  Module,
+  ReadOnlyGraph,
+  SerializerOptions,
+} from '../../DeltaBundler/types';
 
 const Metro = require('../../..');
 const baseJSBundle =
@@ -44,12 +52,16 @@ const sourcesOfIndexMap = (indexMap: {
 }): Array<string> => indexMap.sections.flatMap(section => section.map.sources);
 
 describe('Metro development server serves bundles via HTTP', () => {
-  let httpServer;
-  const bundlesDownloaded = new Set();
+  let httpServer: RunServerResult['httpServer'];
+  const bundlesDownloaded = new Set<string>();
   let serverClosedPromise;
 
-  async function downloadAndExec(pathname: string, context = {}): unknown {
+  async function downloadAndExec(
+    pathname: string,
+    context: {[key: string]: unknown} = {},
+  ): Promise<{readonly [key: string]: unknown}> {
     const response = await fetchAndClose(
+      // $FlowFixMe[incompatible-use] - the server is listening on a TCP port
       'http://localhost:' + httpServer.address().port + pathname,
     );
     bundlesDownloaded.add(pathname.replaceAll('\\', '/'));
@@ -62,9 +74,10 @@ describe('Metro development server serves bundles via HTTP', () => {
       throw new Error('Metro responded with status code: ' + response.status);
     }
     if (!context.__DOWNLOAD_AND_EXEC_FOR_TESTS__) {
-      context.__DOWNLOAD_AND_EXEC_FOR_TESTS__ = p =>
+      context.__DOWNLOAD_AND_EXEC_FOR_TESTS__ = (p: string) =>
         downloadAndExec(p, context);
     }
+    // $FlowFixMe[incompatible-type] - the bundle evaluates to its entry's exports
     return execBundle(body, context);
   }
 
@@ -78,7 +91,6 @@ describe('Metro development server serves bundles via HTTP', () => {
     let onCloseResolve;
     serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
     ({httpServer} = await Metro.runServer(config, {
-      reporter: {update() {}},
       onClose: () => {
         onCloseResolve();
       },
@@ -334,13 +346,13 @@ describe('Metro development server with a custom serializer', () => {
   const QUERY = '?platform=ios&dev=true&minify=false';
   let httpServer;
   let serverClosedPromise;
-  let preModuleCounts;
-  let mutatePreModules;
+  let preModuleCounts: Array<number>;
+  let mutatePreModules: boolean;
 
   const url = (pathname: string) =>
     'http://localhost:' + httpServer.address().port + pathname;
 
-  const virtualModule = (modulePath: string, code: string) => ({
+  const virtualModule = (modulePath: string, code: string): Module<> => ({
     dependencies: new Map(),
     getSource: () => Buffer.from(code),
     inverseDependencies: new CountingSet(),
@@ -356,7 +368,12 @@ describe('Metro development server with a custom serializer', () => {
   // Adds a three-line pre-module after the prelude and returns a source map
   // that describes the result. With `mutatePreModules`, it also splices a
   // module into its input, which the code and map it returns don't include.
-  async function serializer(entryPoint, preModules, graph, options) {
+  async function serializer(
+    entryPoint: string,
+    preModules: ReadonlyArray<Module<>>,
+    graph: ReadOnlyGraph<>,
+    options: SerializerOptions,
+  ): Promise<{code: string, map: string}> {
     preModuleCounts.push(preModules.length);
     const pre = [
       ...preModules.slice(0, 1),
@@ -365,6 +382,7 @@ describe('Metro development server with a custom serializer', () => {
     ];
     if (mutatePreModules) {
       // Mutate the array, as some serializers have.
+      // $FlowFixMe[prop-missing] - deliberately violates the read-only contract
       preModules.splice(1, 0, virtualModule('__spliced__', 'var d = 4;'));
     }
     const code = bundleToString(
@@ -392,7 +410,6 @@ describe('Metro development server with a custom serializer', () => {
     let onCloseResolve;
     serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
     ({httpServer} = await Metro.runServer(config, {
-      reporter: {update() {}},
       onClose: () => onCloseResolve(),
     }));
   });

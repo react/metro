@@ -4,11 +4,14 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
 
 'use strict';
+
+import type {ConfigT} from 'metro-config';
 
 const Metro = require('../../..');
 const http = require('node:http');
@@ -29,11 +32,9 @@ function checkHttpEndpoint(
 }> {
   const protocol = secure ? 'https' : 'http';
   const url = `${protocol}://localhost:${port}/TestBundle.bundle?platform=ios&dev=true&minify=false`;
-  const client = secure ? https : http;
-  const options = secure ? {rejectUnauthorized: false} : {};
 
   return new Promise((resolve, reject) => {
-    const req = client.get(url, options, res => {
+    const onResponse = <SocketT>(res: http$IncomingMessage<SocketT>) => {
       // Consume the response body to properly close the connection
       res.on('data', () => {});
       res.on('end', () => {
@@ -43,7 +44,10 @@ function checkHttpEndpoint(
           reject(new Error(`Metro returned status ${res.statusCode}`));
         }
       });
-    });
+    };
+    const req = secure
+      ? https.get(url, {rejectUnauthorized: false}, onResponse)
+      : http.get(url, {}, onResponse);
 
     req.on('error', err => {
       reject(new Error(`Failed to connect to ${url}: ${err.message}`));
@@ -119,7 +123,6 @@ describe('Metro development server endpoints', () => {
       serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
 
       ({httpServer} = await Metro.runServer(config, {
-        reporter: {update() {}},
         onClose: () => {
           onCloseResolve();
         },
@@ -150,7 +153,7 @@ describe('Metro development server endpoints', () => {
 
   describe('HTTPS server (with TLS)', () => {
     beforeEach(async () => {
-      const config = await Metro.loadConfig({
+      const baseConfig = await Metro.loadConfig({
         config: require.resolve('../metro.config.js'),
       });
 
@@ -158,16 +161,21 @@ describe('Metro development server endpoints', () => {
         [{name: 'commonName', value: 'localhost'}],
         {days: 1},
       );
-      config.server.tls = {
-        key: selfSignedPems.private,
-        cert: selfSignedPems.cert,
+      const config: ConfigT = {
+        ...baseConfig,
+        server: {
+          ...baseConfig.server,
+          tls: {
+            key: selfSignedPems.private,
+            cert: selfSignedPems.cert,
+          },
+        },
       };
 
       let onCloseResolve;
       serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
 
       ({httpServer} = await Metro.runServer(config, {
-        reporter: {update() {}},
         onClose: () => {
           onCloseResolve();
         },
