@@ -22,11 +22,11 @@ import type {NodePath} from '@babel/traverse';
 import type {File as BabelNodeFile} from '@babel/types';
 import type {MetroBabelFileMetadata} from 'metro-babel-transformer';
 
+import formatCodeFrame from '../../../lib/formatCodeFrame';
 import collectDependencies from '../collectDependencies';
 
 const {importLocationsPlugin, locToKey} = require('../importLocationsPlugin');
 const {codeFromAst, comparableCode} = require('./test-helpers');
-const {codeFrameColumns} = require('@babel/code-frame');
 const {transformFromAstSync} = require('@babel/core');
 const babylon = require('@babel/parser');
 const t = require('@babel/types');
@@ -1735,6 +1735,89 @@ test('collects require.resolveWeak calls', () => {
   );
 });
 
+describe('import() parsed as ImportExpression', () => {
+  const sources = [
+    ['import("a").then(foo => {});'],
+    ['import(`b${"-"}c`);'],
+    ['const x = require("a"); import("a");'],
+    ['function f() { return import("./lazy"); }'],
+    ['import("a"); __prefetchImport("a");'],
+    ['import("optional").catch(() => {});'],
+    ['async function f() { try { await import("optional"); } catch {} }'],
+  ];
+  // Thunks, as `MockDependencyTransformer` is initialized below.
+  const optionSets: Array<[string, () => Options]> = [
+    ['default options', () => opts],
+    ['keepRequireNames: false', () => ({...opts, keepRequireNames: false})],
+    [
+      'allowOptionalDependencies: true',
+      () => ({...opts, allowOptionalDependencies: true}),
+    ],
+    [
+      'a custom dependency transformer',
+      () => ({...opts, dependencyTransformer: MockDependencyTransformer}),
+    ],
+  ];
+
+  function collect(
+    code: string,
+    options: Options,
+    parserOptions: {
+      createImportExpressions: boolean,
+    },
+  ) {
+    const ast = astFromCode(code, parserOptions);
+    const result = collectDependencies(ast, options);
+    return {
+      code: codeFromAst(ast),
+      dependencies: result.dependencies,
+      dependencyMapName: result.dependencyMapName,
+    };
+  }
+
+  test('parses import() as ImportExpression with createImportExpressions', () => {
+    const ast = astFromCode('import("a");', {createImportExpressions: true});
+    expect(ast.program.body[0]).toMatchObject({
+      expression: {type: 'ImportExpression'},
+    });
+  });
+
+  describe.each(optionSets)('with %s', (_, getOptions) => {
+    test.each(sources)('collects identically: %s', code => {
+      const options = getOptions();
+      expect(collect(code, options, {createImportExpressions: true})).toEqual(
+        collect(code, options, {createImportExpressions: false}),
+      );
+    });
+  });
+
+  test.each([
+    ['let foo; import(foo);'],
+    ['import("a", {with: {type: "json"}});'],
+  ])('throws identically: %s', code => {
+    const collectError = (createImportExpressions: boolean) => {
+      try {
+        collect(code, opts, {createImportExpressions});
+      } catch (error) {
+        return error;
+      }
+      throw new Error('should not reach');
+    };
+    const importExpressionError = collectError(true);
+    expect(importExpressionError).toBeInstanceOf(InvalidRequireCallError);
+    expect(importExpressionError.message).toBe(collectError(false).message);
+  });
+
+  test('does not collect phase imports', () => {
+    const ast = babylon.parse('import.defer("a"); import.source("b");', {
+      plugins: ['deferredImportEvaluation', 'sourcePhaseImports'],
+      sourceType: 'module',
+    });
+    const {dependencies} = collectDependencies(ast, opts);
+    expect(dependencies).toEqual([]);
+  });
+});
+
 function formatDependencyLocs(
   dependencies: ReadonlyArray<Dependency>,
   code: any,
@@ -1753,35 +1836,27 @@ function formatDependencyLocs(
   );
 }
 
-function adjustPosForCodeFrame(pos: {
-  readonly column: number,
-  readonly line: number,
-}) {
-  return pos ? {...pos, column: pos.column + 1} : pos;
-}
-
-function adjustLocForCodeFrame(loc: BabelSourceLocation) {
-  return {
-    start: adjustPosForCodeFrame(loc.start),
-    end: adjustPosForCodeFrame(loc.end),
-  };
-}
-
 function formatLoc(
   loc: BabelSourceLocation,
   depIndex: number,
   dep: Dependency,
   code: any,
 ) {
-  return codeFrameColumns(code, adjustLocForCodeFrame(loc), {
+  return formatCodeFrame(code, loc, {
     message: `dep #${depIndex} (${dep.name})`,
     linesAbove: 0,
     linesBelow: 0,
   });
 }
 
-function astFromCode(code: string): BabelNodeFile {
+function astFromCode(
+  code: string,
+  {
+    createImportExpressions = false,
+  }: Readonly<{createImportExpressions?: boolean}> = {},
+): BabelNodeFile {
   return babylon.parse(code, {
+    createImportExpressions,
     plugins: ['dynamicImport', 'flow'],
     sourceType: 'module',
   });

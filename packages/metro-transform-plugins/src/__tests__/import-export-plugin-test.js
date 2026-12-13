@@ -708,10 +708,11 @@ function formatDependencyLocs(
   );
 }
 
+// @babel/code-frame 7 takes 1-based columns, AST locations have 0-based ones.
 function adjustPosForCodeFrame(
-  pos: ?(BabelSourceLocation['start'] | BabelSourceLocation['end']),
+  pos: BabelSourceLocation['start'] | BabelSourceLocation['end'],
 ) {
-  return pos ? {...pos, column: pos.column + 1} : pos;
+  return {...pos, column: pos.column + 1};
 }
 
 function adjustLocForCodeFrame(loc: BabelSourceLocation) {

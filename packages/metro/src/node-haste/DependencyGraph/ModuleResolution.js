@@ -14,6 +14,7 @@ import type {
   ResolutionObservations,
   TransformResultDependency,
 } from '../../DeltaBundler/types';
+import type {CodeFrameLocation} from '../../lib/formatCodeFrame';
 import type {Reporter} from '../../lib/reporting';
 import type {ResolverInputOptions} from '../../shared/types';
 import type {
@@ -25,8 +26,8 @@ import type {
 } from 'metro-resolver';
 import type {PackageForModule, PackageJson} from 'metro-resolver/private/types';
 
+import formatCodeFrame from '../../lib/formatCodeFrame';
 import {deriveVirtualModulePath} from '../../lib/modulePath';
-import {codeFrameColumns} from '@babel/code-frame';
 import invariant from 'invariant';
 import * as Resolver from 'metro-resolver';
 import crypto from 'node:crypto';
@@ -506,7 +507,7 @@ export class UnableToResolveError extends Error {
         )
       : // TODO: Ultimately we shouldn't ever have to guess the location.
         guessDependencyLocation(file, this.targetModuleName);
-    return codeFrameColumns(
+    return formatCodeFrame(
       fs.readFileSync(this.originModulePath, 'utf8'),
       location,
       {forceColor: process.env.NODE_ENV !== 'test'},
@@ -515,15 +516,12 @@ export class UnableToResolveError extends Error {
 }
 
 // Given a source location for an import declaration or `require()` call (etc),
-// return a location for use with @babel/code-frame in the resolution error.
+// return a location for the code frame in the resolution error.
 function refineDependencyLocation(
   loc: BabelSourceLocation,
   fileContents: string,
   targetSpecifier: string,
-): {
-  start: {column: number, line: number},
-  end?: {column: number, line: number},
-} {
+): CodeFrameLocation {
   const lines = fileContents.split('\n');
   // If we can find the module name in range of the given loc, surrounded by
   // matching quotes, that's likely our specifier. Point to the first column of
@@ -554,7 +552,7 @@ function refineDependencyLocation(
       if (isQuote(maybeQuoteBefore) && maybeQuoteBefore === maybeQuoteAfter) {
         return {
           start: {
-            column: minColumn + offset + 1,
+            column: minColumn + offset,
             line: line + 1,
           },
         };
@@ -565,11 +563,11 @@ function refineDependencyLocation(
   if (loc.start.line === loc.end.line) {
     return {
       end: {
-        column: loc.end.column + 1,
+        column: loc.end.column,
         line: loc.end.line,
       },
       start: {
-        column: loc.start.column + 1,
+        column: loc.start.column,
         line: loc.start.line,
       },
     };
@@ -578,7 +576,7 @@ function refineDependencyLocation(
   // much unnecessary context.
   return {
     start: {
-      column: loc.start.column + 1,
+      column: loc.start.column,
       line: loc.start.line,
     },
   };
@@ -600,7 +598,7 @@ function guessDependencyLocation(
     }
   }
   return {
-    start: {column: column + 1, line: lineNumber + 1},
+    start: {column, line: lineNumber + 1},
   };
 }
 

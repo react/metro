@@ -20,6 +20,7 @@ import type {
   Expression,
   File,
   Identifier,
+  ImportExpression,
   Node,
   Program,
   SpreadElement,
@@ -182,6 +183,8 @@ export default function collectDependencies(
       const callee = path.node.callee;
       const name = callee.type === 'Identifier' ? callee.name : null;
 
+      // `import()` under Babel 7's default parser options. See
+      // `ImportExpression` below.
       if (isImport(callee)) {
         processImportCall(path, state, {
           asyncType: 'async',
@@ -268,6 +271,20 @@ export default function collectDependencies(
         processRequireCall(path, state);
         visited.add(path.node);
       }
+    },
+
+    // `import()` with the `createImportExpressions` parser option, and the
+    // only representation from Babel 8.
+    ImportExpression(path: NodePath<ImportExpression>, state: State): void {
+      // Phase imports (`import.defer()`, `import.source()`) are parsed as
+      // `ImportExpression` with any parser options, and are not collected.
+      if (path.node.phase != null) {
+        return;
+      }
+      processImportExpression(path, state, {
+        asyncType: 'async',
+        isESMImport: true,
+      });
     },
 
     ImportDeclaration: collectImports,
@@ -471,8 +488,7 @@ function collectImports(path: NodePath<>, state: State): void {
   if (path.node.source) {
     invariant(
       path.node.source.type === 'StringLiteral',
-      `Expected import source to be a string. Maybe you're using 'createImportExpressions', which is not currently supported.
-See: https://github.com/react/metro/pull/1343`,
+      'Expected import source to be a string literal.',
     );
 
     registerDependency(
@@ -493,8 +509,23 @@ function processImportCall(
   state: State,
   options: ImportDependencyOptions,
 ): void {
-  const name = getModuleNameFromCallArgs(path);
+  processImport(path, getModuleNameFromCallArgs(path), state, options);
+}
 
+function processImportExpression(
+  path: NodePath<ImportExpression>,
+  state: State,
+  options: ImportDependencyOptions,
+): void {
+  processImport(path, getModuleNameFromImportExpression(path), state, options);
+}
+
+function processImport(
+  path: NodePath<>,
+  name: ?string,
+  state: State,
+  options: ImportDependencyOptions,
+): void {
   if (name == null) {
     throw new InvalidRequireCallError(path);
   }
@@ -737,6 +768,24 @@ function getModuleNameFromCallArgs(path: NodePath<CallExpression>): ?string {
 }
 
 collectDependencies.getModuleNameFromCallArgs = getModuleNameFromCallArgs;
+
+// The `ImportExpression` counterpart of `getModuleNameFromCallArgs`. Import
+// options are rejected, as a second argument to an `import()` call is.
+function getModuleNameFromImportExpression(
+  path: NodePath<ImportExpression>,
+): ?string {
+  if (path.node.options != null) {
+    throw new InvalidRequireCallError(path);
+  }
+
+  const result = path.get('source').evaluate();
+
+  if (result.confident && typeof result.value === 'string') {
+    return result.value;
+  }
+
+  return null;
+}
 
 class InvalidRequireCallError extends Error {
   constructor({node}: NodePath<>, message?: string) {
