@@ -22,11 +22,11 @@ import type {NodePath} from '@babel/traverse';
 import type {File as BabelNodeFile} from '@babel/types';
 import type {MetroBabelFileMetadata} from 'metro-babel-transformer';
 
+import formatCodeFrame from '../../../lib/formatCodeFrame';
 import collectDependencies from '../collectDependencies';
 
 const {importLocationsPlugin, locToKey} = require('../importLocationsPlugin');
 const {codeFromAst, comparableCode} = require('./test-helpers');
-const {codeFrameColumns} = require('@babel/code-frame');
 const {transformFromAstSync} = require('@babel/core');
 const babylon = require('@babel/parser');
 const t = require('@babel/types');
@@ -1753,27 +1753,13 @@ function formatDependencyLocs(
   );
 }
 
-function adjustPosForCodeFrame(pos: {
-  readonly column: number,
-  readonly line: number,
-}) {
-  return pos ? {...pos, column: pos.column + 1} : pos;
-}
-
-function adjustLocForCodeFrame(loc: BabelSourceLocation) {
-  return {
-    start: adjustPosForCodeFrame(loc.start),
-    end: adjustPosForCodeFrame(loc.end),
-  };
-}
-
 function formatLoc(
   loc: BabelSourceLocation,
   depIndex: number,
   dep: Dependency,
   code: any,
 ) {
-  return codeFrameColumns(code, adjustLocForCodeFrame(loc), {
+  return formatCodeFrame(code, loc, {
     message: `dep #${depIndex} (${dep.name})`,
     linesAbove: 0,
     linesBelow: 0,
