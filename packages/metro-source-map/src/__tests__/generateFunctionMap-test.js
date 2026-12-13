@@ -36,8 +36,14 @@ const {
   SourceMetadataMapConsumer,
 } = require('metro-symbolicate/private/Symbolication');
 
-function getAst(source: string) {
+function getAst(
+  source: string,
+  {
+    createImportExpressions = false,
+  }: Readonly<{createImportExpressions?: boolean}> = {},
+) {
   return parse(source, {
+    createImportExpressions,
     plugins: ['classProperties', 'dynamicImport', 'jsx', 'flow'],
     sourceType: 'unambiguous',
   });
@@ -1084,6 +1090,28 @@ function parent2() {
       }
     `);
   });
+
+  test.each([
+    ["import('foo').then(() => {})"],
+    ["const p = import('foo').then(function named() {}, err => {})"],
+    ["obj.x = import('a').catch(() => {})"],
+    ['import(`./${x}`).then(m => m.default)'],
+    ["(async () => { await import('foo'); })()"],
+  ])(
+    'names functions identically when import() is an ImportExpression: %s',
+    source => {
+      const callExpressionAst = getAst(source);
+      const importExpressionAst = getAst(source, {
+        createImportExpressions: true,
+      });
+      expect(generateCompactRawMappings(importExpressionAst)).toEqual(
+        generateCompactRawMappings(callExpressionAst),
+      );
+      expect(generateFunctionMap(importExpressionAst)).toEqual(
+        generateFunctionMap(callExpressionAst),
+      );
+    },
+  );
 
   test('callback of optional method', () => {
     const ast = getAst(`

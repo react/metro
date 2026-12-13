@@ -41,6 +41,7 @@ import {
   isExportDefaultDeclaration,
   isIdentifier,
   isImport,
+  isImportExpression,
   isJSXAttribute,
   isJSXElement,
   isJSXExpressionContainer,
@@ -445,6 +446,13 @@ function getNamePartsFromId(id: BabelNode): ReadonlyArray<string> {
 
   if (isAnyCallExpression(id)) {
     return getNamePartsFromId(id.callee);
+  }
+
+  // `import()` with the `createImportExpressions` parser option, and the only
+  // representation from Babel 8. Named `import`, as the `Import` callee of the
+  // `CallExpression` form is.
+  if (isImportExpression(id)) {
+    return ['import'];
   }
 
   if (isTypeCastExpression(id)) {

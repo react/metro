@@ -815,3 +815,49 @@ test('allows outputting comments when `minify: true`', async () => {
     });"
   `);
 });
+
+describe('import() parsed as ImportExpression', () => {
+  const source = [
+    'import a from "a";',
+    'export async function load() {',
+    '  const lazy = await import("./lazy");',
+    '  return import("./other").then(m => [a, lazy, m]);',
+    '}',
+  ].join('\n');
+
+  test.each([
+    ['dev', {...baseTransformOptions, dev: true}],
+    [
+      'prod with inlineRequires',
+      {...baseTransformOptions, dev: false, inlineRequires: true},
+    ],
+    [
+      'experimentalImportSupport',
+      {...baseTransformOptions, experimentalImportSupport: true},
+    ],
+  ])('transforms identically: %s', async (_, transformOptions) => {
+    const transform = (createImportExpressions: boolean) =>
+      Transformer.transform(
+        {
+          ...baseConfig,
+          babelTransformerPath:
+            require.resolve('./__fixtures__/parserOptionsBabelTransformer'),
+        },
+        '/root',
+        'local/file.js',
+        Buffer.from(source, 'utf8'),
+        {
+          ...transformOptions,
+          customTransformOptions: {createImportExpressions},
+        },
+      );
+
+    const callExpressionResult = await transform(false);
+    const importExpressionResult = await transform(true);
+
+    expect(callExpressionResult.dependencies).toContainEqual(
+      expect.objectContaining({name: './lazy'}),
+    );
+    expect(importExpressionResult).toEqual(callExpressionResult);
+  });
+});
