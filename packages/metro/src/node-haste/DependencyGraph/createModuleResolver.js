@@ -63,21 +63,24 @@ export default function createModuleResolver({
       hasteMap?.getPackage(name, platform, true),
     getPackage: (
       packageJsonPath: string,
-      observations?: ?ResolutionObservations,
+      resolutionObservations?: ?ResolutionObservations,
     ) => {
-      let filePath = packageJsonPath;
-      if (config.resolver.unstable_incrementalResolution) {
-        // Read through the file map, so that a manifest outside it is treated
-        // as missing, and what was read is observed.
-        const result = fileSystem.lookup(packageJsonPath, observations);
-        if (!result.exists || result.type !== 'f') {
-          return null;
-        }
-        observations?.content.add(result.canonicalPath);
-        filePath = result.realPath;
-      }
+      const incrementalResolution =
+        config.resolver.unstable_incrementalResolution;
+      const observations = incrementalResolution
+        ? resolutionObservations
+        : null;
+      const result = fileSystem.lookup(packageJsonPath, observations);
       try {
-        return packageCache.getPackage(filePath).packageJson ?? null;
+        if (result.exists && result.type === 'f') {
+          observations?.content.add(result.canonicalPath);
+          return packageCache.getPackage(result.realPath).packageJson ?? null;
+        }
+        // Preserve legacy reads outside the file map, without caching files
+        // for which we cannot receive invalidations.
+        return incrementalResolution
+          ? null
+          : (packageCache.readPackageJsonUncached(packageJsonPath) ?? null);
       } catch {
         // Non-existence or malformed JSON, we treat both as non-existent
         return null;

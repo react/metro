@@ -113,14 +113,20 @@ function dep(name: string): TransformResultDependency {
     watchFolders: [p('/root')],
   };
 
-  async function createResolver(config: InputConfigT = {}, platform?: string) {
+  async function createResolver(
+    config: InputConfigT = {},
+    platform?: string,
+    options?: {readonly watch?: boolean},
+  ) {
     const DependencyGraph = require('../../node-haste/DependencyGraph').default;
     const dependencyGraph = new DependencyGraph(
       mergeConfig(await getDefaultConfig(p('/root')), defaultConfig, config),
+      options,
     );
     await dependencyGraph.ready();
 
     return {
+      watcher: dependencyGraph.getWatcher(),
       resolve: (
         from: string,
         dependency: TransformResultDependency,
@@ -1452,6 +1458,35 @@ function dep(name: string): TransformResultDependency {
       // separately. Platform-specific keys are only matched per candidate
       // extension.
       describe('package scope of files reached through a symlink', () => {
+        test('re-reads the manifest of a symlinked package after an edit', async () => {
+          setMockFileSystem({'index.js': '', node_modules: {}});
+          fs.mkdirSync(p('/shared'));
+          fs.mkdirSync(p('/shared/pkg'));
+          const manifest = p('/shared/pkg/package.json');
+          fs.writeFileSync(manifest, JSON.stringify({main: '../missing.js'}));
+          fs.symlinkSync(p('/shared/pkg'), p('/root/node_modules/pkg'));
+
+          resolver = await createResolver(
+            {watchFolders: [p('/root'), p('/shared')]},
+            'ios',
+            {watch: true},
+          );
+          const resolvePackage = () =>
+            resolver.resolve(p('/root/index.js'), dep('pkg'));
+          expect(resolvePackage).toThrow(/main.*could not be resolved/);
+
+          const change = new Promise<void>(resolve => {
+            resolver.watcher.once('change', resolve);
+          });
+          fs.writeFileSync(manifest, JSON.stringify({main: './package.json'}));
+          await change;
+
+          expect(resolvePackage()).toEqual({
+            type: 'sourceFile',
+            filePath: manifest,
+          });
+        });
+
         test.each([
           [true, '/root/store/pkg/dist/sub.js'],
           [false, '/root/store/pkg/sub/legacy.js'],
