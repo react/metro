@@ -329,6 +329,7 @@ declare module '@babel/traverse' {
     ...Visitor<TState>,
     scope?: Scope,
     noScope?: boolean,
+    shouldSkip?: (path: NodePath<>) => boolean,
   };
 
   declare export interface HubInterface {
@@ -556,7 +557,14 @@ declare module '@babel/traverse' {
   }
 
   declare export type BindingKind =
-    'var' | 'let' | 'const' | 'module' | 'hoisted' | 'unknown';
+    | 'var'
+    | 'let'
+    | 'const'
+    | 'module'
+    | 'hoisted'
+    | 'param'
+    | 'local'
+    | 'unknown';
 
   declare export class Binding {
     constructor(opts: {
@@ -971,6 +979,8 @@ declare module '@babel/traverse' {
 
     requeue(pathToQueue?: NodePath<>): void;
 
+    requeueComputedKeyAndDecorators(): void;
+
     // removal
     remove(): void;
 
@@ -1039,6 +1049,10 @@ declare module '@babel/traverse' {
 
     getBindingIdentifiers(duplicates: true): {
       [key: string]: Array<BabelNodeIdentifier>,
+    };
+
+    getAssignmentIdentifiers(): {
+      [key: string]: BabelNodeIdentifier,
     };
 
     getOuterBindingIdentifiers(duplicates: true): {

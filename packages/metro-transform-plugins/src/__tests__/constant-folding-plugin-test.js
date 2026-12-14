@@ -11,13 +11,19 @@
 
 'use strict';
 
+import type {NodePath} from '@babel/traverse';
+import type {Identifier} from '@babel/types';
+
 const {compare, transformToAst} = require('../__mocks__/test-helpers');
 const constantFoldingPlugin = require('../constant-folding-plugin');
+const {transformFromAstSync} = require('@babel/core');
 const generate = require('@babel/generator').default;
 const nullishCoalescingOperatorPlugin =
   // $FlowFixMe[untyped-import] @babel/plugin-syntax-nullish-coalescing-operator (in OSS only)
   require('@babel/plugin-syntax-nullish-coalescing-operator').default;
+const {traverseFast} = require('@babel/types');
 const vm = require('node:vm');
+const nullthrows = require('nullthrows');
 
 describe('constant expressions', () => {
   test('can optimize conditional expressions with constant conditions', () => {
@@ -667,5 +673,82 @@ describe('constant expressions', () => {
     `;
 
     compare([constantFoldingPlugin], code, code);
+  });
+});
+
+describe('skipping subtrees with nothing to fold or strip', () => {
+  // A node of every type the plugin folds or strips, so that each subtree
+  // under test sits beside subtrees that aren't skipped.
+  const unrelated =
+    'var a = [1 + 1, !0, 0 || 1, () => 0, function () {}, x ? y : z]; if (x) {}';
+  const unrelatedFolded =
+    'var a = [2, true, 1, () => 0, function () {}, x ? y : z]; if (x) {}';
+
+  test.each([
+    ["f(() => 'a' === 'b');", 'f(() => false);'],
+    ['f(() => !true);', 'f(() => false);'],
+    ['f(() => true || x);', 'f(() => true);'],
+    ['f(() => (true ? x : y));', 'f(() => x);'],
+    ['function g() { if (false) x(); } g();', 'function g() {} g();'],
+    ['f(function () { function unused() {} });', 'f(function () {});'],
+    ['f(function () { var unused = function () {}; });', 'f(function () {});'],
+    ['f(function () { var unused = () => {}; });', 'f(function () {});'],
+  ])('still folds or strips in %s', (code, expected) => {
+    compare(
+      [constantFoldingPlugin],
+      `${unrelated} ${code}`,
+      `${unrelatedFolded} ${expected}`,
+    );
+  });
+
+  test.each([['if (x) { a(); b(); }'], ['switch (x) { case 1: a(); b(); }']])(
+    "lets Babel's blockHoist plugin reorder %s",
+    statement => {
+      const ast = transformToAst(
+        [],
+        `var unrelated = 1 + 1; module.exports = function (x) { ${statement} };`,
+        {},
+      );
+      let hoisted = 0;
+      traverseFast(ast, node => {
+        if (
+          node.type === 'ExpressionStatement' &&
+          node.expression.type === 'CallExpression' &&
+          node.expression.callee.type === 'Identifier' &&
+          node.expression.callee.name === 'b'
+        ) {
+          // $FlowFixMe[prop-missing] Babel reads `_blockHoist` from statements.
+          node._blockHoist = 3;
+          hoisted++;
+        }
+      });
+      expect(hoisted).toBe(1);
+      const result = transformFromAstSync(ast, '', {
+        ast: true,
+        babelrc: false,
+        cloneInputAst: false,
+        code: false,
+        configFile: false,
+        plugins: [constantFoldingPlugin],
+      });
+      expect(generate(nullthrows(result.ast)).code).toMatch(/b\(\);\s*a\(\);/);
+    },
+  );
+
+  test('skips nothing for other plugins in the same pass', () => {
+    const renameFoo = () => ({
+      visitor: {
+        Identifier(path: NodePath<Identifier>) {
+          if (path.node.name === 'foo') {
+            path.node.name = 'bar';
+          }
+        },
+      },
+    });
+    compare(
+      [constantFoldingPlugin, renameFoo],
+      'var y = 1 + 2; function f() { return foo; } f(y);',
+      'var y = 3; function f() { return bar; } f(y);',
+    );
   });
 });

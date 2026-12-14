@@ -1165,6 +1165,7 @@ declare module "@babel/types" {
     value?: BabelNodeExpression;
     decorators?: Array<BabelNodeDecorator>;
     static?: boolean;
+    declare?: boolean;
     definite?: boolean;
     optional?: boolean;
     readonly?: boolean;

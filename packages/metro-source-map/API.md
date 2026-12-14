@@ -67,7 +67,7 @@ export function fromRawMappingsIndexed(modules: ReadonlyArray<RawMappingsModule>
 
 export function fromRawMappingsNonBlocking(modules: ReadonlyArray<RawMappingsModule>, offsetLines?: number): Promise<Generator_2>;
 
-export function functionMapBabelPlugin(): PluginObj;
+export function functionMapBabelPlugin(api?: {readonly types?: Types | undefined}): PluginObj;
 
 export function generateFunctionMap(ast: Node_2, context?: Context): FBSourceFunctionMap;
 
