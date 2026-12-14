@@ -21,6 +21,7 @@ import type {
 import type FileMapT from '../index';
 
 import {AbstractWatcher} from '../watchers/AbstractWatcher';
+import EventEmitter from 'node:events';
 import fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -128,10 +129,49 @@ const SRC_DIR = path.join(ROOT_DIR, 'src');
 const EXTERNAL_DIR = path.resolve('/', 'external');
 const EXTERNAL_FILE = path.join(EXTERNAL_DIR, 'lib', 'helper.js');
 
+jest.mock('../lib/checkWatchmanCapabilities', () => async () => ({
+  version: 'test',
+}));
+jest.mock(
+  '../crawlers/watchman',
+  () => (options: CrawlerOptions) => mockNodeCrawler(options),
+);
+
+const mockWatchmanEnd = jest.fn();
+let mockWatchmanFailure: 'command' | 'client';
+class MockWatchmanClient extends EventEmitter {
+  command(
+    [command, root]: ReadonlyArray<string>,
+    callback: (error: ?Error, response?: unknown) => void,
+  ) {
+    queueMicrotask(() => {
+      if (command === 'watch-project' && root === EXTERNAL_DIR) {
+        const error = new Error('Watchman refused the added root');
+        if (mockWatchmanFailure === 'client') {
+          this.emit('error', error);
+        } else {
+          callback(error);
+        }
+      } else {
+        callback(null, {
+          watch: root.replaceAll(path.sep, '/'),
+          clock: 'c:test:1',
+        });
+      }
+    });
+  }
+
+  end(): void {
+    mockWatchmanEnd();
+  }
+}
+jest.mock('fb-watchman', () => ({Client: MockWatchmanClient}));
+
 function createFileMap(
   opts?: Readonly<{
     enableSymlinks?: boolean,
     roots?: ReadonlyArray<string>,
+    useWatchman?: boolean,
     watch?: boolean,
   }>,
 ): FileMapT {
@@ -158,7 +198,7 @@ function createFileMap(
     retainAllFiles: true,
     rootDir: ROOT_DIR,
     roots: opts?.roots ?? [SRC_DIR],
-    useWatchman: false,
+    useWatchman: opts?.useWatchman ?? false,
     watch: opts?.watch ?? false,
   });
 }
@@ -476,6 +516,42 @@ describe('FileMap.addRoot', () => {
       ]);
       expect(fileSystem.exists(EXTERNAL_FILE)).toBe(false);
     });
+
+    test.each(['command', 'client'] as const)(
+      'falls back for an added root on a Watchman %s error',
+      async failure => {
+        mockWatchmanFailure = failure;
+        mockWatchmanEnd.mockClear();
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        fileMap = createFileMap({useWatchman: true, watch: true});
+        const {fileSystem} = await fileMap.build();
+        expect([...mockWatchers.keys()]).toEqual([]);
+
+        await fileMap.addRoot(EXTERNAL_DIR);
+
+        expect(fileSystem.exists(EXTERNAL_FILE)).toBe(true);
+        expect([...mockWatchers.keys()]).toEqual([EXTERNAL_DIR]);
+        expect(mockWatchmanEnd).toHaveBeenCalledTimes(1);
+        expect(console.warn).toHaveBeenCalledWith(
+          expect.stringContaining('Watchman refused the added root'),
+        );
+
+        // Non-Watchman recrawls must still work alongside the original watch.
+        const changed = new Promise<ChangeEvent>(resolve =>
+          fileMap.once('change', resolve),
+        );
+        mockFiles.delete(EXTERNAL_FILE);
+        mockWatchers.get(EXTERNAL_DIR)?.emitFileEvent({
+          event: 'recrawl',
+          relativePath: 'lib',
+        });
+        const {changes} = await changed;
+        expect(filePaths(changes.removedFiles)).toEqual([
+          path.relative(ROOT_DIR, EXTERNAL_FILE),
+        ]);
+        expect(fileSystem.exists(EXTERNAL_FILE)).toBe(false);
+      },
+    );
 
     test('does not watch a root within an existing root', async () => {
       await fileMap.build();

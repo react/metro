@@ -55,7 +55,7 @@ With file watching enabled, Metro listens for files being added, changed or dele
 
 The [JavaScript API](./API.md)'s `watch` option controls watching. If unset, Metro watches unless the `CI` environment variable is set (to a value other than `0` or `false`). [`runBuild`](./API.md#async-runbuildconfig-options) never watches.
 
-Metro uses [Watchman](https://facebook.github.io/watchman/) if installed (unless [`resolver.useWatchman`](./Configuration.md#usewatchman) is `false`), otherwise native file system events on macOS, or a Node.js-based watcher elsewhere. See [Watcher Options](./Configuration.md#watcher-options) to configure it.
+Metro uses [Watchman](https://facebook.github.io/watchman/) if installed (unless [`resolver.useWatchman`](./Configuration.md#usewatchman) is `false`), otherwise native file system events on macOS, or a Node.js-based watcher elsewhere. If Watchman fails to start watching a folder Metro adds after the initial crawl, Metro falls back to the non-Watchman watcher for that folder only. See [Watcher Options](./Configuration.md#watcher-options) to configure it.
 
 ### Haste
 

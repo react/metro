@@ -102,10 +102,10 @@ export class Watcher extends EventEmitter {
   // replayed once it is.
   #bufferedEvents: Array<WatcherBackendChangeEvent> = [];
   #closed: boolean = false;
-  #createBackend: ?(root: Path) => Promise<WatcherBackend>;
-  // Whether a started backend's watches need confirming before they are
-  // relied on.
-  #confirmWatches: boolean = false;
+  #createBackend: ?(
+    root: Path,
+    useWatchman: boolean,
+  ) => Promise<WatcherBackend>;
   readonly #instanceId: number;
   #nextHealthCheckId: number = 0;
   #onChange: ?(change: WatcherBackendChangeEvent) => void;
@@ -319,10 +319,11 @@ export class Watcher extends EventEmitter {
     }
   }
 
-  #getBackendClass():
-    Class<WatchmanWatcher> | Class<NativeWatcher> | Class<FallbackWatcher> {
+  #getBackendClass(
+    useWatchman: boolean = this.#useWatchmanWatcher,
+  ): Class<WatchmanWatcher> | Class<NativeWatcher> | Class<FallbackWatcher> {
     // WatchmanWatcher > NativeWatcher > FallbackWatcher
-    return this.#useWatchmanWatcher
+    return useWatchman
       ? WatchmanWatcher
       : NativeWatcher.isSupported()
         ? NativeWatcher
@@ -364,11 +365,13 @@ export class Watcher extends EventEmitter {
       );
     }
 
-    const createWatcherBackend = (
+    const createWatcherBackend = async (
       root: Path,
+      useWatchman: boolean,
       rootClocks: ?Map<string, WatchmanClockSpec>,
       {crawlFed = false}: {crawlFed?: boolean} = {},
     ): Promise<WatcherBackend> => {
+      const Backend = this.#getBackendClass(useWatchman);
       const watcherOptions: WatcherBackendOptions = {
         crawlFed,
         included: {
@@ -386,61 +389,69 @@ export class Watcher extends EventEmitter {
         watchmanDeferStates: this.#options.watchmanDeferStates,
         clocks: rootClocks,
       };
-      const watcher: WatcherBackend = new WatcherImpl(root, watcherOptions);
-
-      return new Promise(async (resolve, reject) => {
-        const rejectTimeout = setTimeout(
-          () => reject(new Error('Failed to start watch mode.')),
-          MAX_WAIT_TIME,
-        );
-
-        watcher.onFileEvent(change => {
-          const basename = path.basename(change.relativePath);
-          if (basename.startsWith(this.#options.healthCheckFilePrefix)) {
-            if (change.event === TOUCH_EVENT) {
-              debug(
-                'Observed possible health check cookie: %s in %s',
-                change.relativePath,
-                root,
-              );
-              this.#handleHealthCheckObservation(basename);
-            }
-            return;
-          }
-          // Watchman handles recrawls internally - receiving a recrawl event
-          // when using Watchman would indicate a bug. Log an error and ignore.
-          if (change.event === 'recrawl' && useWatchman) {
-            this.#options.console.error(
-              'metro-file-map: Received unexpected recrawl event while using ' +
-                'Watchman. Watchman recrawls are not implemented.',
+      const watcher: WatcherBackend = new Backend(root, watcherOptions);
+      watcher.onFileEvent(change => {
+        const basename = path.basename(change.relativePath);
+        if (basename.startsWith(this.#options.healthCheckFilePrefix)) {
+          if (change.event === TOUCH_EVENT) {
+            debug(
+              'Observed possible health check cookie: %s in %s',
+              change.relativePath,
+              root,
             );
-            return;
+            this.#handleHealthCheckObservation(basename);
           }
-          const onChange = this.#onChange;
-          if (onChange != null) {
-            onChange(change);
-          } else {
-            this.#bufferedEvents.push(change);
-          }
-        });
-        await watcher.startWatching();
-        clearTimeout(rejectTimeout);
-        resolve(watcher);
+          return;
+        }
+        // Watchman handles recrawls internally - receiving a recrawl event
+        // from it would indicate a bug. Log an error and ignore.
+        if (change.event === 'recrawl' && useWatchman) {
+          this.#options.console.error(
+            'metro-file-map: Received unexpected recrawl event while using ' +
+              'Watchman. Watchman recrawls are not implemented.',
+          );
+          return;
+        }
+        const onChange = this.#onChange;
+        if (onChange != null) {
+          onChange(change);
+        } else {
+          this.#bufferedEvents.push(change);
+        }
       });
+
+      let rejectTimeout;
+      try {
+        await Promise.race([
+          new Promise<void>((_, reject) => {
+            rejectTimeout = setTimeout(
+              () => reject(new Error(`Failed to start watching ${root}.`)),
+              MAX_WAIT_TIME,
+            );
+          }),
+          watcher.startWatching(),
+        ]);
+        return watcher;
+      } catch (error: unknown) {
+        await watcher.stopWatching();
+        throw error;
+      } finally {
+        clearTimeout(rejectTimeout);
+      }
     };
 
     // A root added by watchRoot() is watched before it is crawled, so it
     // needs no crawl clock.
-    this.#createBackend = root => createWatcherBackend(root, null);
+    this.#createBackend = (root, useWatchmanForRoot) =>
+      createWatcherBackend(root, useWatchmanForRoot, null);
     this.#backends = await Promise.all(
       this.#options.roots.map(root =>
-        createWatcherBackend(root, watchmanClocks, {crawlFed}),
+        createWatcherBackend(root, useWatchman, watchmanClocks, {crawlFed}),
       ),
     );
     // Confirmed only once every backend has started, because starting one may
     // restart the others' watches (NativeWatchers share one FSEvents stream).
-    this.#confirmWatches = !WatcherImpl.isLiveOnStart();
-    if (this.#confirmWatches) {
+    if (!WatcherImpl.isLiveOnStart()) {
       await Promise.all(
         this.#options.roots.map(root => this.#waitUntilLive(root)),
       );
@@ -481,9 +492,24 @@ export class Watcher extends EventEmitter {
    * mode, i.e. before the backends for the initial roots have started.
    */
   async watchRoot(root: Path): Promise<void> {
-    const backend = await this.#createBackend?.(root);
-    if (backend == null) {
+    const createBackend = this.#createBackend;
+    if (createBackend == null) {
       return;
+    }
+    let useWatchman = this.#useWatchmanWatcher;
+    let backend;
+    try {
+      backend = await createBackend(root, useWatchman);
+    } catch (error: unknown) {
+      if (!useWatchman) {
+        throw error;
+      }
+      this.#options.console.warn(
+        `metro-file-map: Watchman failed to watch ${root}. ` +
+          `Retrying with a Node watcher.\n  ${String(error)}`,
+      );
+      useWatchman = false;
+      backend = await createBackend(root, useWatchman);
     }
     // `close()` may have been called while the backend was starting.
     if (this.#closed) {
@@ -491,7 +517,7 @@ export class Watcher extends EventEmitter {
       return;
     }
     this.#backends.push(backend);
-    if (this.#confirmWatches) {
+    if (!this.#getBackendClass(useWatchman).isLiveOnStart()) {
       await this.#waitUntilLive(root);
     }
   }

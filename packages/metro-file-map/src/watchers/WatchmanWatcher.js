@@ -83,14 +83,23 @@ export default class WatchmanWatcher extends AbstractWatcher {
     }
 
     const self = this;
+    let subscribed = false;
     this.#client = new watchman.Client();
     this.#client.on('error', error => {
-      this.emitError(error);
+      if (subscribed) {
+        this.emitError(error);
+      } else {
+        onError(error);
+      }
     });
     this.#client.on('subscription', changeEvent =>
       this.#handleChangeEvent(changeEvent),
     );
     this.#client.on('end', () => {
+      if (!subscribed) {
+        onError(new Error('Watchman disconnected before subscribing.'));
+        return;
+      }
       console.warn(
         '[metro-file-map] Warning: Lost connection to Watchman, reconnecting..',
       );
@@ -183,6 +192,7 @@ export default class WatchmanWatcher extends AbstractWatcher {
         this.#deferringStates = new Set(resp['asserted-states']);
       }
 
+      subscribed = true;
       onReady();
     };
 
