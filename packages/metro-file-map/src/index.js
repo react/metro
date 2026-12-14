@@ -44,17 +44,22 @@ import type {
   WatcherBackendChangeEvent,
   WatchmanClocks,
 } from './flow-types';
+import type {DirectoryPoller} from './lib/pollForDirectory';
 
 import {DiskCacheManager} from './cache/DiskCacheManager';
 import H from './constants';
 import checkWatchmanCapabilities from './lib/checkWatchmanCapabilities';
+import {getDirectoryIdentity, isSameDirectory} from './lib/directoryIdentity';
 import {FileProcessor} from './lib/FileProcessor';
 import {FileSystemChangeAggregator} from './lib/FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
+import pollForDirectory from './lib/pollForDirectory';
+import relativePathWithin from './lib/relativePathWithin';
+import {ResourceLimitError} from './lib/resourceLimits';
 import {RootPathUtils} from './lib/RootPathUtils';
 import TreeFS from './lib/TreeFS';
-import {Watcher} from './Watcher';
+import {Watcher, WatchError} from './Watcher';
 import debugModule from 'debug';
 import invariant from 'invariant';
 import EventEmitter from 'node:events';
@@ -139,6 +144,28 @@ type IndexedPlugin = Readonly<{
   plugin: FileMapPlugin<any, any, unknown>,
   dataIdx: ?number,
 }>;
+type RootRecord = {
+  readonly absolutePath: string,
+  readonly dynamic: boolean,
+  // The root containing this one, if it was within another root when added,
+  // or was pending within a root that went live. A contained root has no watch
+  // of its own, and the status of the root containing it.
+  container: ?RootRecord,
+  // Whether the root's directory was missing, or couldn't be crawled or
+  // watched, when last checked. Read only for a root with no container.
+  pending: boolean,
+  // Whether the file system counts this root among its roots, once its files,
+  // or their absence, have been applied. A root within another is mapped
+  // through it.
+  mapped: boolean,
+  // Checks for a pending root's directory to appear.
+  poller: ?DirectoryPoller,
+  // Settles once the root has been added.
+  added: Promise<void>,
+  // The latest of the root's changes between live and pending, which run one
+  // at a time.
+  transition: Promise<void>,
+};
 type InternalEnqueuedEvent = Readonly<
   | {
       clock: ?ChangeEventClock,
@@ -190,6 +217,9 @@ export type {
 const CACHE_BREAKER = '16';
 
 const CHANGE_INTERVAL = 30;
+
+// How often to check whether a pending root's directory has appeared.
+const ROOT_POLL_INTERVAL = 250;
 
 const NODE_MODULES = path.sep + 'node_modules' + path.sep;
 const VCS_DIRECTORIES = /[/\\]\.(git|hg)[/\\]/.source;
@@ -297,10 +327,9 @@ export default class FileMap extends EventEmitter {
   #roots: ReadonlyArray<FileMapRoot>;
   readonly #pathUtils: RootPathUtils;
   readonly #crawler: ?Crawler;
-  // Roots added by `addRoot`, mapped to the completion of each addition.
-  readonly #dynamicRoots: Map<string, Promise<void>> = new Map();
-  // Roots added by `addRoot` whose files have been applied to the file system.
-  readonly #mappedDynamicRoots: Set<string> = new Set();
+  // Every root: those given in `roots`, then those added by `addRoot` in the
+  // order added.
+  readonly #rootRecords: Map<string, RootRecord> = new Map();
   #fileSystem: ?TreeFS;
   // Applies and emits watcher events waiting on the change interval. Set in
   // watch mode.
@@ -422,11 +451,19 @@ export default class FileMap extends EventEmitter {
 
     this.#buildPromise = null;
     this.#pathUtils = new RootPathUtils(options.rootDir);
-    this.#roots = this.#options.roots.map(absolutePath => ({
-      absolutePath,
-      rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
-      dynamic: false,
-    }));
+    for (const absolutePath of this.#options.roots) {
+      this.#rootRecords.set(absolutePath, {
+        absolutePath,
+        dynamic: false,
+        container: null,
+        pending: false,
+        mapped: true,
+        poller: null,
+        added: Promise.resolve(),
+        transition: Promise.resolve(),
+      });
+    }
+    this.#updateRoots();
     this.#startupPerfLogger?.point('constructor_end');
     this.#crawlerAbortController = new AbortController();
     this.#changeID = 0;
@@ -622,27 +659,40 @@ export default class FileMap extends EventEmitter {
   /**
    * The directories whose files this file map holds: the `roots` it was
    * constructed with, followed by any added with `addRoot`, in the order they
-   * were added. The same array is returned until the roots change.
+   * were added. The same array is returned until the roots or their statuses
+   * change.
    */
   getRoots(): ReadonlyArray<FileMapRoot> {
     return this.#roots;
   }
 
   #updateRoots(): void {
-    this.#roots = [
-      ...this.#roots.filter(root => !root.dynamic),
-      ...Array.from(this.#dynamicRoots.keys(), absolutePath => ({
-        absolutePath,
-        rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
-        dynamic: true,
-      })),
-    ];
+    this.#roots = Array.from(this.#rootRecords.values(), record => {
+      let owner = record;
+      while (owner.container != null) {
+        owner = owner.container;
+      }
+      return {
+        absolutePath: record.absolutePath,
+        rootRelativePath: this.#pathUtils.absoluteToNormal(record.absolutePath),
+        dynamic: record.dynamic,
+        status: owner.pending ? 'pending' : 'live',
+      };
+    });
   }
 
   /**
    * Add a directory to the file map after `build()`, crawling it and (in
    * watch mode) watching it for the lifetime of this instance. Resolves once
    * its files are available, after a 'change' event for any that are new.
+   *
+   * The directory need not exist. Once it is found missing, the root is
+   * 'pending' (see `getRoots()`), and in watch mode is checked periodically,
+   * then crawled and watched once it appears. In watch mode, when the watch of
+   * a root other than `rootDir` is lost, including one given in `roots`,
+   * because its directory is deleted or replaced, the root is crawled again if
+   * its directory exists, and otherwise becomes pending after a 'change' event
+   * removing its files.
    *
    * A root reached through a symlink in the file map is added at the
    * symlink's target. A path through any other symlink should be given as its
@@ -665,36 +715,187 @@ export default class FileMap extends EventEmitter {
     // The file system holds only real paths. Crawling a root through a
     // symlink would replace that symlink with a copy of its target.
     const absoluteRoot = fileSystem.resolveSymlinks(path.resolve(root));
-    const existing = this.#dynamicRoots.get(absoluteRoot);
-    if (existing != null) {
-      return existing;
+    let container: ?RootRecord = null;
+    for (const existing of this.#rootRecords.values()) {
+      if (path.resolve(existing.absolutePath) === absoluteRoot) {
+        return existing.added;
+      }
+      if (
+        container == null &&
+        relativePathWithin(existing.absolutePath, absoluteRoot) != null
+      ) {
+        container = existing;
+      }
     }
-    if (this.#roots.some(r => path.resolve(r.absolutePath) === absoluteRoot)) {
-      return Promise.resolve();
-    }
+    const record: RootRecord = {
+      absolutePath: absoluteRoot,
+      dynamic: true,
+      container,
+      pending: false,
+      mapped: false,
+      poller: null,
+      added: Promise.resolve(),
+      transition: Promise.resolve(),
+    };
+    this.#rootRecords.set(absoluteRoot, record);
     // A root within an existing one has nothing of its own to crawl or watch,
     // and is ready when that root is.
-    const parent = this.#roots.find(r =>
-      absoluteRoot.startsWith(path.resolve(r.absolutePath) + path.sep),
-    );
-    const ready: Promise<unknown> =
-      parent != null
-        ? (this.#dynamicRoots.get(parent.absolutePath) ?? Promise.resolve())
-        : this.#crawlAndWatchRoot(absoluteRoot);
-    const added = ready.then(
+    const ready =
+      container != null ? container.added : this.#establishRoot(record);
+    record.added = ready.then(
       () => {},
       error => {
-        this.#dynamicRoots.delete(absoluteRoot);
+        this.#rootRecords.delete(absoluteRoot);
         this.#updateRoots();
+        this.#updateMappedRoots();
         throw error;
       },
     );
-    this.#dynamicRoots.set(absoluteRoot, added);
+    record.transition = record.added.catch(() => {});
     this.#updateRoots();
-    return added;
+    return record.added;
   }
 
-  async #crawlAndWatchRoot(absoluteRoot: string): Promise<void> {
+  /**
+   * Crawl and watch a root if its directory exists. Otherwise remove any files
+   * held under it, and in watch mode check for the directory to appear.
+   */
+  async #establishRoot(record: RootRecord): Promise<void> {
+    const identity = await getDirectoryIdentity(record.absolutePath);
+    if (identity != null) {
+      try {
+        await this.#crawlAndWatchRoot(record);
+      } catch (error) {
+        // The directory may have been deleted since it was found.
+        if (
+          this.#crawlerAbortController.signal.aborted ||
+          (await getDirectoryIdentity(record.absolutePath)) != null
+        ) {
+          throw error;
+        }
+      }
+      // Some backends watch a deleted directory without error, but report
+      // nothing from it.
+      if (
+        isSameDirectory(
+          identity,
+          await getDirectoryIdentity(record.absolutePath),
+        )
+      ) {
+        this.#setPending(record, false);
+        this.#adoptPendingRootsWithin(record);
+        return;
+      }
+    }
+    await this.#unwatchAndClearRoot(record);
+    this.#setPending(record, true);
+    this.#pollRoot(record, {reportExisting: true});
+  }
+
+  /**
+   * Bring a root in line with its directory in the background, after any
+   * change already under way. A root's watch may be lost during the build, or
+   * while it is being established.
+   */
+  #transitionRoot(record: RootRecord): void {
+    record.transition = record.transition
+      .then(() => this.#buildPromise)
+      .then(async () => {
+        // A root now within a live root is that root's to watch.
+        if (record.container == null) {
+          await this.#establishRoot(record);
+        }
+      })
+      .catch((error: Error) => {
+        if (this.#crawlerAbortController.signal.aborted) {
+          return;
+        }
+        this.#console.error(
+          `metro-file-map: Failed to update root ${record.absolutePath}:\n` +
+            `  ${error.stack ?? error.message}\n`,
+        );
+        // Paths under the root are no longer known to be missing. Wait for its
+        // directory to be replaced before trying again.
+        void this.#watcher?.unwatchRoot(record.absolutePath);
+        if (record.mapped) {
+          record.mapped = false;
+          this.#updateMappedRoots();
+        }
+        this.#setPending(record, true);
+        this.#pollRoot(record, {reportExisting: false});
+      });
+  }
+
+  #pollRoot(
+    record: RootRecord,
+    {reportExisting}: Readonly<{reportExisting: boolean}>,
+  ): void {
+    // A root lost again while it was pending is already polled.
+    record.poller?.stop();
+    record.poller = null;
+    if (!this.#options.watch || this.#crawlerAbortController.signal.aborted) {
+      return;
+    }
+    record.poller = pollForDirectory(record.absolutePath, {
+      interval: ROOT_POLL_INTERVAL,
+      onDirectory: () => {
+        record.poller = null;
+        this.#transitionRoot(record);
+      },
+      reportExisting,
+    });
+  }
+
+  #setPending(record: RootRecord, pending: boolean): void {
+    if (record.pending !== pending) {
+      record.pending = pending;
+      this.#updateRoots();
+    }
+  }
+
+  /**
+   * Pending roots within a root that has gone live are now that root's, and
+   * need no polling of their own.
+   */
+  #adoptPendingRootsWithin(liveRecord: RootRecord): void {
+    let adopted = false;
+    for (const record of this.#rootRecords.values()) {
+      if (
+        record.container == null &&
+        record.pending &&
+        relativePathWithin(liveRecord.absolutePath, record.absolutePath) != null
+      ) {
+        record.poller?.stop();
+        record.poller = null;
+        record.container = liveRecord;
+        adopted = true;
+      }
+    }
+    if (adopted) {
+      this.#updateRoots();
+    }
+  }
+
+  /**
+   * Handle a watcher backend's report that it no longer watches its root.
+   */
+  #onRootLost(absoluteRoot: string): void {
+    const record = Array.from(this.#rootRecords.values()).find(
+      r => r.container == null && path.resolve(r.absolutePath) === absoluteRoot,
+    );
+    if (
+      record == null ||
+      absoluteRoot === path.resolve(this.#options.rootDir)
+    ) {
+      debug('Ignoring the loss of the watch of %s', absoluteRoot);
+      return;
+    }
+    debug('Lost the watch of %s', absoluteRoot);
+    this.#transitionRoot(record);
+  }
+
+  async #crawlAndWatchRoot(record: RootRecord): Promise<void> {
+    const {absolutePath: absoluteRoot} = record;
     const watcher = this.#watcher;
     const fileSystem = this.#fileSystem;
     invariant(
@@ -704,29 +905,74 @@ export default class FileMap extends EventEmitter {
     // Watch before crawling, so that a change made during the crawl is still
     // reported.
     await watcher.watchRoot(absoluteRoot);
-
-    const crawled = this.#changeQueue.then(async () => {
-      // Apply pending watcher events first, so that the crawl is compared with
-      // the current file system.
-      this.#flushPendingChanges?.();
-      const crawlResult = await watcher.recrawl(
+    await this.#applyRootDelta(record, fileSystem, () =>
+      watcher.recrawl(
         this.#pathUtils.absoluteToNormal(absoluteRoot),
         fileSystem,
-      );
-      // end() may have been called during the crawl or while applying it.
+      ),
+    );
+  }
+
+  async #unwatchAndClearRoot(record: RootRecord): Promise<void> {
+    const {absolutePath: absoluteRoot} = record;
+    const watcher = this.#watcher;
+    const fileSystem = this.#fileSystem;
+    invariant(
+      watcher != null && fileSystem != null,
+      'Expected build() to have set #watcher and #fileSystem',
+    );
+    await watcher.unwatchRoot(absoluteRoot);
+    // A pending root's absence is known, so paths under it are mapped too.
+    await this.#applyRootDelta(record, fileSystem, async () => {
+      // Against an empty listing, every file under the root is removed.
+      const {changedFiles, removedFiles} = fileSystem.getDifference(new Map(), {
+        subpath: this.#pathUtils.absoluteToNormal(absoluteRoot),
+      });
+      return {changedFiles, removedFiles};
+    });
+  }
+
+  /**
+   * Tell the file system which roots' files it holds, i.e. the configured
+   * roots and those added roots whose files have been applied.
+   */
+  #updateMappedRoots(): void {
+    const mappedRoots = [];
+    for (const record of this.#rootRecords.values()) {
+      if (record.mapped) {
+        mappedRoots.push(record.absolutePath);
+      }
+    }
+    this.#fileSystem?.setRoots(mappedRoots);
+  }
+
+  /**
+   * Apply a delta under a root to the built file system, serialized with
+   * watcher events, then map the root and emit a 'change' event for the delta.
+   */
+  async #applyRootDelta(
+    record: RootRecord,
+    fileSystem: TreeFS,
+    getDelta: () => Promise<CrawlResult>,
+  ): Promise<void> {
+    const applied = this.#changeQueue.then(async () => {
+      // Apply pending watcher events first, so that the delta is computed
+      // against the current file system.
+      this.#flushPendingChanges?.();
+      const delta = await getDelta();
+      // end() may have been called while computing or applying the delta.
       const abortSignal = this.#crawlerAbortController.signal;
       abortSignal.throwIfAborted();
       const {changeAggregator, pluginChanges} = await this.#applyFileDelta(
         fileSystem,
         this.#plugins,
-        crawlResult,
+        delta,
       );
       abortSignal.throwIfAborted();
-      this.#mappedDynamicRoots.add(absoluteRoot);
-      fileSystem.setRoots([
-        ...this.#options.roots,
-        ...this.#mappedDynamicRoots,
-      ]);
+      if (!record.mapped) {
+        record.mapped = true;
+        this.#updateMappedRoots();
+      }
       if (changeAggregator.getSize() === 0) {
         return;
       }
@@ -738,8 +984,8 @@ export default class FileMap extends EventEmitter {
       };
       this.emit('change', changeEvent);
     });
-    this.#changeQueue = crawled.catch(() => {});
-    await crawled;
+    this.#changeQueue = applied.catch(() => {});
+    await applied;
   }
 
   /**
@@ -811,6 +1057,9 @@ export default class FileMap extends EventEmitter {
     });
     const watcher = this.#watcher;
     watcher.on('status', status => this.emit('status', status));
+    // A watch failed and could not be re-established, so the file map may miss
+    // changes from now on. With no 'error' listener, this ends the process.
+    watcher.on('error', (error: WatchError) => this.emit('error', error));
     return watcher;
   }
 
@@ -1106,6 +1355,10 @@ export default class FileMap extends EventEmitter {
     };
 
     const onChange = (change: WatcherBackendChangeEvent) => {
+      if (change.event === 'lost') {
+        this.#onRootLost(change.root);
+        return;
+      }
       const absoluteFilePath = path.join(
         change.root,
         normalizePathSeparatorsToSystem(change.relativePath),
@@ -1285,6 +1538,15 @@ export default class FileMap extends EventEmitter {
           return null;
         })
         .catch((error: Error) => {
+          // A recrawl that failed for lack of resources leaves the file map
+          // out of date, as a failed watch does.
+          if (error instanceof ResourceLimitError) {
+            this.emit(
+              'error',
+              new WatchError(this.#options.rootDir, error.error),
+            );
+            return;
+          }
           this.#console.error(
             // $FlowFixMe[incompatible-type]
             `metro-file-map: watch error:\n  ${error.stack}\n`,
@@ -1331,6 +1593,10 @@ export default class FileMap extends EventEmitter {
     }
 
     this.#crawlerAbortController.abort();
+    for (const record of this.#rootRecords.values()) {
+      record.poller?.stop();
+      record.poller = null;
+    }
 
     await Promise.all([
       this.#fileProcessor.end(),

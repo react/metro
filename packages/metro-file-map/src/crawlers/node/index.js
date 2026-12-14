@@ -13,6 +13,7 @@ import type {CrawlerOptions, CrawlResult, FileData} from '../../flow-types';
 
 import H from '../../constants';
 import hasIncludedExtension from '../../lib/hasIncludedExtension';
+import {ResourceLimitError, getResourceLimit} from '../../lib/resourceLimits';
 import {RootPathUtils, joinNormalPath} from '../../lib/RootPathUtils';
 import fs from 'node:fs';
 import * as path from 'node:path';
@@ -57,7 +58,7 @@ async function find(
   const additionalFileSet = new Set(additionalFiles);
   const additionalBasenameSet = new Set(additionalBasenames);
 
-  await new Promise<void>(resolve => {
+  await new Promise<void>((resolve, reject) => {
     let activeCalls = 0;
     const resolveIfDone = () => {
       if (activeCalls === 0) {
@@ -79,6 +80,19 @@ async function find(
       fs.readdir(directory, {withFileTypes: true}, (err, entries) => {
         activeCalls--;
         if (err) {
+          // Skipping a directory that can't be read for lack of resources
+          // would leave out files that could be read at another time.
+          const limit = getResourceLimit(err);
+          if (limit != null) {
+            reject(
+              new ResourceLimitError(
+                `metro-file-map: Failed to read ${directory}`,
+                err,
+                limit,
+              ),
+            );
+            return;
+          }
           console.warn(
             `Error "${err.code ?? err.message}" reading contents of "${directory}", skipping. Add this directory to your ignore list to exclude it.`,
           );

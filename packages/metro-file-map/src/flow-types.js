@@ -140,6 +140,11 @@ export type FileMapRoot = Readonly<{
   // Whether the root was added after construction, rather than given in
   // `roots`.
   dynamic: boolean,
+  // 'pending' once the root's directory has been found missing, or couldn't be
+  // crawled or watched, i.e. the file map holds no files under it. In watch
+  // mode the directory is checked for until it appears. A root within another
+  // has that root's status.
+  status: 'live' | 'pending',
 }>;
 
 export type ChangedFileMetadata = Readonly<{
@@ -733,6 +738,8 @@ export type ReadOnlyRawMockMap = Readonly<{
 }>;
 
 export interface WatcherBackend {
+  // The watched directory, resolved to an absolute path.
+  readonly root: string;
   getPauseReason(): ?string;
   onError(listener: (error: Error) => void): () => void;
   onFileEvent(listener: (event: WatcherBackendChangeEvent) => void): () => void;
@@ -764,6 +771,15 @@ export type WatcherBackendChangeEvent =
       event: 'recrawl',
       clock?: ChangeEventClock,
       relativePath: string,
+      root: string,
+    }>
+  | Readonly<{
+      // The backend no longer watches its root, i.e. the root was missing when
+      // watching began, has been deleted or replaced, or the watch has ended.
+      // The backend reports nothing after this.
+      event: 'lost',
+      clock?: void,
+      relativePath: '',
       root: string,
     }>;
 

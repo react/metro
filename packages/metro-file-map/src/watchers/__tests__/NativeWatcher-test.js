@@ -12,6 +12,7 @@
 import type {WatcherBackendChangeEvent} from '../../flow-types';
 
 import NativeWatcher from '../NativeWatcher';
+import EventEmitter from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import {join, resolve} from 'node:path';
@@ -49,6 +50,18 @@ function fileStat(mtimeMs: number): fs.Stats {
   };
 }
 
+// An `fs.watch` handle, which can emit 'error'.
+class MockFSWatcher extends EventEmitter {
+  close() {}
+}
+
+function errnoError(code: string): Error {
+  const error = new Error(`${code}: something failed`);
+  // $FlowFixMe[prop-missing] - Node system errors carry a code
+  error.code = code;
+  return error;
+}
+
 function enoent(): Error {
   const error = new Error('ENOENT: no such file or directory');
   // $FlowFixMe[prop-missing] - Node system errors carry a code
@@ -59,17 +72,39 @@ function enoent(): Error {
 // Run every pending promise continuation, including those queued by others.
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+// The root directory as `stat` reports it, i.e. its identity, or an error.
+function directoryStat(ino: number): fs.Stats {
+  // $FlowFixMe[incompatible-type] - only the fields read for a bigint stat
+  return {isDirectory: () => true, dev: BigInt(1), ino: BigInt(ino)};
+}
+
 describe('NativeWatcher', () => {
   let watcher: NativeWatcher;
   let emitFsEvent: (event: string, relativePath: string) => void;
   let pendingStats: Map<string, Deferred<fs.Stats>>;
   let events: Array<WatcherBackendChangeEvent>;
+  let rootStat: fs.Stats | Error;
+  let watchedPaths: Array<string>;
+  let fsWatchers: Array<MockFSWatcher>;
 
   beforeEach(async () => {
     jest.spyOn(os, 'platform').mockReturnValue('darwin');
-    jest.spyOn(fs, 'watch').mockImplementation((_root, _opts, listener) => {
+    watchedPaths = [];
+    fsWatchers = [];
+    jest.spyOn(fs, 'watch').mockImplementation((root, _opts, listener) => {
+      watchedPaths.push(root);
       emitFsEvent = listener;
-      return {close: () => {}};
+      const fsWatcher = new MockFSWatcher();
+      fsWatchers.push(fsWatcher);
+      return fsWatcher;
+    });
+    rootStat = directoryStat(1);
+    jest.spyOn(fs.promises, 'stat').mockImplementation(async absolutePath => {
+      expect(absolutePath).toBe(ROOT);
+      if (rootStat instanceof Error) {
+        throw rootStat;
+      }
+      return rootStat;
     });
     pendingStats = new Map();
     jest.spyOn(fs.promises, 'lstat').mockImplementation(absolutePath => {
@@ -142,7 +177,7 @@ describe('NativeWatcher', () => {
     ]);
   });
 
-  test('an lstat failure is reported in order and does not block later events', async () => {
+  test('an lstat failure requests a recrawl of its directory, in order, without blocking later events', async () => {
     const order: Array<string> = [];
     watcher.onFileEvent(event => {
       order.push(`${event.event}:${event.relativePath}`);
@@ -156,13 +191,170 @@ describe('NativeWatcher', () => {
     emitFsEvent('change', 'third.js');
 
     settleStat('third.js', fileStat(3000));
-    settleStat('second.js', new Error('EACCES'));
+    settleStat('second.js', errnoError('EACCES'));
     await flush();
     expect(order).toEqual([]);
 
     settleStat('first.js', fileStat(1000));
     await flush();
-    expect(order).toEqual(['touch:first.js', 'error:EACCES', 'touch:third.js']);
+    expect(order).toEqual(['touch:first.js', 'recrawl:', 'touch:third.js']);
+  });
+
+  test('an lstat failure in a subdirectory requests a recrawl of that subdirectory', async () => {
+    emitFsEvent('change', join('app', 'file.js'));
+    settleStat(join('app', 'file.js'), errnoError('EIO'));
+    await flush();
+    expect(events).toEqual([
+      {event: 'recrawl', relativePath: 'app', root: ROOT},
+    ]);
+  });
+
+  test('an lstat failure is reported once its directory has been recrawled repeatedly', async () => {
+    const errors: Array<Error> = [];
+    watcher.onError(error => {
+      errors.push(error);
+    });
+    const lastError = errnoError('EIO');
+    for (let i = 0; i < 4; i++) {
+      emitFsEvent('change', `file${i}.js`);
+      settleStat(`file${i}.js`, i < 3 ? errnoError('EIO') : lastError);
+    }
+    await flush();
+    expect(events.map(event => event.event)).toEqual([
+      'recrawl',
+      'recrawl',
+      'recrawl',
+    ]);
+    expect(errors).toEqual([lastError]);
+  });
+
+  test('reports an entry under a path replaced by a file as deleted', async () => {
+    emitFsEvent('change', join('was-a-dir', 'file.js'));
+    settleStat(join('was-a-dir', 'file.js'), errnoError('ENOTDIR'));
+    await flush();
+    expect(events).toEqual([
+      {event: 'delete', relativePath: join('was-a-dir', 'file.js'), root: ROOT},
+    ]);
+  });
+
+  describe('when the root watch fails', () => {
+    let errors: Array<Error>;
+
+    beforeEach(() => {
+      errors = [];
+      watcher.onError(error => {
+        errors.push(error);
+      });
+    });
+
+    test('watches the root again, then requests a recrawl of it', async () => {
+      fsWatchers[0].emit('error', errnoError('EIO'));
+      await flush();
+      expect(watchedPaths).toEqual([ROOT, ROOT]);
+      expect(events).toEqual([
+        {event: 'recrawl', relativePath: '', root: ROOT},
+      ]);
+      expect(errors).toEqual([]);
+
+      // The new watch reports changes.
+      emitFsEvent('change', 'later.js');
+      settleStat('later.js', fileStat(1000));
+      await flush();
+      expect(events).toHaveLength(2);
+    });
+
+    test('reports the root lost instead if it is gone', async () => {
+      rootStat = enoent();
+      fsWatchers[0].emit('error', errnoError('EIO'));
+      await flush();
+      expect(watchedPaths).toEqual([ROOT]);
+      expect(events).toEqual([{event: 'lost', relativePath: '', root: ROOT}]);
+    });
+
+    test('reports the error once the root watch has failed repeatedly', async () => {
+      for (let i = 0; i < 3; i++) {
+        fsWatchers[i].emit('error', errnoError('EIO'));
+        await flush();
+      }
+      const lastError = errnoError('EIO');
+      fsWatchers[3].emit('error', lastError);
+      await flush();
+      expect(watchedPaths).toHaveLength(4);
+      expect(errors).toEqual([lastError]);
+    });
+
+    test.each([['ENOSPC'], ['EMFILE'], ['ENFILE']])(
+      'reports a %s error without watching again',
+      async code => {
+        const error = errnoError(code);
+        fsWatchers[0].emit('error', error);
+        await flush();
+        expect(watchedPaths).toEqual([ROOT]);
+        expect(errors).toEqual([error]);
+      },
+    );
+
+    test('ignores an error from a handle it has stopped using', async () => {
+      fsWatchers[0].emit('error', errnoError('EIO'));
+      await flush();
+      fsWatchers[0].emit('error', errnoError('EIO'));
+      await flush();
+      expect(watchedPaths).toEqual([ROOT, ROOT]);
+    });
+  });
+
+  describe('reports its root lost', () => {
+    test('when FSEvents reports a change to the root, and it is gone', async () => {
+      rootStat = enoent();
+      emitFsEvent('change', 'project');
+      await flush();
+      expect(events).toEqual([{event: 'lost', relativePath: '', root: ROOT}]);
+
+      // Nothing more is reported.
+      emitFsEvent('change', 'later.js');
+      settleStat('later.js', fileStat(1000));
+      await flush();
+      expect(events).toHaveLength(1);
+    });
+
+    // FSEvents reports nothing when an ancestor of the root is deleted.
+    test('when a periodic check finds it gone', async () => {
+      rootStat = enoent();
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      await flush();
+      expect(events).toEqual([{event: 'lost', relativePath: '', root: ROOT}]);
+    });
+
+    test('when a directory is moved into its place', async () => {
+      rootStat = directoryStat(2);
+      emitFsEvent('rename', 'project');
+      await flush();
+      expect(events).toEqual([{event: 'lost', relativePath: '', root: ROOT}]);
+    });
+
+    test('when it is missing at start, without watching it', async () => {
+      await watcher.stopWatching();
+      watchedPaths = [];
+      rootStat = enoent();
+      watcher = new NativeWatcher(ROOT, {included: null, ignored: null});
+      events = [];
+      watcher.onFileEvent(event => {
+        events.push(event);
+      });
+      await watcher.startWatching();
+      expect(events).toEqual([{event: 'lost', relativePath: '', root: ROOT}]);
+      expect(watchedPaths).toEqual([]);
+    });
+  });
+
+  test("handles an event named like the root as a child's while the root is unchanged", async () => {
+    emitFsEvent('rename', 'project');
+    await flush();
+    settleStat('project', enoent());
+    await flush();
+    expect(events).toEqual([
+      {event: 'delete', relativePath: 'project', root: ROOT},
+    ]);
   });
 });
 
@@ -181,12 +373,13 @@ describe('NativeWatcher watch roots', () => {
     jest.spyOn(NativeWatcher, 'isSupported').mockReturnValue(true);
     const expandedRoot = resolve('/', 'expanded-project');
     jest.spyOn(fs.realpathSync, 'native').mockReturnValue(expandedRoot);
+    jest.spyOn(fs.promises, 'stat').mockResolvedValue(directoryStat(1));
     let report: (event: string, relativePath: string) => void = () => {};
     const watch = jest
       .spyOn(fs, 'watch')
       .mockImplementation((_root, _opts, listener) => {
         report = listener;
-        return {close: () => {}};
+        return new MockFSWatcher();
       });
     const lstat = jest
       .spyOn(fs.promises, 'lstat')

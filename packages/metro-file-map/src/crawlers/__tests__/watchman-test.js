@@ -605,6 +605,33 @@ describe('watchman watch', () => {
     expect(removedFiles).toEqual(new Set([TOMATO_RELATIVE]));
   });
 
+  test('fails with the error of a connection that never answers', async () => {
+    const error = new Error('connect ECONNREFUSED');
+    const callbacks = [];
+    const {command, on, end} = watchman.Client.prototype;
+    command.mockImplementationOnce((args, callback) => {
+      callbacks.push(callback);
+    });
+    // Ending a client cancels the commands it hasn't answered.
+    end.mockImplementationOnce(() => {
+      callbacks.forEach(callback => callback(new Error('Client was ended')));
+    });
+    on.mockImplementationOnce((event, listener) => {
+      expect(event).toBe('error');
+      setImmediate(() => listener(error));
+    });
+
+    await expect(
+      watchmanCrawl({
+        previousState: {clocks: new Map(), fileSystem: getFS(new Map())},
+        extensions: ['js', 'json'],
+        ignore: pearMatcher,
+        rootDir: ROOT_MOCK,
+        roots: [FRUITS],
+      }),
+    ).rejects.toBe(error);
+  });
+
   test('aborts the crawl on pre-aborted signal', async () => {
     const err = new Error('aborted for test');
     await expect(

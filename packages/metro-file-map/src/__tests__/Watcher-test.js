@@ -21,7 +21,7 @@ import type {
 import type {WatcherOptions} from '../Watcher';
 
 import TreeFS from '../lib/TreeFS';
-import {Watcher} from '../Watcher';
+import {Watcher, WatchError} from '../Watcher';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -50,10 +50,15 @@ type MockBackend = {
   crawlFed: boolean,
   crawledDirectories: Array<string>,
   emit: (event: WatcherBackendChangeEvent) => void,
+  emitError: (error: Error) => void,
 };
 const mockStartedBackends: Array<MockBackend> = [];
+const mockStoppedRoots: Array<string> = [];
 let mockNativeLiveOnStart = true;
 let mockNativeSupported = true;
+let mockStartError: ?Error = null;
+// The roots that fail to start with `mockStartError`, or null for every root.
+let mockStartErrorRoots: ?ReadonlyArray<string> = null;
 function mockBackendClass(kind: MockBackend['kind']) {
   return class {
     readonly root: string;
@@ -62,6 +67,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
     #crawlFed: boolean;
     #crawledDirectories: Array<string> = [];
     #listener: ?(event: WatcherBackendChangeEvent) => void;
+    #errorListener: ?(error: Error) => void;
     static isSupported(): boolean {
       return kind !== 'native' || mockNativeSupported;
     }
@@ -72,7 +78,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
       root: string,
       opts: {clocks?: ?Map<string, string>, crawlFed?: boolean, ...},
     ) {
-      this.root = root;
+      this.root = path.resolve(root);
       this.#root = root;
       this.#clocks = opts.clocks;
       this.#crawlFed = opts.crawlFed === true;
@@ -89,7 +95,17 @@ function mockBackendClass(kind: MockBackend['kind']) {
     onFileEvent(listener: (event: WatcherBackendChangeEvent) => void) {
       this.#listener = listener;
     }
-    async startWatching() {
+    onError(listener: (error: Error) => void) {
+      this.#errorListener = listener;
+    }
+    async startWatching(): Promise<void> {
+      if (
+        mockStartError != null &&
+        (mockStartErrorRoots == null ||
+          mockStartErrorRoots.includes(this.#root))
+      ) {
+        throw mockStartError;
+      }
       mockStartedBackends.push({
         kind,
         root: this.#root,
@@ -97,9 +113,12 @@ function mockBackendClass(kind: MockBackend['kind']) {
         crawlFed: this.#crawlFed,
         crawledDirectories: this.#crawledDirectories,
         emit: event => this.#listener?.(event),
+        emitError: error => this.#errorListener?.(error),
       });
     }
-    async stopWatching() {}
+    async stopWatching() {
+      mockStoppedRoots.push(this.#root);
+    }
     getPauseReason(): ?string {
       return null;
     }
@@ -189,8 +208,11 @@ function emptyState(): CrawlerOptions['previousState'] {
 
 beforeEach(() => {
   mockStartedBackends.length = 0;
+  mockStoppedRoots.length = 0;
   mockNativeLiveOnStart = true;
   mockNativeSupported = true;
+  mockStartError = null;
+  mockStartErrorRoots = null;
   mockWatchmanCrawl.mockReset();
   mockNodeCrawl.mockReset();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -294,6 +316,25 @@ describe('Watcher backend choice in watch mode', () => {
     expect(mockStartedBackends.map(b => b.kind)).toEqual(['watchman']);
   });
 
+  test("a Watchman backend's recrawl reaches onChange", async () => {
+    mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(true, null, true);
+    const onChange = jest.fn<[WatcherBackendChangeEvent], void>();
+    jest.spyOn(console, 'error');
+
+    await watcher.crawl(emptyState());
+    await watcher.watch(onChange);
+    const recrawl: WatcherBackendChangeEvent = {
+      event: 'recrawl',
+      relativePath: '',
+      root: rootDir,
+    };
+    mockStartedBackends[0].emit(recrawl);
+
+    expect(onChange.mock.calls).toEqual([[recrawl]]);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
   test('only the initial Watchman backends subscribe since the crawl clocks', async () => {
     mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
     const watcher = createWatcher(true, null, true);
@@ -328,6 +369,175 @@ describe('Watcher backend choice in watch mode', () => {
     expect(onChange.mock.calls).toEqual([[event]]);
     // No Watchman backend is started - the node crawl has no clock for it.
     expect(mockStartedBackends.map(b => b.kind)).toEqual(['native']);
+  });
+});
+
+describe('Watcher with a backend that fails', () => {
+  function errnoError(code: string): Error {
+    const error = new Error(`${code}: something failed`);
+    // $FlowFixMe[prop-missing] - Node's system errors carry a code.
+    error.code = code;
+    return error;
+  }
+
+  test.each([
+    ['EIO', null],
+    ['ENOSPC', 'fs.inotify.max_user_watches'],
+    ['EMFILE', 'too many files open'],
+  ])(
+    'reports a %s error as a WatchError for its root, and stops the backend',
+    async (code, guidance) => {
+      mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+      const watcher = createWatcher(false, null, true);
+      const errors: Array<WatchError> = [];
+      watcher.on('error', error => errors.push(error));
+      await watcher.crawl(emptyState());
+      await watcher.watch(() => {});
+
+      const cause = errnoError(code);
+      mockStartedBackends[0].emitError(cause);
+
+      expect(errors).toHaveLength(1);
+      const [error] = errors;
+      expect(error).toBeInstanceOf(WatchError);
+      expect(error.root).toBe(path.resolve(rootDir));
+      expect(error.code).toBe(code);
+      expect(error.cause).toBe(cause);
+      expect(error.message).toContain(rootDir);
+      if (guidance != null) {
+        expect(error.message).toContain(guidance);
+      }
+      expect(mockStoppedRoots).toEqual([rootDir]);
+    },
+  );
+
+  test.each([
+    [
+      'opendir(/other/dir) -> Too many open files',
+      ['Watchman has run out of open files', 'watchman watch-del-all'],
+      ['.watchmanconfig'],
+    ],
+    [
+      'Socket not found',
+      ["Usually this happens when watchman isn't running", '.watchmanconfig'],
+      ['open files'],
+    ],
+  ])(
+    'explains why a Watchman crawl failed with "%s"',
+    async (message, included, excluded) => {
+      mockWatchmanCrawl.mockImplementation(async () => {
+        throw new Error(message);
+      });
+      mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      await createWatcher(true).crawl(emptyState());
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [warning] = warn.mock.calls[0];
+      expect(warning).toContain(message);
+      for (const text of included) {
+        expect(warning).toContain(text);
+      }
+      for (const text of excluded) {
+        expect(warning).not.toContain(text);
+      }
+      warn.mockRestore();
+    },
+  );
+
+  test('does not start the failed backend again on watch()', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    watcher.on('error', () => {});
+    await watcher.crawl(emptyState());
+    mockStartedBackends[0].emitError(errnoError('ENOSPC'));
+    await watcher.watch(() => {});
+
+    expect(mockStartedBackends).toHaveLength(1);
+  });
+
+  test('ignores errors once closed', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    const onError = jest.fn();
+    watcher.on('error', onError);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+    await watcher.close();
+
+    mockStartedBackends[0].emitError(errnoError('EIO'));
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe('Watcher with a backend that fails to start', () => {
+  test('watchRoot() rejects with its error, and the backend is stopped', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+
+    const addedRoot = path.join(path.sep, 'other');
+    mockStartError = new Error('ENOENT: no such file or directory');
+    await expect(watcher.watchRoot(addedRoot)).rejects.toBe(mockStartError);
+    expect(mockStoppedRoots).toEqual([addedRoot]);
+  });
+
+  test('crawl() rejects with its error when starting backends before the crawl', async () => {
+    mockStartError = new Error('ENOENT: no such file or directory');
+    const watcher = createWatcher(false, null, true);
+    await expect(watcher.crawl(emptyState())).rejects.toBe(mockStartError);
+    expect(mockNodeCrawl).not.toHaveBeenCalled();
+  });
+
+  test('watch() rejects with its error, and the backends of the other roots are stopped', async () => {
+    mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
+    const otherRoot = path.join(path.sep, 'other');
+    const watcher = new Watcher({
+      ...watcherOptions(true, null, true),
+      roots: [rootDir, otherRoot],
+    });
+    await watcher.crawl(emptyState());
+
+    mockStartError = new Error('ENOENT: no such file or directory');
+    mockStartErrorRoots = [otherRoot];
+    await expect(watcher.watch(() => {})).rejects.toBe(mockStartError);
+    expect(mockStartedBackends.map(b => b.root)).toEqual([rootDir]);
+    expect(mockStoppedRoots.sort()).toEqual([otherRoot, rootDir].sort());
+  });
+
+  test('crawl() explains a resource limit that stops a backend starting', async () => {
+    const error = new Error('EMFILE: too many open files');
+    // $FlowFixMe[prop-missing] - Node's system errors carry a code.
+    error.code = 'EMFILE';
+    mockStartError = error;
+    await expect(
+      createWatcher(false, null, true).crawl(emptyState()),
+    ).rejects.toMatchObject({name: 'WatchError', code: 'EMFILE', cause: error});
+
+    // As thrown by emitting the error with no 'error' listener
+    mockStartError = new WatchError(rootDir, error);
+    await expect(
+      createWatcher(false, null, true).crawl(emptyState()),
+    ).rejects.toBe(mockStartError);
+  });
+});
+
+describe('Watcher.unwatchRoot()', () => {
+  test('stops only the backend watching that root', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+    const addedRoot = path.join(path.sep, 'other');
+    await watcher.watchRoot(addedRoot);
+
+    await watcher.unwatchRoot(addedRoot);
+    expect(mockStoppedRoots).toEqual([addedRoot]);
+
+    await watcher.close();
+    expect(mockStoppedRoots).toEqual([addedRoot, rootDir]);
   });
 });
 
