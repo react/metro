@@ -219,7 +219,10 @@ export class Watcher extends EventEmitter {
       },
       roots: [this.#pathUtils.normalToAbsolute(subpath)],
       subpath,
-      useWatchman: false,
+      // Watchman backends recrawl only a root that Watchman lost track of.
+      // Asking Watchman again gives files with the same ignores and metadata
+      // as the map has from it.
+      useWatchman: this.#useWatchmanWatcher,
     });
   }
 
@@ -269,7 +272,8 @@ export class Watcher extends EventEmitter {
           ? await nodeCrawl(crawlerOptions, crawlWatchers)
           : await crawl(crawlerOptions);
     } catch (firstError) {
-      if (crawl !== watchmanCrawl) {
+      // A recrawl doesn't fall back, since backends are already watching.
+      if (crawl !== watchmanCrawl || subpath != null) {
         throw firstError;
       }
       crawler = 'node';
@@ -412,15 +416,6 @@ export class Watcher extends EventEmitter {
             );
             this.#handleHealthCheckObservation(basename);
           }
-          return;
-        }
-        // Watchman handles recrawls internally - receiving a recrawl event
-        // when using Watchman would indicate a bug. Log an error and ignore.
-        if (change.event === 'recrawl' && useWatchman) {
-          this.#options.console.error(
-            'metro-file-map: Received unexpected recrawl event while using ' +
-              'Watchman. Watchman recrawls are not implemented.',
-          );
           return;
         }
         const onChange = this.#onChange;

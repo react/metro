@@ -323,6 +323,47 @@ describe('Watcher backend choice in watch mode', () => {
     expect(mockStartedBackends.map(b => b.kind)).toEqual(['watchman']);
   });
 
+  test("a Watchman backend's recrawl reaches onChange", async () => {
+    mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(true, null, true);
+    const onChange = jest.fn<[WatcherBackendChangeEvent], void>();
+    jest.spyOn(console, 'error');
+
+    await watcher.crawl(emptyState());
+    await watcher.watch(onChange);
+    const recrawl: WatcherBackendChangeEvent = {
+      event: 'recrawl',
+      relativePath: '',
+      root: rootDir,
+    };
+    mockStartedBackends[0].emit(recrawl);
+
+    expect(onChange.mock.calls).toEqual([[recrawl]]);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  test('recrawls a Watchman root with Watchman, without falling back', async () => {
+    mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(true, null, true);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+    mockWatchmanCrawl.mockClear();
+
+    await watcher.recrawl('', emptyState().fileSystem);
+    expect(mockWatchmanCrawl.mock.calls).toEqual([
+      [expect.objectContaining({roots: [rootDir], subpath: ''})],
+    ]);
+
+    mockWatchmanCrawl.mockImplementationOnce(() =>
+      Promise.reject(new Error('Watchman went away')),
+    );
+    await expect(watcher.recrawl('', emptyState().fileSystem)).rejects.toThrow(
+      'Watchman went away',
+    );
+    expect(mockNodeCrawl).not.toHaveBeenCalled();
+    expect(mockStartedBackends.map(b => b.kind)).toEqual(['watchman']);
+  });
+
   test('only the initial Watchman backends subscribe since the crawl clocks', async () => {
     mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
     const watcher = createWatcher(true, null, true);

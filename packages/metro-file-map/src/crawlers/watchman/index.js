@@ -61,6 +61,7 @@ export default async function watchmanCrawl({
   previousState,
   rootDir,
   roots,
+  subpath,
 }: CrawlerOptions): Promise<CrawlResult> {
   abortSignal?.throwIfAborted();
 
@@ -396,8 +397,10 @@ export default async function watchmanCrawl({
   }
 
   if (isFresh) {
-    ({changedFiles, removedFiles} =
-      previousState.fileSystem.getDifference(freshFileData));
+    ({changedFiles, removedFiles} = previousState.fileSystem.getDifference(
+      freshFileData,
+      {subpath},
+    ));
   }
 
   perfLogger?.point('watchmanCrawl/processResults_end');

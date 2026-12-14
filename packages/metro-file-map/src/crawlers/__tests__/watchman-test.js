@@ -128,6 +128,37 @@ describe('watchman watch', () => {
     watchman.Client.mock.instances[0].command.mockClear();
   });
 
+  test('with a subpath, removes only missing files under it', async () => {
+    mockResponse.query[ROOT_MOCK].files = [
+      {
+        exists: true,
+        mtime_ms: {toNumber: () => 30},
+        name: 'fruits/strawberry.js',
+        size: 40,
+      },
+    ];
+    const {changedFiles, removedFiles} = await watchmanCrawl({
+      previousState: {
+        clocks: new Map(),
+        fileSystem: getFS(
+          createMap({
+            [KIWI_RELATIVE]: [32, 42, 0, null, 0],
+            [MELON_RELATIVE]: [33, 43, 0, null, 0],
+            [STRAWBERRY_RELATIVE]: [30, 40, 0, null, 0],
+          }),
+        ),
+      },
+      extensions: ['js', 'json'],
+      ignore: pearMatcher,
+      rootDir: ROOT_MOCK,
+      roots: [FRUITS],
+      subpath: FRUITS_RELATIVE,
+    });
+
+    expect(changedFiles).toEqual(new Map());
+    expect(removedFiles).toEqual(new Set([KIWI_RELATIVE]));
+  });
+
   test('returns a list of all files when there are no clocks', async () => {
     const {changedFiles, clocks, removedFiles} = await watchmanCrawl({
       previousState: {

@@ -1489,6 +1489,7 @@ export default class FileMap extends EventEmitter {
             const watcher = this.#watcher;
             invariant(watcher != null, 'Watcher must be initialized');
             const crawlResult = await watcher.recrawl(subpath, fileSystem);
+            this.#updateClock(clocks, change.clock);
 
             // Skip if no changes
             if (
@@ -1507,9 +1508,6 @@ export default class FileMap extends EventEmitter {
               this.#plugins,
               crawlResult,
             );
-
-            // Update clock if provided
-            this.#updateClock(clocks, change.clock);
 
             // Skip emit if no changes after processing
             if (recrawlChangeAggregator.getSize() === 0) {

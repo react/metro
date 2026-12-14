@@ -2769,10 +2769,8 @@ describe('FileMap', () => {
     });
 
     describe('recrawl events', () => {
-      // Recrawl events only come from non-Watchman watchers (NativeWatcher,
-      // FallbackWatcher), because Watchman handles its own recrawls internally.
-      // These tests use useWatchman: false to simulate a non-Watchman watcher,
-      // so we need to mock nodeCrawl for the initial build.
+      // These tests use useWatchman: false, so recrawls go through nodeCrawl,
+      // which is mocked for the initial build too.
       beforeEach(() => {
         mockNodeCrawler.mockImplementationOnce(async () => ({
           changedFiles: new Map([
