@@ -322,6 +322,20 @@ describe('FileMap.addRoot', () => {
     expect(rootPaths(fileMap)).toEqual([SRC_DIR, EXTERNAL_DIR]);
   });
 
+  test('a root whose change listener throws is unmapped again', async () => {
+    const {fileSystem} = await fileMap.build();
+    fileMap.on('change', () => {
+      throw new Error('listener failed');
+    });
+    await expect(fileMap.addRoot(EXTERNAL_DIR)).rejects.toThrow(
+      'listener failed',
+    );
+    expect(rootPaths(fileMap)).toEqual([SRC_DIR]);
+    expect(fileSystem.isMapped(path.relative(ROOT_DIR, EXTERNAL_FILE))).toBe(
+      false,
+    );
+  });
+
   test('waits for build() to finish when called during it', async () => {
     const built = fileMap.build();
     const added = fileMap.addRoot(EXTERNAL_DIR);
