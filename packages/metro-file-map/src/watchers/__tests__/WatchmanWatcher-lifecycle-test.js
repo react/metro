@@ -11,7 +11,7 @@
 
 import WatchmanWatcher from '../WatchmanWatcher';
 // $FlowFixMe[untyped-import] Use the real client's wire format for responses.
-import {dumpToBuffer} from 'bser'; // eslint-disable-line import/no-extraneous-dependencies -- fb-watchman's wire encoder
+import {dumpToBuffer} from 'bser';
 import * as childProcess from 'child_process'; // eslint-disable-line import/enforce-node-protocol-usage -- match fb-watchman's module identifier
 import * as net from 'net'; // eslint-disable-line import/enforce-node-protocol-usage -- match fb-watchman's module identifier
 import EventEmitter from 'node:events';
