@@ -39,12 +39,17 @@ const RECRAWL_EVENT = common.RECRAWL_EVENT;
 const TOUCH_EVENT = common.TOUCH_EVENT;
 const SUB_PREFIX = 'metro-file-map';
 
+// Delays before each attempt to reconnect after the connection to Watchman is
+// lost. The first is immediate, since a clean shutdown (e.g. an upgrade) is
+// usually followed by a server that's ready at once. After the last fails, the
+// error is reported.
+const RECONNECT_DELAYS_MS: ReadonlyArray<number> = [0, 1000, 2000, 4000, 8000];
+
 /**
  * Watches `dir`.
  */
 export default class WatchmanWatcher extends AbstractWatcher {
-  #client: Client;
-  #closed: boolean = false;
+  #client: ?Client = null;
   readonly subscriptionName: string;
   #watchProjectInfo: ?Readonly<{
     relativePath: string,
@@ -53,9 +58,14 @@ export default class WatchmanWatcher extends AbstractWatcher {
   readonly #watchmanDeferStates: ReadonlyArray<string>;
   #deferringStates: ?Set<string> = null;
   // Clocks captured by the crawl, keyed by absolute (posix-separated) Watchman
-  // watch root. Consumed by the initial subscription only - a re-subscribe
-  // after disconnection starts from a fresh clock as before.
+  // watch root. Consumed by the initial subscription only.
   #clocks: ?Map<string, WatchmanClockSpec>;
+  // The latest clock up to which every change has been reported. A
+  // reconnection subscribes since it. Watchman answers a clock it can't
+  // resume from, e.g. after restarting, with a fresh instance.
+  #lastClock: ?WatchmanClockSpec = null;
+  #reconnectTimeout: ?ReturnType<typeof setTimeout> = null;
+  #stopped: boolean = false;
 
   constructor(dir: string, opts: WatcherOptions) {
     const {watchmanDeferStates, clocks, ...baseOpts} = opts;
@@ -73,43 +83,59 @@ export default class WatchmanWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
-    await new Promise((resolve, reject) => this.#init(resolve, reject));
+    await this.#connect();
+  }
+
+  /**
+   * Connect to Watchman, run `watch-project` on the root and subscribe to
+   * changes. Resolves once subscribed. Rejects if any step fails or the
+   * connection is lost first.
+   */
+  #connect(): Promise<void> {
+    return new Promise((resolve, reject) => this.#init(resolve, reject));
   }
 
   /**
    * Run the watchman `watch` command on the root and subscribe to changes.
    */
-  #init(onReady: () => void, onError: (error: Error) => void) {
-    if (this.#client) {
+  #init(onReady: () => void, onInitError: (error: Error) => void) {
+    if (this.#client != null) {
       stopClient(this.#client);
     }
 
     const self = this;
-    this.#client = new watchman.Client();
+    const client = new watchman.Client();
+    this.#client = client;
     let ready = false;
-    this.#client.on('error', error => {
+    const endClient = () => {
+      this.#client = null;
+      stopClient(client);
+    };
+    // Report only the first failure. Ending the client fails its pending
+    // commands too.
+    const onError = (error: Error) => {
+      if (this.#client === client) {
+        endClient();
+        onInitError(error);
+      }
+    };
+    // fb-watchman reports a broken connection as 'error', a closed one as
+    // 'end', and sometimes both. Ending the client stops both.
+    const onConnectionLost = (error: Error) => {
       if (ready) {
-        this.emitError(error);
+        endClient();
+        this.#reconnect(error);
       } else {
         onError(error);
       }
-    });
-    this.#client.on('subscription', changeEvent =>
+    };
+    client.on('error', error => onConnectionLost(error));
+    client.on('end', () =>
+      onConnectionLost(new Error('The connection to Watchman was closed.')),
+    );
+    client.on('subscription', changeEvent =>
       this.#handleChangeEvent(changeEvent),
     );
-    this.#client.on('end', () => {
-      console.warn(
-        '[metro-file-map] Warning: Lost connection to Watchman, reconnecting..',
-      );
-      self.#init(
-        () => {},
-        error => {
-          if (!self.#closed) {
-            self.emitError(error);
-          }
-        },
-      );
-    });
 
     this.#watchProjectInfo = null;
 
@@ -137,18 +163,19 @@ export default class WatchmanWatcher extends AbstractWatcher {
 
       // If the crawl gave us a clock for this watch root, subscribe `since`
       // it, so that changes made between the crawl and this subscription are
-      // reported rather than missed. Otherwise request a fresh clock, once
+      // reported rather than missed. Reconnecting, subscribe since the last
+      // clock seen, for the same reason. Otherwise request a fresh clock, once
       // Watchman has caught up with the disk, so that a change already made,
       // e.g. a file written just before addRoot(), is not reported against
       // a state that predates it.
-      const sinceClock = self.#clocks?.get(
-        normalizePathSeparatorsToPosix(resp.watch),
-      );
+      const sinceClock =
+        self.#clocks?.get(normalizePathSeparatorsToPosix(resp.watch)) ??
+        self.#lastClock;
       self.#clocks = null;
       if (sinceClock != null) {
         subscribe(sinceClock);
       } else {
-        self.#client.command(
+        client.command(
           // Watchman's default sync timeout for a query.
           ['clock', getWatchRoot(), {sync_timeout: 60000}],
           onClock,
@@ -175,6 +202,8 @@ export default class WatchmanWatcher extends AbstractWatcher {
         'watch-project response should have been set before subscribing',
       );
 
+      self.#lastClock = since;
+
       const options: WatchmanQuery = {
         fields: ['name', 'exists', 'new', 'type', 'size', 'mtime_ms'],
         since,
@@ -184,7 +213,7 @@ export default class WatchmanWatcher extends AbstractWatcher {
         relative_root: watchProjectInfo.relativePath,
       };
 
-      self.#client.command(
+      client.command(
         ['subscribe', getWatchRoot(), self.subscriptionName, options],
         onSubscribe,
       );
@@ -207,7 +236,35 @@ export default class WatchmanWatcher extends AbstractWatcher {
       onReady();
     };
 
-    self.#client.command(['watch-project', getWatchRoot()], onWatchProject);
+    client.command(['watch-project', getWatchRoot()], onWatchProject);
+  }
+
+  /**
+   * The connection to Watchman was lost. Reconnect, retrying with backoff, and
+   * subscribe since the last clock seen, so that nothing changed in between is
+   * missed. A Watchman that restarted has forgotten that clock, and reports a
+   * fresh instance, which is reported as a recrawl of the root. Reports the
+   * error if every attempt fails.
+   */
+  #reconnect(error: Error, attempt: number = 0): void {
+    if (this.#stopped) {
+      return;
+    }
+    if (attempt >= RECONNECT_DELAYS_MS.length) {
+      this.emitError(error);
+      return;
+    }
+    debug(
+      'Reconnecting to Watchman (attempt %d) after: %s',
+      attempt + 1,
+      error.message,
+    );
+    this.#reconnectTimeout = setTimeout(() => {
+      this.#reconnectTimeout = null;
+      this.#connect().catch((attemptError: Error) =>
+        this.#reconnect(attemptError, attempt + 1),
+      );
+    }, RECONNECT_DELAYS_MS[attempt]);
   }
 
   /**
@@ -248,6 +305,14 @@ export default class WatchmanWatcher extends AbstractWatcher {
       this.emitFileEvent({event: RECRAWL_EVENT, clock, relativePath: ''});
     } else if (Array.isArray(resp.files)) {
       resp.files.forEach(change => this.#handleFileChange(change, clock));
+    }
+    // A state's clock can be ahead of changes deferred until it ends, so
+    // record only the clocks of results.
+    if (
+      clock != null &&
+      (resp.is_fresh_instance || Array.isArray(resp.files))
+    ) {
+      this.#lastClock = clock[1];
     }
     const {'state-enter': stateEnter, 'state-leave': stateLeave} = resp;
     if (
@@ -356,9 +421,13 @@ export default class WatchmanWatcher extends AbstractWatcher {
    * Closes the watcher.
    */
   async stopWatching(): Promise<void> {
-    this.#closed = true;
+    this.#stopped = true;
+    if (this.#reconnectTimeout != null) {
+      clearTimeout(this.#reconnectTimeout);
+      this.#reconnectTimeout = null;
+    }
     await super.stopWatching();
-    if (this.#client) {
+    if (this.#client != null) {
       stopClient(this.#client);
     }
     this.#deferringStates = null;
