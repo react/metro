@@ -599,6 +599,182 @@ describe('FallbackWatcher', () => {
     });
   });
 
+  // A failed watch may have missed changes. With the setup's own changes
+  // possibly reported late on macOS, these tests check what is watched rather
+  // than that nothing else is recrawled.
+  describe('when a directory watcher fails', () => {
+    let erroredWatcher: ErroredFSWatcher;
+    let events: Array<WatcherBackendChangeEvent>;
+    let errors: Array<Error>;
+
+    beforeEach(async () => {
+      await mkdir(join(watchRoot, 'a'));
+      erroredWatcher = new ErroredFSWatcher();
+      watchOverride = {path: join(watchRoot, 'a'), watcher: erroredWatcher};
+      events = [];
+      errors = [];
+      watcher?.onFileEvent(event => {
+        events.push(event);
+      });
+      watcher?.onError(error => {
+        errors.push(error);
+      });
+      await watcher?.startWatching();
+      await waitUntilRootIsLive();
+      calls = [];
+    });
+
+    test('watches the directory again, then requests a recrawl of it', async () => {
+      erroredWatcher.emit('error', fsError('EIO', join(watchRoot, 'a')));
+
+      await waitFor(() => events.some(event => event.event === 'recrawl'));
+      expect(indexOfCall('watch', join(watchRoot, 'a'))).toBe(0);
+      expect(events).toContainEqual({
+        event: 'recrawl',
+        relativePath: 'a',
+        root: watchRoot,
+      });
+      expect(errors).toEqual([]);
+    });
+
+    const recrawlsOf = (relativePath: string) =>
+      events.filter(
+        event =>
+          event.event === 'recrawl' && event.relativePath === relativePath,
+      ).length;
+
+    test('reports the error once the directory has failed repeatedly', async () => {
+      for (let i = 1; i <= 3; i++) {
+        erroredWatcher.emit('error', fsError('EIO', join(watchRoot, 'a')));
+        await waitFor(() => recrawlsOf('a') >= i);
+      }
+      const lastError = fsError('EIO', join(watchRoot, 'a'));
+      erroredWatcher.emit('error', lastError);
+
+      expect(errors).toEqual([lastError]);
+    });
+
+    test('recovers once from failures while it is recovering', async () => {
+      for (let i = 0; i < 4; i++) {
+        erroredWatcher.emit('error', fsError('EIO', join(watchRoot, 'a')));
+      }
+
+      await waitFor(() => recrawlsOf('a') === 1);
+      expect(errors).toEqual([]);
+    });
+
+    test.each([['ENOSPC'], ['EMFILE'], ['ENFILE']])(
+      'reports a %s error without watching again',
+      async code => {
+        const error = fsError(code, join(watchRoot, 'a'));
+        erroredWatcher.emit('error', error);
+
+        expect(errors).toEqual([error]);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(indexOfCall('watch', join(watchRoot, 'a'))).toBe(-1);
+      },
+    );
+  });
+
+  describe('when an entry cannot be read', () => {
+    let events: Array<WatcherBackendChangeEvent>;
+    let errors: Array<Error>;
+    let unreadable: string;
+
+    beforeEach(async () => {
+      await mkdir(join(watchRoot, 'a'));
+      events = [];
+      errors = [];
+      watcher?.onFileEvent(event => {
+        events.push(event);
+      });
+      watcher?.onError(error => {
+        errors.push(error);
+      });
+      await watcher?.startWatching();
+      unreadable = join(watchRoot, 'a', 'b', 'unreadable.js');
+      const {lstat} = fs.promises;
+      jest
+        .spyOn(fs.promises, 'lstat')
+        .mockImplementation((filePath, ...args) =>
+          filePath === unreadable
+            ? Promise.reject(fsError('EIO', unreadable))
+            : lstat(filePath, ...args),
+        );
+    });
+
+    // Recrawl events are debounced, so count the listings of the directory
+    // to see how many times it was recovered.
+    const listingsOf = (dir: string) =>
+      calls.filter(call => call === `readdir:${dir}`).length;
+
+    test('recovers its directory once, however many events report it', async () => {
+      const dir = join(watchRoot, 'a', 'b');
+      await mkdir(dir);
+      await waitFor(() => listeners.has(dir));
+      // Only the events below report the file.
+      mutedDirs.add(dir);
+      await writeFile(unreadable, '');
+      calls = [];
+      // As Linux and Windows report a write, with several events.
+      const listener = listeners.get(dir);
+      for (let i = 0; i < 4; i++) {
+        listener?.('change', 'unreadable.js');
+      }
+
+      await waitFor(() => listingsOf(dir) === 1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(listingsOf(dir)).toBe(1);
+      expect(errors).toEqual([]);
+    });
+
+    test('recovers a newly found directory it is in', async () => {
+      const dir = join(watchRoot, 'a', 'b');
+      const outside = join(watchRoot + '-moved', 'b');
+      await mkdir(outside, {recursive: true});
+      await writeFile(join(outside, 'unreadable.js'), '');
+      mutedDirs.add(watchRoot);
+      mutedDirs.add(join(watchRoot, 'a'));
+      calls = [];
+      await rename(outside, dir);
+      listeners.get(join(watchRoot, 'a'))?.('rename', 'b');
+
+      // Listed once as it is found, and again to recover it.
+      await waitFor(() => listingsOf(dir) === 2);
+      expect(errors).toEqual([]);
+    });
+  });
+
+  test.each([
+    ['watches it again, then requests a recrawl of it', false],
+    ['reports it lost', true],
+  ])(
+    'when the root watcher fails and its directory is unchanged or replaced, %s',
+    async (_, replaced) => {
+      const erroredWatcher = new ErroredFSWatcher();
+      watchOverride = {path: watchRoot, watcher: erroredWatcher};
+      const events: Array<WatcherBackendChangeEvent> = [];
+      watcher?.onFileEvent(event => {
+        events.push(event);
+      });
+      await watcher?.startWatching();
+      calls = [];
+      if (replaced) {
+        await rename(watchRoot, watchRoot + '-moved');
+        await mkdir(watchRoot);
+      }
+
+      erroredWatcher.emit('error', fsError('EIO', watchRoot));
+
+      const expected = replaced
+        ? {event: 'lost', relativePath: '', root: watchRoot}
+        : {event: 'recrawl', relativePath: '', root: watchRoot};
+      await waitFor(() => events.some(event => event.event === expected.event));
+      expect(events).toContainEqual(expected);
+      expect(indexOfCall('watch', watchRoot)).toBe(replaced ? -1 : 0);
+    },
+  );
+
   // Windows reports a change with no filename when changes to a directory
   // overflow its buffer, so any number of entries under it may have changed.
   describe('when an event does not name the changed entry', () => {
