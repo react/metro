@@ -130,6 +130,8 @@ describe('Watchman client shutdown', () => {
     jest.spyOn(childProcess, 'spawn').mockReturnValue(replacement);
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     socket.emit('end');
+    // The first reconnection attempt is scheduled straight away.
+    jest.advanceTimersByTime(0);
     expect(childProcess.spawn).toHaveBeenCalledTimes(2);
     await expect(watcher.stopWatching()).resolves.toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
