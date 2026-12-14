@@ -1735,6 +1735,67 @@ test('collects require.resolveWeak calls', () => {
   );
 });
 
+describe('import() parsed as ImportExpression', () => {
+  function collect(
+    code: string,
+    options: Options,
+    parserOptions: Readonly<{createImportExpressions: boolean}>,
+  ) {
+    const ast = astFromCode(code, parserOptions);
+    const result = collectDependencies(ast, options);
+    return {
+      code: codeFromAst(ast),
+      dependencies: result.dependencies,
+      dependencyMapName: result.dependencyMapName,
+    };
+  }
+
+  test('parses import() as ImportExpression with createImportExpressions', () => {
+    const ast = astFromCode('import("a");', {createImportExpressions: true});
+    expect(ast.program.body[0]).toMatchObject({
+      expression: {type: 'ImportExpression'},
+    });
+  });
+
+  test.each([
+    ['import("a").then(foo => {});'],
+    ['import(`b${"-"}c`);'],
+    ['import("optional").catch(() => {});'],
+    ['async function f() { try { await import("optional"); } catch {} }'],
+  ])('collects identically: %s', code => {
+    const options = {...opts, allowOptionalDependencies: true};
+    expect(collect(code, options, {createImportExpressions: true})).toEqual(
+      collect(code, options, {createImportExpressions: false}),
+    );
+  });
+
+  test.each([
+    ['let foo; import(foo);'],
+    ['import("a", {with: {type: "json"}});'],
+  ])('throws identically: %s', code => {
+    const collectError = (createImportExpressions: boolean) => {
+      try {
+        collect(code, opts, {createImportExpressions});
+      } catch (error) {
+        return error;
+      }
+      throw new Error('should not reach');
+    };
+    const importExpressionError = collectError(true);
+    expect(importExpressionError).toBeInstanceOf(InvalidRequireCallError);
+    expect(importExpressionError.message).toBe(collectError(false).message);
+  });
+
+  test('does not collect phase imports', () => {
+    const ast = babylon.parse('import.defer("a"); import.source("b");', {
+      plugins: ['deferredImportEvaluation', 'sourcePhaseImports'],
+      sourceType: 'module',
+    });
+    const {dependencies} = collectDependencies(ast, opts);
+    expect(dependencies).toEqual([]);
+  });
+});
+
 function formatDependencyLocs(
   dependencies: ReadonlyArray<Dependency>,
   code: any,
@@ -1766,8 +1827,14 @@ function formatLoc(
   });
 }
 
-function astFromCode(code: string): BabelNodeFile {
+function astFromCode(
+  code: string,
+  {
+    createImportExpressions = false,
+  }: Readonly<{createImportExpressions?: boolean}> = {},
+): BabelNodeFile {
   return babylon.parse(code, {
+    createImportExpressions,
     plugins: ['dynamicImport', 'flow'],
     sourceType: 'module',
   });
