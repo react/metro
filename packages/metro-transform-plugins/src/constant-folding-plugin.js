@@ -28,7 +28,61 @@ import type {
 // eslint-disable-next-line import/no-extraneous-dependencies
 import typeof * as Types from '@babel/types';
 
-type State = {stripped: boolean, droppedNodes: Set<BabelNode>};
+import findSkippableSubtrees from './utils/findSkippableSubtrees';
+import needsBlockHoisting from './utils/needsBlockHoisting';
+
+type State = {
+  stripped: boolean,
+  droppedNodes: Set<BabelNode>,
+  // Subtrees with no node that the main traversal acts on.
+  skippable: WeakSet<BabelNode>,
+  // Subtrees with no node that the traversal on exiting the program acts on.
+  exitSkippable: WeakSet<BabelNode>,
+};
+
+// The bits of each traversal in `classify`'s mask, in the order of
+// `findSkippableSubtrees`' result.
+const MAIN = 1;
+const EXIT = 2;
+
+// The parts of Babel's plugin pass, which plugin visitors are called with,
+// that tell whether the plugin runs alone.
+type PluginPass = {
+  file: {opts: {plugins: ReadonlyArray<{key: unknown, ...}>, ...}, ...},
+  key: unknown,
+  ...
+};
+
+function isOnlyPluginInPass(state: State): boolean {
+  // $FlowFixMe[incompatible-type] Babel calls plugin visitors with the plugin pass.
+  const pass: PluginPass = state;
+  const plugins = pass.file.opts.plugins;
+  return plugins.length === 1 && plugins[0].key === pass.key;
+}
+
+const UNSAFE_TO_FOLD: ReadonlySet<string> = new Set([
+  'AssignmentExpression',
+  'CallExpression',
+  // This will mark `foo?.()` as unsafe, so it is not replaced with `undefined`
+  // down the line. We saw this case in the wild, where the unary expression
+  // `void foo?.()` was replaced with `undefined` resulting in the expression
+  // call being skipped.
+  'OptionalCallExpression',
+  // Babel evaluates a sequence to its last operand, so side effects in the
+  // leading operands (e.g. `(i++, false)`) would otherwise be lost.
+  'AwaitExpression',
+  'NewExpression',
+  'TaggedTemplateExpression',
+  'UpdateExpression',
+  'YieldExpression',
+]);
+
+function isUnsafeToFold(node: BabelNode): boolean {
+  return (
+    UNSAFE_TO_FOLD.has(node.type) ||
+    (node.type === 'UnaryExpression' && node.operator === 'delete')
+  );
+}
 
 export default function constantFoldingPlugin(context: {
   types: Types,
@@ -39,16 +93,12 @@ export default function constantFoldingPlugin(context: {
   const {isLiteral, isVariableDeclarator, isUnaryExpression} = t;
 
   const traverse = context.traverse;
+  const blockTypes: ReadonlySet<string> = new Set(t.FLIPPED_ALIAS_KEYS.Block);
 
   const evaluate = function (path: NodePath<>): {
     confident: boolean,
     value: unknown,
   } {
-    const state = {safe: true};
-    const unsafe = (path: NodePath<>, state: {safe: boolean}) => {
-      state.safe = false;
-    };
-
     if (isUnaryExpression(path.node) && path.node.operator === 'void') {
       // Void expressions always evaluate to undefined but would rarely be used
       // to express a constant (with the exception of `void 0`). More often,
@@ -61,35 +111,15 @@ export default function constantFoldingPlugin(context: {
       return {confident: false, value: null};
     }
 
-    path.traverse(
-      {
-        AssignmentExpression: unsafe,
-        CallExpression: unsafe,
-        /**
-         * This will mark `foo?.()` as unsafe, so it is not replaced with `undefined` down the line.
-         *
-         * We saw this case in the wild, where the unary expression `void foo?.()` was replaced with `undefined`
-         * resulting in the expression call being skipped.
-         */
-        OptionalCallExpression: unsafe,
-        // Babel evaluates a sequence to its last operand, so side effects in
-        // the leading operands (e.g. `(i++, false)`) would otherwise be lost.
-        AwaitExpression: unsafe,
-        NewExpression: unsafe,
-        TaggedTemplateExpression: unsafe,
-        UpdateExpression: unsafe,
-        YieldExpression: unsafe,
-        UnaryExpression(path, state) {
-          if (path.node.operator === 'delete') {
-            state.safe = false;
-          }
-        },
-      },
-      state,
-    );
-
     try {
-      if (!state.safe) {
+      const root = path.node;
+      let safe = true;
+      t.traverseFast(root, node => {
+        if (node !== root && isUnsafeToFold(node)) {
+          safe = false;
+        }
+      });
+      if (!safe) {
         return {confident: false, value: null};
       }
       const evaluated = path.evaluate();
@@ -278,21 +308,57 @@ export default function constantFoldingPlugin(context: {
     },
   };
 
+  // The main traversal folds expressions.
+  const foldVisitor: Visitor<State> = {
+    BinaryExpression: Expression,
+    // $FlowFixMe[incompatible-type]
+    LogicalExpression,
+    UnaryExpression: Expression,
+  };
+  // The traversal on exiting the program strips unused functions and
+  // branches.
+  const exitVisitor: Visitor<State> = {
+    ArrowFunctionExpression: FunctionExpression,
+    ConditionalExpression: Conditional,
+    // $FlowFixMe[incompatible-type]
+    FunctionDeclaration,
+    FunctionExpression,
+    IfStatement: Conditional,
+  };
+  const foldableTypes: ReadonlySet<string> = new Set(Object.keys(foldVisitor));
+  const strippableTypes: ReadonlySet<string> = new Set(
+    Object.keys(exitVisitor),
+  );
+  // Which traversals act on a node: the main traversal, including Babel's
+  // blockHoist plugin, and the traversal on exiting the program. Neither
+  // creates a node that the other acts on, so the subtrees found before the
+  // main traversal can still be skipped after it.
+  const classify = (node: BabelNode): number =>
+    (foldableTypes.has(node.type) || needsBlockHoisting(node, blockTypes)
+      ? MAIN
+      : 0) + (strippableTypes.has(node.type) ? EXIT : 0);
+
   const Program = {
     enter(path: NodePath<BabelNodeProgram>, state: State): void {
       state.stripped = false;
       state.droppedNodes = new Set();
+      // Most of a module has nothing to fold or strip, so don't descend into
+      // those subtrees. Skipping a subtree in the main traversal skips it for
+      // every plugin in the pass, and another plugin can change a subtree
+      // after this scan, so skip only when this plugin runs alone.
+      const [skippable, exitSkippable] = isOnlyPluginInPass(state)
+        ? findSkippableSubtrees(path.node, 2, classify, t.VISITOR_KEYS)
+        : [new WeakSet<BabelNode>(), new WeakSet<BabelNode>()];
+      state.skippable = skippable;
+      state.exitSkippable = exitSkippable;
     },
 
     exit(path: NodePath<BabelNodeProgram>, state: State): void {
+      const {exitSkippable} = state;
       path.traverse(
         {
-          ArrowFunctionExpression: FunctionExpression,
-          ConditionalExpression: Conditional,
-          // $FlowFixMe[incompatible-type]
-          FunctionDeclaration,
-          FunctionExpression,
-          IfStatement: Conditional,
+          ...exitVisitor,
+          shouldSkip: (path: NodePath<>) => exitSkippable.has(path.node),
         },
         state,
       );
@@ -304,18 +370,41 @@ export default function constantFoldingPlugin(context: {
         // Re-traverse all program, if we removed any blocks. Manually re-call
         // enter and exit, because traversing a Program node won't call them.
         Program.enter(path, state);
-        path.traverse(visitor, {stripped: false, droppedNodes: new Set()});
+        path.traverse(visitor, state);
         Program.exit(path, state);
       }
     },
   };
 
+  const skipIfSkippable = (path: NodePath<>, state: State): void => {
+    if (state.skippable.has(path.node)) {
+      path.skip();
+    }
+  };
   const visitor: Visitor<State> = {
-    BinaryExpression: Expression,
-    // $FlowFixMe[incompatible-type]
-    LogicalExpression,
+    ...foldVisitor,
     Program: {...Program}, // Babel mutates objects passed.
-    UnaryExpression: Expression,
+    // A plugin's visitor can't take `shouldSkip`, so skip at the types that
+    // most often root a skippable subtree. In sampled release modules, these
+    // root ~99% of the nodes that checking at every type skips.
+    ArrayExpression: skipIfSkippable,
+    ArrowFunctionExpression: skipIfSkippable,
+    AssignmentExpression: skipIfSkippable,
+    BlockStatement: skipIfSkippable,
+    CallExpression: skipIfSkippable,
+    ClassMethod: skipIfSkippable,
+    ExpressionStatement: skipIfSkippable,
+    FunctionDeclaration: skipIfSkippable,
+    FunctionExpression: skipIfSkippable,
+    IfStatement: skipIfSkippable,
+    MemberExpression: skipIfSkippable,
+    ObjectExpression: skipIfSkippable,
+    ObjectMethod: skipIfSkippable,
+    ObjectProperty: skipIfSkippable,
+    ReturnStatement: skipIfSkippable,
+    SequenceExpression: skipIfSkippable,
+    VariableDeclaration: skipIfSkippable,
+    VariableDeclarator: skipIfSkippable,
   };
 
   return {visitor};
