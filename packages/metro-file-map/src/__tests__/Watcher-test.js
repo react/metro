@@ -76,7 +76,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
       root: string,
       opts: {clocks?: ?Map<string, string>, crawlFed?: boolean, ...},
     ) {
-      this.root = root;
+      this.root = path.resolve(root);
       this.#root = root;
       this.#clocks = opts.clocks;
       this.#crawlFed = opts.crawlFed === true;
@@ -381,6 +381,23 @@ describe('Watcher with a backend that fails to start', () => {
     await expect(watcher.watch(() => {})).rejects.toBe(mockStartError);
     expect(mockStartedBackends.map(b => b.root)).toEqual([rootDir]);
     expect(mockStoppedRoots.sort()).toEqual([otherRoot, rootDir].sort());
+  });
+});
+
+describe('Watcher.unwatchRoot()', () => {
+  test('stops only the backend watching that root', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+    const addedRoot = path.join(path.sep, 'other');
+    await watcher.watchRoot(addedRoot);
+
+    await watcher.unwatchRoot(addedRoot);
+    expect(mockStoppedRoots).toEqual([addedRoot]);
+
+    await watcher.close();
+    expect(mockStoppedRoots).toEqual([addedRoot, rootDir]);
   });
 });
 
