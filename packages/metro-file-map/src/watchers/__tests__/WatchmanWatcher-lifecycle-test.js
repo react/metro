@@ -43,6 +43,7 @@ function createWatcher(): WatchmanWatcher {
       extensions: new Set(['js']),
       basenames: new Set(),
       basenamePrefixes: [],
+      paths: new Set(),
     },
     watchmanDeferStates: [],
   });
