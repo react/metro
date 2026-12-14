@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -27,9 +28,9 @@ const weakId = require.resolveWeak(
 const dynamicRequire = require;
 
 module.exports = {
-  fromInline: inline.default(10),
-  fromSibling: bumpFromSibling(100),
+  fromInline: inline.default(10) as number,
+  fromSibling: bumpFromSibling(100) as number,
   // Requiring by the weak id reaches the same instance as the static require.
-  fromWeakId: dynamicRequire(weakId).default(1000),
+  fromWeakId: dynamicRequire(weakId).default(1000) as number,
   weakIdIsOwnModuleId: weakId === inline.ownModuleId,
 };

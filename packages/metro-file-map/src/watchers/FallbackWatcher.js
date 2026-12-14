@@ -13,11 +13,13 @@
  * Originally vendored from https://github.com/amasad/sane/blob/64ff3a870c42e84f744086884bf55a4f9c22d376/src/node_watcher.js
  */
 
+import type {CrawlWatcher} from '../crawlers/node';
 import type {
   ChangeEventMetadata,
   WatcherBackendChangeEventWithoutRoot,
 } from '../flow-types';
-import type {FSWatcher, Stats} from 'node:fs';
+import type {WatcherOptions} from './common';
+import type {Dirent, FSWatcher} from 'node:fs';
 
 import {AbstractWatcher} from './AbstractWatcher';
 import * as common from './common';
@@ -41,78 +43,120 @@ const RECRAWL_EVENT = common.RECRAWL_EVENT;
 const DEBOUNCE_MS = 100;
 
 /**
- * The number of entries `recReaddir` visits at a time. Enough to keep the libuv
- * thread pool saturated, few enough that a large tree does not queue up an
- * unbounded number of fs requests.
+ * The number of directories `recReaddir` lists at a time. Enough to keep the
+ * libuv thread pool saturated, few enough that a large tree does not queue up
+ * an unbounded number of listings.
  */
 const CRAWL_CONCURRENCY = 32;
 
 export default class FallbackWatcher extends AbstractWatcher {
-  #closed: boolean = false;
   readonly #changeTimers: Map<string, ReturnType<typeof setTimeout>> =
     new Map();
-  readonly #dirRegistry: {
-    [directory: string]: {[file: string]: true, __proto__: null},
-    __proto__: null,
-  } = Object.create(null);
+  // The latest change to each path still being processed. The stats of
+  // successive changes to a path can resolve out of order, or after the first
+  // change's debounce has elapsed, so only the latest change reports what it
+  // finds. `renamed` is whether any change it supersedes was a rename.
+  readonly #latestChanges: Map<string, {renamed: boolean}> = new Map();
+  // Directories and symlinks we have registered. Regular files aren't
+  // tracked: whether a deletion is wanted follows from the file's name, and the
+  // file map removes a directory's files when told the directory is deleted.
+  readonly #knownDirs: Set<string> = new Set();
+  readonly #knownSymlinks: Set<string> = new Set();
   readonly #watched: {[key: string]: FSWatcher, __proto__: null} =
     Object.create(null);
+
+  #closed: boolean = false;
+  #longPathRoot: ?string;
+  readonly #crawlFed: boolean;
+  // Directories reported by the crawl that are not to be watched, because
+  // they or an ancestor are ignored.
+  readonly #crawlSkipped: Set<string> = new Set();
 
   // Not live on darwin, though FallbackWatcher isn't currently used there.
   static isLiveOnStart(): boolean {
     return platform !== 'darwin';
   }
 
+  constructor(dir: string, opts: WatcherOptions) {
+    super(dir, opts);
+    this.#crawlFed = opts.crawlFed === true;
+  }
+
   async startWatching(): Promise<void> {
     this.#watchdir(this.root);
+    if (this.#crawlFed) {
+      return;
+    }
 
-    await recReaddir(
-      this.root,
-      dir => {
-        this.#watchdir(dir);
+    await this.#watchTree(this.root);
+  }
+
+  /**
+   * Watch every directory under `dir`, and register its symlinks.
+   */
+  #watchTree(dir: string): Promise<void> {
+    return recReaddir(
+      dir,
+      subdir => {
+        this.#watchdir(subdir);
       },
-      filename => {
-        this.#register(filename, 'f');
-      },
+      () => {},
       symlink => {
         this.#register(symlink, 'l');
       },
       this.#checkedEmitError,
       this.ignored,
-      () => this.#closed,
     );
+  }
 
-    if (platform === 'win32' && !this.#closed) {
-      // Inherited from sane: win32 needs a settling period after the watches
-      // are registered before events can be relied on.
-      await new Promise(resolve => setTimeout(resolve, 1000));
+  // Whether a directory the crawl reports isn't to be watched, because it or
+  // an ancestor is ignored. Records it if so, for its descendants.
+  #isCrawlSkipped(dir: string): boolean {
+    if (this.#crawlSkipped.has(path.dirname(dir))) {
+      this.#crawlSkipped.add(dir);
+      return true;
     }
+    if (
+      this.ignored != null &&
+      common.posixPathMatchesPattern(this.ignored, dir)
+    ) {
+      this.#crawlSkipped.add(dir);
+      return true;
+    }
+    return false;
   }
 
   /**
-   * Register files that matches our globs to know what to type of event to
-   * emit in the future.
-   *
-   * Registry looks like the following:
-   *
-   *  dirRegister => Map {
-   *    dirpath => Map {
-   *       filename => true
-   *    }
-   *  }
-   *
-   *  Return false if ignored or already registered.
+   * In crawl-fed mode, what to watch as the crawl lists this watcher's root.
+   */
+  getCrawlWatcher(): CrawlWatcher {
+    return {
+      onDirectory: dir => {
+        if (dir !== this.root && !this.#isCrawlSkipped(dir)) {
+          this.#watchdir(dir);
+        }
+      },
+      // The crawl skipped it as ignored, so walk it here unless this watcher
+      // ignores it too.
+      onSkippedDirectory: async dir => {
+        if (!this.#isCrawlSkipped(dir)) {
+          await this.#watchTree(dir);
+        }
+      },
+      onSymlink: symlink => {
+        if (!this.#crawlSkipped.has(path.dirname(symlink))) {
+          this.#register(symlink, 'l');
+        }
+      },
+    };
+  }
+
+  /**
+   * Whether events for a path are wanted, i.e. it is neither ignored nor (for
+   * a regular file) excluded. A directory or symlink is also recorded as known,
+   * and false is returned if it already was.
    */
   #register(filepath: string, type: ChangeEventMetadata['type']): boolean {
-    if (this.#closed) {
-      return false;
-    }
-    const dir = path.dirname(filepath);
-    const filename = path.basename(filepath);
-    if (this.#dirRegistry[dir] && this.#dirRegistry[dir][filename]) {
-      return false;
-    }
-
     const relativePath = path.relative(this.root, filepath);
     if (
       this.doIgnore(relativePath) ||
@@ -120,71 +164,53 @@ export default class FallbackWatcher extends AbstractWatcher {
     ) {
       return false;
     }
-
-    if (!this.#dirRegistry[dir]) {
-      this.#dirRegistry[dir] = Object.create(null);
+    if (type !== 'f') {
+      const known = type === 'd' ? this.#knownDirs : this.#knownSymlinks;
+      if (known.has(filepath)) {
+        return false;
+      }
+      known.add(filepath);
     }
-
-    this.#dirRegistry[dir][filename] = true;
-
     return true;
   }
 
   /**
-   * Removes a file from the registry.
+   * Forget a path, and if it was a directory, everything beneath it.
    */
-  #unregister(filepath: string) {
-    const dir = path.dirname(filepath);
-    if (this.#dirRegistry[dir]) {
-      const filename = path.basename(filepath);
-      delete this.#dirRegistry[dir][filename];
+  #unregister(filepath: string): void {
+    this.#knownSymlinks.delete(filepath);
+    if (!this.#knownDirs.has(filepath)) {
+      return;
     }
-  }
-
-  /**
-   * Removes a dir from the registry, returning all files that were registered
-   * under it (recursively).
-   */
-  #unregisterDir(dirpath: string): Array<string> {
-    const removedFiles: Array<string> = [];
-
-    // Find and remove all entries under this directory
-    for (const registeredDir of Object.keys(this.#dirRegistry)) {
-      if (
-        registeredDir === dirpath ||
-        registeredDir.startsWith(dirpath + path.sep)
-      ) {
-        // Collect all files in this directory
-        for (const filename of Object.keys(this.#dirRegistry[registeredDir])) {
-          removedFiles.push(path.join(registeredDir, filename));
+    const prefix = filepath + path.sep;
+    for (const known of [this.#knownDirs, this.#knownSymlinks]) {
+      for (const entry of known) {
+        if (entry === filepath || entry.startsWith(prefix)) {
+          known.delete(entry);
         }
-        delete this.#dirRegistry[registeredDir];
       }
     }
-
-    return removedFiles;
-  }
-
-  /**
-   * Checks if a file or directory exists in the registry.
-   */
-  #registered(fullpath: string): boolean {
-    const dir = path.dirname(fullpath);
-    return !!(
-      this.#dirRegistry[fullpath] ||
-      (this.#dirRegistry[dir] &&
-        this.#dirRegistry[dir][path.basename(fullpath)])
-    );
   }
 
   /**
    * Emit "error" event if it's not an ignorable event
    */
   #checkedEmitError: (error: Error) => void = error => {
-    if (!this.#closed && !isIgnorableFileError(error)) {
+    if (!isIgnorableFileError(error)) {
       this.emitError(error);
     }
   };
+
+  // Cache the expanded prefix once per watcher, retaining original paths for
+  // the crawl, registry keys and reported events.
+  #watchablePath(dir: string): string {
+    if (this.#longPathRoot == null) {
+      this.#longPathRoot = common.getWatchRoot(this.root);
+    }
+    return this.#longPathRoot === this.root
+      ? dir
+      : path.join(this.#longPathRoot, path.relative(this.root, dir));
+  }
 
   /**
    * Watch a directory.
@@ -193,23 +219,32 @@ export default class FallbackWatcher extends AbstractWatcher {
     if (this.#closed || this.#watched[dir]) {
       return false;
     }
+    if (this.root !== dir) {
+      // Known even if it can't be watched, so that its deletion, reported by
+      // its parent, still removes what's under it.
+      this.#register(dir, 'd');
+    }
     let watcher: FSWatcher;
     try {
-      watcher = fs.watch(dir, {persistent: true}, (event, filename) => {
-        // libuv on Windows reports a deleted watched directory to its own
-        // handle as a rename naming the directory's absolute path, and before
-        // libuv 1.53 repeats that report until the handle is closed. If the
-        // directory is recreated first, the open handle also stops it from
-        // being watched again. Linux and macOS name the directory by its
-        // basename instead, so this branch is Windows-only.
-        if (filename != null && path.isAbsolute(filename)) {
-          this.#reconcileWatchedDirectory(dir, watcher).catch(error =>
-            this.emitError(error),
-          );
-          return;
-        }
-        this.#normalizeChange(dir, event, filename);
-      });
+      watcher = fs.watch(
+        this.#watchablePath(dir),
+        {persistent: true},
+        (event, filename) => {
+          // libuv on Windows reports a deleted watched directory to its own
+          // handle as a rename naming the directory's absolute path, and before
+          // libuv 1.53 repeats that report until the handle is closed. If the
+          // directory is recreated first, the open handle also stops it from
+          // being watched again. Linux and macOS name the directory by its
+          // basename instead, so this branch is Windows-only.
+          if (filename != null && path.isAbsolute(filename)) {
+            this.#reconcileWatchedDirectory(dir, watcher).catch(error =>
+              this.emitError(error),
+            );
+            return;
+          }
+          this.#normalizeChange(dir, event, filename);
+        },
+      );
     } catch (error) {
       // A directory we cannot watch is still worth crawling, so report the
       // error and carry on rather than losing the subtree under it.
@@ -228,9 +263,6 @@ export default class FallbackWatcher extends AbstractWatcher {
       this.#checkedEmitError(error);
     });
 
-    if (this.root !== dir) {
-      this.#register(dir, 'd');
-    }
     return true;
   };
 
@@ -283,11 +315,8 @@ export default class FallbackWatcher extends AbstractWatcher {
    * End watching.
    */
   async stopWatching(): Promise<void> {
+    // A walk or crawl may still be listing directories.
     this.#closed = true;
-    for (const timer of this.#changeTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.#changeTimers.clear();
     await super.stopWatching();
     const promises = Object.keys(this.#watched).map(dir =>
       this.#stopWatching(dir),
@@ -299,9 +328,6 @@ export default class FallbackWatcher extends AbstractWatcher {
    * Normalize fs events and pass it on to be processed.
    */
   #normalizeChange(dir: string, event: string, file: string) {
-    if (this.#closed) {
-      return;
-    }
     if (!file) {
       this.#processUnnamedChange(dir).catch(error => this.emitError(error));
     } else {
@@ -319,21 +345,7 @@ export default class FallbackWatcher extends AbstractWatcher {
    */
   async #processUnnamedChange(dir: string) {
     // Watch and register anything new, so that later changes are reported.
-    await recReaddir(
-      dir,
-      subdir => {
-        this.#watchdir(subdir);
-      },
-      filename => {
-        this.#register(filename, 'f');
-      },
-      symlink => {
-        this.#register(symlink, 'l');
-      },
-      this.#checkedEmitError,
-      this.ignored,
-      () => this.#closed,
-    );
+    await this.#watchTree(dir);
     // Then have the file map reconcile everything under `dir`.
     this.#emitEvent({
       event: RECRAWL_EVENT,
@@ -347,14 +359,30 @@ export default class FallbackWatcher extends AbstractWatcher {
   async #processChange(dir: string, event: string, file: string) {
     const fullPath = path.join(dir, file);
     const relativePath = path.join(path.relative(this.root, dir), file);
+    const latest = {
+      renamed:
+        event === 'rename' ||
+        this.#latestChanges.get(fullPath)?.renamed === true,
+    };
+    this.#latestChanges.set(fullPath, latest);
 
-    const registered = this.#registered(fullPath);
+    const isKnownDir = this.#knownDirs.has(fullPath);
+    // Whether something here may have been reported to the file map.
+    const mayBeReported =
+      isKnownDir ||
+      this.#knownSymlinks.has(fullPath) ||
+      (!this.doIgnore(relativePath) &&
+        common.isIncluded('f', this.included, relativePath));
 
+    let crawlDirectory = false;
     try {
       const stat = await fsPromises.lstat(fullPath);
+      if (this.#latestChanges.get(fullPath) !== latest) {
+        return;
+      }
       if (stat.isDirectory()) {
         // win32 emits useless change events on dirs.
-        if (event === 'change') {
+        if (!latest.renamed) {
           return;
         }
 
@@ -364,57 +392,7 @@ export default class FallbackWatcher extends AbstractWatcher {
         ) {
           return;
         }
-        await recReaddir(
-          path.resolve(this.root, relativePath),
-          (dir, stats) => {
-            if (this.#watchdir(dir)) {
-              this.#emitEvent({
-                event: TOUCH_EVENT,
-                relativePath: path.relative(this.root, dir),
-                metadata: {
-                  modifiedTime: stats.mtime.getTime(),
-                  size: stats.size,
-                  type: 'd',
-                },
-              });
-            }
-          },
-          (file, stats) => {
-            if (this.#register(file, 'f')) {
-              this.#emitEvent({
-                event: TOUCH_EVENT,
-                relativePath: path.relative(this.root, file),
-                metadata: {
-                  modifiedTime: stats.mtime.getTime(),
-                  size: stats.size,
-                  type: 'f',
-                },
-              });
-            }
-          },
-          (symlink, stats) => {
-            if (this.#register(symlink, 'l')) {
-              this.emitFileEvent({
-                event: TOUCH_EVENT,
-                relativePath: path.relative(this.root, symlink),
-                metadata: {
-                  modifiedTime: stats.mtime.getTime(),
-                  size: stats.size,
-                  type: 'l',
-                },
-              });
-            }
-          },
-          this.#checkedEmitError,
-          this.ignored,
-          () => this.#closed,
-        );
-        // A directory we already knew about has been replaced, so entries we
-        // registered under it may since have changed or been removed. Have the
-        // file map reconcile it.
-        if (registered) {
-          this.#emitEvent({event: RECRAWL_EVENT, relativePath});
-        }
+        crawlDirectory = true;
       } else {
         const type = common.typeFromStat(stat);
         if (type == null) {
@@ -425,12 +403,11 @@ export default class FallbackWatcher extends AbstractWatcher {
           size: stat.size,
           type,
         };
-        if (registered) {
+        // Register it before checking, so that a new symlink is recorded.
+        // Report it if new, or if it may already be in the file map, e.g. a
+        // symlink retargeted in place.
+        if (this.#register(fullPath, type) || mayBeReported) {
           this.#emitEvent({event: TOUCH_EVENT, relativePath, metadata});
-        } else {
-          if (this.#register(fullPath, type)) {
-            this.#emitEvent({event: TOUCH_EVENT, relativePath, metadata});
-          }
         }
       }
     } catch (error) {
@@ -438,17 +415,21 @@ export default class FallbackWatcher extends AbstractWatcher {
         this.emitError(error);
         return;
       }
-      this.#unregister(fullPath);
-      // When a directory is deleted, emit delete events for all files we
-      // knew about under that directory
-      const removedFiles = this.#unregisterDir(fullPath);
-      for (const removedFile of removedFiles) {
-        this.#emitEvent({
-          event: DELETE_EVENT,
-          relativePath: path.relative(this.root, removedFile),
-        });
+      if (this.#latestChanges.get(fullPath) !== latest) {
+        return;
       }
-      if (registered) {
+      if (
+        dir !== this.root &&
+        !this.#knownDirs.has(dir) &&
+        this.#watched[dir] == null
+      ) {
+        // `dir` has since been reported deleted itself, which removes
+        // everything under it.
+        return;
+      }
+      this.#unregister(fullPath);
+      // For a directory, the file map removes everything under it too.
+      if (mayBeReported) {
         this.#emitEvent({event: DELETE_EVENT, relativePath});
       }
       // Close every handle under a deleted directory. Left open, a handle stops
@@ -456,9 +437,56 @@ export default class FallbackWatcher extends AbstractWatcher {
       // also follows the directory if it was moved (as npm moves a package
       // aside to update it), so it goes on watching the old copy. macOS
       // watches by path, so there an open handle is merely redundant.
-      if (removedFiles.length > 0 || this.#watched[fullPath]) {
+      if (isKnownDir || this.#watched[fullPath]) {
         await this.#stopWatchingTree(fullPath);
       }
+    } finally {
+      if (this.#latestChanges.get(fullPath) === latest) {
+        this.#latestChanges.delete(fullPath);
+      }
+    }
+    if (crawlDirectory) {
+      await recReaddir(
+        path.resolve(this.root, relativePath),
+        dir => (this.#watchdir(dir) ? this.#touch(dir, 'd') : null),
+        file => (this.#register(file, 'f') ? this.#touch(file, 'f') : null),
+        symlink =>
+          this.#register(symlink, 'l') ? this.#touch(symlink, 'l') : null,
+        this.#checkedEmitError,
+        this.ignored,
+      );
+      // What was reported here before has been replaced by a directory, or
+      // entries under a directory we knew may have changed or been removed.
+      // Have the file map reconcile it.
+      if (mayBeReported) {
+        this.#emitEvent({event: RECRAWL_EVENT, relativePath});
+      }
+    }
+  }
+
+  /**
+   * Report an entry of a newly found directory, with its stats.
+   */
+  async #touch(
+    fullPath: string,
+    type: ChangeEventMetadata['type'],
+  ): Promise<void> {
+    let stats;
+    try {
+      stats = await fsPromises.lstat(fullPath);
+    } catch (error) {
+      this.#checkedEmitError(error);
+      return;
+    }
+    const change: WatcherBackendChangeEventWithoutRoot = {
+      event: TOUCH_EVENT,
+      relativePath: path.relative(this.root, fullPath),
+      metadata: {modifiedTime: stats.mtime.getTime(), size: stats.size, type},
+    };
+    if (type === 'l') {
+      this.emitFileEvent(change);
+    } else {
+      this.#emitEvent(change);
     }
   }
 
@@ -470,9 +498,6 @@ export default class FallbackWatcher extends AbstractWatcher {
    * See also note above for DEBOUNCE_MS.
    */
   #emitEvent(change: WatcherBackendChangeEventWithoutRoot) {
-    if (this.#closed) {
-      return;
-    }
     const {event, relativePath} = change;
     const key = event + '-' + relativePath;
     const existingTimer = this.#changeTimers.get(key);
@@ -498,6 +523,8 @@ export default class FallbackWatcher extends AbstractWatcher {
 function isIgnorableFileError(error: Error | {code: string}) {
   return (
     error.code === 'ENOENT' ||
+    // A directory replaced by a file, which its parent's watch reports.
+    error.code === 'ENOTDIR' ||
     // Workaround Windows EPERM on watched folder deletion, and when
     // reading locked files (pending further writes or pending deletion).
     // In such cases, we'll receive a subsequent event when the file is
@@ -509,67 +536,58 @@ function isIgnorableFileError(error: Error | {code: string}) {
 }
 
 /**
- * Traverse a directory recursively, reporting every entry with its stats.
+ * Traverse a directory recursively, reporting each entry by the type `readdir`
+ * gives it, without a stat. (Node stats an entry itself where the file system
+ * doesn't give its type.) The traversal waits for any promise a callback
+ * returns.
  *
- * Entries are visited depth-first by a bounded pool, so neither the queue of
- * pending entries nor the number of in-flight fs requests grows with the size
- * of the tree.
+ * Directories are visited depth-first by a bounded pool, so neither the queue
+ * of pending directories nor the number of listings in flight grows with the
+ * size of the tree.
  */
 async function recReaddir(
   root: string,
-  dirCallback: (dirPath: string, stats: Stats) => void,
-  fileCallback: (filePath: string, stats: Stats) => void,
-  symlinkCallback: (symlinkPath: string, stats: Stats) => void,
+  dirCallback: (dirPath: string) => ?Promise<void>,
+  fileCallback: (filePath: string) => ?Promise<void>,
+  symlinkCallback: (symlinkPath: string) => ?Promise<void>,
   errorCallback: (error: Error) => void,
   ignored: ?RegExp,
-  shouldStop: () => boolean,
 ): Promise<void> {
+  const isIgnored = (dir: string) =>
+    ignored != null && common.posixPathMatchesPattern(ignored, dir);
+  if (isIgnored(root)) {
+    return;
+  }
   const pending = [root];
 
-  const visit = async (entry: string) => {
-    if (shouldStop()) {
-      return;
-    }
-    let stats;
-    let names;
+  const visit = async (dir: string) => {
+    // Report the directory before listing it. A consumer that starts watching
+    // here would otherwise miss anything written between the two.
+    const reported = [dirCallback(dir)];
+    let entries: ReadonlyArray<Dirent> = [];
     try {
-      stats = await fsPromises.lstat(entry);
-      if (shouldStop()) {
-        return;
-      }
-      if (!stats.isDirectory()) {
-        if (stats.isSymbolicLink()) {
-          symlinkCallback(entry, stats);
-        } else if (stats.isFile()) {
-          fileCallback(entry, stats);
-        }
-        return;
-      }
-      if (ignored != null && common.posixPathMatchesPattern(ignored, entry)) {
-        return;
-      }
-      // Report the directory before listing it. A consumer that starts watching
-      // here would otherwise miss anything written between the two.
-      dirCallback(entry, stats);
-      names = await fsPromises.readdir(entry);
+      entries = await fsPromises.readdir(dir, {withFileTypes: true});
     } catch (error) {
       errorCallback(error);
-      return;
     }
-    for (const name of names) {
-      if (shouldStop()) {
-        return;
+    for (const entry of entries) {
+      const entryPath = path.join(dir, entry.name.toString());
+      if (entry.isDirectory()) {
+        if (!isIgnored(entryPath)) {
+          pending.push(entryPath);
+        }
+      } else if (entry.isSymbolicLink()) {
+        reported.push(symlinkCallback(entryPath));
+      } else if (entry.isFile()) {
+        reported.push(fileCallback(entryPath));
       }
-      pending.push(path.join(entry, name));
     }
+    await Promise.all(reported);
   };
 
   await new Promise((resolve, reject) => {
     let active = 0;
     const pump = () => {
-      if (shouldStop()) {
-        pending.length = 0;
-      }
       while (active < CRAWL_CONCURRENCY) {
         const entry = pending.pop();
         if (entry == null) {

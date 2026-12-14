@@ -17,6 +17,7 @@ import type {
   Module,
   ReadOnlyDependencies,
   ReadOnlyGraph,
+  SerializerOptions as GraphSerializerOptions,
   TransformInputOptions,
   TransformResult,
 } from './DeltaBundler/types';
@@ -218,15 +219,9 @@ export default class Server {
     return this._createModuleId;
   }
 
-  async _serializeGraph({
-    splitOptions,
-    prepend,
-    graph,
-  }: Readonly<{
+  async _getSerializerOptions(
     splitOptions: SplitBundleOptions,
-    prepend: ReadonlyArray<Module<>>,
-    graph: ReadOnlyGraph<>,
-  }>): Promise<{code: string, map: string}> {
+  ): Promise<GraphSerializerOptions> {
     const {
       entryFile,
       graphOptions,
@@ -237,7 +232,7 @@ export default class Server {
 
     const entryPoint = this._getEntryPointAbsolutePath(entryFile);
 
-    const bundleOptions = {
+    return {
       asyncRequireModulePath: await this._resolveRelativePath(
         this._config.transformer.asyncRequireModulePath,
         {
@@ -251,6 +246,7 @@ export default class Server {
       getRunModuleStatement: this._config.serializer.getRunModuleStatement,
       globalPrefix: this._config.transformer.globalPrefix,
       dev: transformOptions.dev,
+      excludeSource: serializerOptions.excludeSource,
       includeAsyncPaths: graphOptions.lazy,
       projectRoot: this._config.projectRoot,
       modulesOnly: serializerOptions.modulesOnly,
@@ -273,6 +269,22 @@ export default class Server {
       unstable_inlineDependencyMap:
         this._config.serializer.unstable_inlineDependencyMap,
     };
+  }
+
+  async _serializeGraph({
+    splitOptions,
+    prepend,
+    graph,
+  }: Readonly<{
+    splitOptions: SplitBundleOptions,
+    prepend: ReadonlyArray<Module<>>,
+    graph: ReadOnlyGraph<>,
+  }>): Promise<{code: string, map: string}> {
+    const {entryFile, serializerOptions} = splitOptions;
+
+    const entryPoint = this._getEntryPointAbsolutePath(entryFile);
+
+    const bundleOptions = await this._getSerializerOptions(splitOptions);
     let bundleCode = null;
     let bundleMap = null;
     if (this._config.serializer.customSerializer) {
@@ -500,18 +512,29 @@ export default class Server {
     data: string | Buffer,
     assetPath: string,
   ): Buffer | string {
-    if (req.headers && req.headers.range) {
-      const [rangeStart, rangeEnd] = req.headers.range
-        .replace(/bytes=/, '')
-        .split('-');
-      const dataStart = parseInt(rangeStart, 10);
-      const dataEnd = rangeEnd ? parseInt(rangeEnd, 10) : data.length - 1;
-      const chunksize = dataEnd - dataStart + 1;
+    // A single byte range: `first-last`, `first-` or the suffix `-length`.
+    // Any other Range header is ignored and the whole asset is sent.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers?.range ?? '');
+    const first = range?.[1] ? parseInt(range[1], 10) : null;
+    const last = range?.[2] ? parseInt(range[2], 10) : null;
+    if (
+      (first != null || last != null) &&
+      (first == null || last == null || first <= last)
+    ) {
+      const size = data.length;
+      const dataStart = first ?? Math.max(size - (last ?? 0), 0);
+      const dataEnd =
+        first == null || last == null ? size - 1 : Math.min(last, size - 1);
+
+      if (dataStart >= size) {
+        res.writeHead(416, {'Content-Range': `bytes */${size}`});
+        return '';
+      }
 
       res.writeHead(206, {
         'Accept-Ranges': 'bytes',
-        'Content-Length': chunksize.toString(),
-        'Content-Range': `bytes ${dataStart}-${dataEnd}/${data.length}`,
+        'Content-Length': String(dataEnd - dataStart + 1),
+        'Content-Range': `bytes ${dataStart}-${dataEnd}/${size}`,
       });
 
       return data.slice(dataStart, dataEnd + 1);
@@ -1149,6 +1172,7 @@ export default class Server {
           globalPrefix: this._config.transformer.globalPrefix,
           includeAsyncPaths: graphOptions.lazy,
           dev: transformOptions.dev,
+          excludeSource: serializerOptions.excludeSource,
           projectRoot: this._config.projectRoot,
           modulesOnly: serializerOptions.modulesOnly,
           reservedString: RESERVED_STRING,
@@ -1307,6 +1331,32 @@ export default class Server {
       let {prepend, graph} = revision;
       if (serializerOptions.modulesOnly) {
         prepend = [];
+      }
+
+      // Lazy chunks and HMR updates (`modulesOnly`) leave out pre-modules, and
+      // a serializer's map may not, so they keep Metro's own map.
+      if (
+        this._config.serializer.customSerializer &&
+        !serializerOptions.modulesOnly
+      ) {
+        const bundle = await this._config.serializer.customSerializer(
+          entryFile,
+          // `prepend` belongs to the graph revision and outlives this request,
+          // so a serializer that adds to it in place must not see the original.
+          [...prepend],
+          graph,
+          await this._getSerializerOptions({
+            entryFile,
+            graphOptions,
+            onProgress,
+            resolverOptions,
+            serializerOptions,
+            transformOptions,
+          }),
+        );
+        if (typeof bundle !== 'string' && bundle.map) {
+          return bundle.map;
+        }
       }
 
       return await sourceMapStringNonBlocking(
@@ -1772,7 +1822,6 @@ export default class Server {
 }
 
 function* zip<X, Y>(xs: Iterable<X>, ys: Iterable<Y>): Iterable<[X, Y]> {
-  //$FlowFixMe[incompatible-type] #9324959
   const ysIter: Iterator<Y> = ys[Symbol.iterator]();
   for (const x of xs) {
     const y = ysIter.next();

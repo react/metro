@@ -104,6 +104,12 @@ type MetroCache = {
 type JsonSerializable = /* Any JSON-serializable value */;
 ```
 
+#### `unstable_hedgeCacheReadsAfterMs`
+
+Type: `?number`
+
+If a transform cache read has not returned after this many milliseconds, Metro also queues the transform locally and uses whichever result arrives first. Use it with a remote cache store, so that a slow or congested link can't make builds slower than transforming locally. Local transforms that race a cache read run newest first, sharing twice as many slots as [`maxWorkers`](#maxworkers) with the transforms of cache misses (which go first), and are dropped if the cache answers before they start. When a local transform wins, Metro writes its result to a later cache store only once that store's pending read has missed. Defaults to `null` (wait for the cache).
+
 #### `cacheVersion`
 
 Type: `string`
@@ -552,6 +558,14 @@ Type: `Array<RegExp>`
 
 Modules that trigger a full reload instead of a Fast Refresh update when changed, e.g. modules with side effects (such as style registration) that don't re-run correctly when hot reloaded. Patterns are tested against paths relative to [`projectRoot`](#projectroot), e.g. `[/\.css$/]`. Development bundles only. Defaults to `[]`.
 
+#### `unstable_incrementalResolution` <div class="label experimental">Experimental</div>
+
+Type: `boolean`
+
+Tracks the files, directories, `package.json` files and Haste names that each resolution looks up, so that when one of them is added, removed or changed, Metro resolves the dependencies of the modules affected again, e.g. the importer of `./foo` once `foo.ios.js` is created. Otherwise, a change to how a module's dependencies resolve, without a change to the module itself, is picked up only when the module next changes, or when a `package.json` or symlink change revisits every module. Defaults to `false`.
+
+Anything a custom [`resolveRequest`](#resolverequest) reads other than through its `context` isn't tracked.
+
 ---
 
 ### Transformer Options
@@ -682,6 +696,16 @@ Type: `boolean`
 
 Enables `require.context()`, which imports all the files in a directory that match a pattern. Defaults to `false`.
 
+#### `unstable_shareTransformResults` <div class="label experimental">Experimental</div>
+
+Type: `boolean`
+
+Whether graphs with equal transform options share one in-memory copy of each module's transform output. Each lazy bundle is served by its own graph, so without sharing, every module it has in common with its parent is held once per graph. Defaults to `true`.
+
+A module's `output` and its dependencies' `data` are read-only, and with sharing on, every graph that uses a module holds the same objects. Code that reads modules, such as a [custom serializer](#customserializer), serializer plugins, or a wrapper around the bundler's `transformFile`, must not write to them: a write through one graph's module changes it in every other graph. Set this option to `false` if code you depend on writes to them.
+
+A shared result is reused whenever a module's transform cache key is unchanged, even where a cache store declines to store it. Also set this option to `false` if a transformer's output depends on inputs outside the cache key, and it relies on a store not storing its results so that the module is transformed again.
+
 #### `unstable_workerThreads` <div class="label experimental">Experimental</div>
 
 Type: `boolean`
@@ -808,6 +832,8 @@ Type: `?(entryPoint: string, preModules: $ReadOnlyArray<Module>, graph: ReadOnly
 
 Replaces Metro's default bundle serializer. Defaults to `null`.
 
+If it returns `{code, map}`, `map` is the bundle's source map, both in builds and from the dev server's `.map` endpoint. A `.map` request runs the serializer with that request's options and a copy of `preModules`, except for `modulesOnly` bundles, which get Metro's own source map. The dev server's `/symbolicate` endpoint also uses Metro's own source map.
+
 `options.reservedString` is the string [reserved for identifiers that Metro generates](./Bundling.md#modules), e.g. `${options.reservedString}MODULE_ID`. Use this option rather than assuming its value. The default transformer rejects this string in source and JSON files, which prevents accidental collisions.
 
 #### `experimentalSerializerHook`
@@ -923,6 +949,8 @@ Type: `boolean`
 
 Forwards `client_log` events (when client logs are [configured](https://github.com/react/metro/blob/614ad14a85b22958129ee94e04376b096f03ccb1/packages/metro/src/lib/createWebsocketServer.js#L20)) to the [reporter](#reporter). Defaults to `true`.
 
+For logs forwarded from an HMR connection, `app` and `platform` come from the first bundle URL the client registers. `app` is the URL's `app` query parameter, which React Native sets to the iOS bundle ID or Android package name, and `platform` is the bundle's platform. Each is `null` when the URL doesn't provide it.
+
 #### `tls`
 
 Type: `false | object`
@@ -997,7 +1025,7 @@ Whether to periodically check the [filesystem watcher](./Concepts.md#file-watchi
 
 Type: `string`
 
-The name of the temporary file that health checks write into the project. Defaults to `'.metro-health-check'`.
+The name of the temporary file that health checks write into the project. Metro ignores files whose names start with this prefix. Defaults to `'.metro-health-check'`, which is also used if this is an empty string.
 
 :::note
 

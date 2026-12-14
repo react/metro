@@ -54,6 +54,7 @@ describe('WatchmanWatcher', () => {
         extensions: new Set(['js']),
         basenames: new Set(),
         basenamePrefixes: [],
+        paths: new Set(),
       },
       watchmanDeferStates: ['busy'],
     });
@@ -110,6 +111,7 @@ describe('WatchmanWatcher', () => {
         extensions: new Set(['js']),
         basenames: new Set(),
         basenamePrefixes: [],
+        paths: new Set(),
       },
       watchmanDeferStates: ['busy'],
       clocks: new Map([[wp('/project'), 'c:crawl-clock:1']]),
@@ -149,6 +151,7 @@ describe('WatchmanWatcher', () => {
         extensions: new Set(['js']),
         basenames: new Set(),
         basenamePrefixes: [],
+        paths: new Set(),
       },
       watchmanDeferStates: ['busy'],
       clocks: new Map([[wp('/other'), 'c:crawl-clock:1']]),
@@ -196,6 +199,7 @@ describe('WatchmanWatcher', () => {
           extensions: new Set(['js']),
           basenames: new Set(),
           basenamePrefixes: [],
+          paths: new Set(),
         },
         watchmanDeferStates: ['busy'],
       });
@@ -255,6 +259,7 @@ describe('WatchmanWatcher', () => {
           extensions: new Set(['js']),
           basenames: new Set(),
           basenamePrefixes: [],
+          paths: new Set(),
         },
         watchmanDeferStates: ['busy'],
       });

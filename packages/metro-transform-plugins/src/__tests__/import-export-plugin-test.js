@@ -242,6 +242,44 @@ test('allows mixed esm and cjs exports', () => {
   compare([importExportPlugin], code, expected, opts);
 });
 
+test('export default of a named class expression keeps the name local', () => {
+  const code = `
+    export default (class Foo {});
+  `;
+
+  const expected = `
+    Object.defineProperty(exports, '__esModule', {value: true});
+    var _default = class Foo {};
+    exports.default = _default;
+  `;
+
+  compare([importExportPlugin], code, expected, opts);
+});
+
+test('export default of a named function expression does not shadow a module binding', () => {
+  const transformedCode = generate(
+    transformToAst(
+      [importExportPlugin],
+      `
+        const foo = 'module foo';
+        export default (function foo() {
+          return foo;
+        });
+        export const moduleFoo = foo;
+      `,
+      opts,
+    ),
+  ).code;
+  const context = {exports: {} as {[key: string]: $FlowFixMe}};
+
+  vm.runInNewContext(transformedCode, context);
+
+  expect(context.exports.moduleFoo).toBe('module foo');
+  expect(context.exports.default.name).toBe('foo');
+  // Inside the function, its own name still refers to the function.
+  expect(context.exports.default()).toBe(context.exports.default);
+});
+
 test('exports destructured named object members', () => {
   const code = `
     export const {foo,bar} = {foo: 'bar',bar: 'baz'};
@@ -328,7 +366,7 @@ test('exports members of another module directly from an import (as all)', () =>
     var _bar = require('bar');
 
     for (var _key in _bar) {
-      if (_key === "default") continue;
+      if (_key === "default" || _key === "__esModule") continue;
       exports[_key] = _bar[_key];
     }
   `;
@@ -377,7 +415,7 @@ test('places export all above explicit exports', () => {
     var _foo = require('foo');
 
     for (var _key in _foo) {
-      if (_key === "default") continue;
+      if (_key === "default" || _key === "__esModule") continue;
       exports[_key] = _foo[_key];
     }
 
@@ -456,6 +494,29 @@ test('export all does not re-export the default of the source', () => {
   // named exports but never the source module's default export.
   expect(context.exports.named).toBe('star named');
   expect('default' in context.exports).toBe(false);
+});
+
+test('export all does not copy an enumerable __esModule of the source', () => {
+  const transformedCode = generate(
+    transformToAst(
+      [importExportPlugin],
+      `
+        export * from 'foo';
+      `,
+      opts,
+    ),
+  ).code;
+  const context = {
+    exports: {} as {[key: string]: unknown},
+    // e.g. a CommonJS module compiled by Babel in loose mode
+    require: () => ({__esModule: true, named: 'star named'}),
+  };
+
+  // `__esModule` is defined read-only, so copying it throws in strict mode.
+  vm.runInNewContext('"use strict";\n' + transformedCode, context);
+
+  expect(context.exports.__esModule).toBe(true);
+  expect(context.exports.named).toBe('star named');
 });
 
 test('export all as namespace includes the default of the source', () => {

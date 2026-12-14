@@ -14,6 +14,7 @@ import nodeCrawl from '../node';
 import watchmanCrawl from '../watchman';
 import invariant from 'invariant';
 import {execSync} from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import {join} from 'node:path';
 
@@ -72,30 +73,38 @@ function oneOf(this: $FlowFixMe, actual: unknown, ...expectOneOf: unknown[]) {
  * https://fburl.com/gdoc/y8dn025u */
 expect.extend({oneOf});
 
-const CASES = [
-  [
-    true,
-    new Map([
-      ['foo.js', [expect.any(Number), 245, 0, null, 0]],
-      [join('directory', 'bar.js'), [expect.any(Number), 245, 0, null, 0]],
-      [
-        'link-to-directory',
-        [expect.any(Number), 9, 0, null, expect.oneOf(1, 'directory')],
-      ],
-      [
-        'link-to-foo.js',
-        [expect.any(Number), 6, 0, null, expect.oneOf(1, 'foo.js')],
-      ],
-    ]),
-  ],
-  [
-    false,
-    new Map([
-      [join('directory', 'bar.js'), [expect.any(Number), 245, 0, null, 0]],
-      ['foo.js', [expect.any(Number), 245, 0, null, 0]],
-    ]),
-  ],
-];
+// Watchman reports the stats of regular files, which the node crawler leaves
+// to be filled in when a file is first read.
+const getCases = (crawlerName: string) => {
+  const regularFile =
+    crawlerName === 'watchman'
+      ? [expect.any(Number), 245, 0, null, 0]
+      : [null, null, 0, null, 0];
+  return [
+    [
+      true,
+      new Map([
+        ['foo.js', regularFile],
+        [join('directory', 'bar.js'), regularFile],
+        [
+          'link-to-directory',
+          [expect.any(Number), 9, 0, null, expect.oneOf(1, 'directory')],
+        ],
+        [
+          'link-to-foo.js',
+          [expect.any(Number), 6, 0, null, expect.oneOf(1, 'foo.js')],
+        ],
+      ]),
+    ],
+    [
+      false,
+      new Map([
+        [join('directory', 'bar.js'), regularFile],
+        ['foo.js', regularFile],
+      ]),
+    ],
+  ];
+};
 
 describe.each(Object.keys(CRAWLERS))(
   'Crawler integration tests (%s)',
@@ -103,7 +112,7 @@ describe.each(Object.keys(CRAWLERS))(
     const crawl = CRAWLERS[crawlerName];
     const maybeTest = crawl ? test : test.skip;
 
-    maybeTest.each(CASES)(
+    maybeTest.each(getCases(crawlerName))(
       'Finds the expected files (includeSymlinks: %s)',
       async (includeSymlinks, expectedChangedFiles) => {
         invariant(crawl, 'crawl should not be null within maybeTest');
@@ -137,6 +146,115 @@ describe.each(Object.keys(CRAWLERS))(
         if (crawlerName === 'watchman') {
           expect(result.clocks).toBeInstanceOf(Map);
         }
+      },
+    );
+  },
+);
+
+describe.each(Object.keys(CRAWLERS))(
+  'Crawler extension matching (%s)',
+  crawlerName => {
+    const crawl = CRAWLERS[crawlerName];
+    const maybeTest = crawl ? test : test.skip;
+    let rootDir: string;
+
+    beforeAll(() => {
+      rootDir = fs.realpathSync(
+        fs.mkdtempSync(join(os.tmpdir(), 'metro-file-map-extensions-')),
+      );
+      // Watchman may be configured to refuse watches without a root marker.
+      fs.writeFileSync(join(rootDir, '.watchmanconfig'), '{}');
+      for (const name of [
+        '.env',
+        '.env.local',
+        '.envrc',
+        'a.js',
+        'B.JS',
+        'b.ts',
+        'c.env.json',
+        'types.d.ts',
+      ]) {
+        fs.writeFileSync(join(rootDir, name), '');
+      }
+      fs.mkdirSync(join(rootDir, 'app'));
+      fs.writeFileSync(join(rootDir, 'app', '.envrc'), '');
+    });
+
+    afterAll(() => {
+      fs.rmSync(rootDir, {recursive: true, force: true});
+    });
+
+    // As the watchers match them, a listed extension must follow a dot, and
+    // may itself contain one.
+    maybeTest.each([[false], [true]])(
+      'includes the files with a listed extension (includeSymlinks: %s)',
+      async includeSymlinks => {
+        invariant(crawl, 'crawl should not be null within maybeTest');
+        const {changedFiles} = await crawl({
+          console: global.console,
+          previousState: {
+            fileSystem: new TreeFS({
+              rootDir,
+              files: new Map(),
+              processFile: () => {
+                throw new Error('Not implemented');
+              },
+            }),
+            clocks: new Map(),
+          },
+          includeSymlinks,
+          extensions: ['js', 'env', 'd.ts', 'env.local'],
+          ignore: () => false,
+          roots: [rootDir],
+          rootDir,
+          abortSignal: null,
+          computeSha1: false,
+          onStatus: () => {},
+        });
+
+        expect([...changedFiles.keys()].sort()).toEqual([
+          '.env',
+          '.env.local',
+          'a.js',
+          'types.d.ts',
+        ]);
+      },
+    );
+
+    maybeTest.each([[false], [true]])(
+      'includes listed files whatever their extension (includeSymlinks: %s)',
+      async includeSymlinks => {
+        invariant(crawl, 'crawl should not be null within maybeTest');
+        const {changedFiles} = await crawl({
+          additionalFiles: [
+            join(rootDir, 'app', '.envrc'),
+            join(rootDir, 'missing'),
+          ],
+          console: global.console,
+          previousState: {
+            fileSystem: new TreeFS({
+              rootDir,
+              files: new Map(),
+              processFile: () => {
+                throw new Error('Not implemented');
+              },
+            }),
+            clocks: new Map(),
+          },
+          includeSymlinks,
+          extensions: ['js'],
+          ignore: () => false,
+          roots: [rootDir],
+          rootDir,
+          abortSignal: null,
+          computeSha1: false,
+          onStatus: () => {},
+        });
+
+        expect([...changedFiles.keys()].sort()).toEqual([
+          'a.js',
+          join('app', '.envrc'),
+        ]);
       },
     );
   },

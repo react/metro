@@ -67,6 +67,7 @@ function config(
   _only = _only.concat(onlyList);
   return {
     babelrc: false,
+    comments: false,
     compact: false,
     configFile: false,
     browserslistConfigFile: false,

@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -88,7 +89,7 @@ function extractInlineSourceMap(code: string) {
   ).toString();
 }
 
-function getErrorFromCode(code) {
+function getErrorFromCode(code: string): {line: number, column: number} {
   // Create a vm context to execute the bundle and get back the Error object.
   const error = execBundle(code);
 
@@ -97,6 +98,7 @@ function getErrorFromCode(code) {
   Error.prepareStackTrace = (err, structuredStackTrace) => structuredStackTrace;
 
   const stack =
+    // $FlowFixMe[incompatible-type] - ErrorBundle.js evaluates to an Error
     typeof error.stack === 'string' ? stackTrace.parse(error) : error.stack;
 
   try {
@@ -113,7 +115,10 @@ function getErrorFromCode(code) {
   }
 }
 
-function symbolicate({line, column}, map) {
+function symbolicate(
+  {line, column}: {line: number, column: number},
+  map: string,
+) {
   const consumer = new sourceMap.SourceMapConsumer(map);
   const originalTrace = consumer.originalPositionFor({
     line,
@@ -131,7 +136,11 @@ function symbolicate({line, column}, map) {
   return originalTrace;
 }
 
-function substrFromFile(filePath, line, column) {
+function substrFromFile(
+  filePath: string,
+  line: number,
+  column: number,
+): string {
   return fs
     .readFileSync(filePath, 'utf-8')
     .split('\n')

@@ -266,13 +266,11 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
                 return;
               }
               const init: Expression = maybeInit;
-              const initPath = declarationPath.get('init');
 
-              if (Array.isArray(initPath)) {
-                return;
-              }
-
-              const initLoc = getNearestLocFromPath(initPath);
+              // Start from the call, not `init`. In `const a = require('m').b`
+              // the member expression may have the location of a reference to
+              // `b`, rather than of the import that introduced it.
+              const initLoc = getNearestLocFromPath(path);
 
               deleteLocation(init);
               traverse(init, {
@@ -650,12 +648,24 @@ function getInlineableModule(
     : {moduleName, requireFnName: fnName};
 }
 
+// A call that has already been inlined has no `loc`, but carries the location of
+// its original declaration, which takes precedence over the `loc` of any
+// enclosing node. collectDependencies resolves locations in the same way, and
+// matches them against import declarations to tell ESM imports from requires.
 function getNearestLocFromPath(path: NodePath<>): ?BabelSourceLocation {
   let current: ?(NodePath<> | NodePath<Node>) = path;
-  while (current && !current.node.loc) {
+  while (
+    current &&
+    !current.node.loc &&
+    // $FlowFixMe[prop-missing] METRO_INLINE_REQUIRES_INIT_LOC is Metro-specific and not typed
+    !current.node.METRO_INLINE_REQUIRES_INIT_LOC
+  ) {
     current = current.parentPath;
   }
-  return current?.node.loc;
+  return (
+    // $FlowFixMe[prop-missing] METRO_INLINE_REQUIRES_INIT_LOC is Metro-specific and not typed
+    current?.node.METRO_INLINE_REQUIRES_INIT_LOC ?? current?.node.loc
+  );
 }
 
 // check if a node is a branch
@@ -663,6 +673,16 @@ function isBranch(t: Types, node: Node) {
   return (
     t.isIfStatement(node) ||
     t.isLogicalExpression(node) ||
+    // `a ||= b`, `a &&= b` and `a ??= b` may skip `b`.
+    (t.isAssignmentExpression(node) &&
+      (node.operator === '||=' ||
+        node.operator === '&&=' ||
+        node.operator === '??=')) ||
+    // `a?.(b)`, `a?.[b]` and the rest of an optional chain may be skipped.
+    t.isOptionalCallExpression(node) ||
+    t.isOptionalMemberExpression(node) ||
+    // A default value is only evaluated for `undefined`.
+    t.isAssignmentPattern(node) ||
     t.isConditionalExpression(node) ||
     t.isSwitchStatement(node) ||
     t.isSwitchCase(node) ||
@@ -693,9 +713,6 @@ function isDirectlyEnclosedByBlock(t: Types, path: NodePath<Node>) {
 // references.
 function getTreePosition(t: Types, path: NodePath<>): Array<number> {
   const visitorKeys: {readonly [type: string]: ReadonlyArray<string>} =
-    // VISITOR_KEYS is missing from flow-typed's @babel/types.
-    // $FlowFixMe[prop-missing]
-    // $FlowFixMe[incompatible-type]
     t.VISITOR_KEYS;
   const position: Array<number> = [];
   for (const current of path.getAncestry()) {
@@ -707,7 +724,9 @@ function getTreePosition(t: Types, path: NodePath<>): Array<number> {
     }
     position.push(
       visitorKeys[current.parent.type].indexOf(
-        // $FlowFixMe[incompatible-type] Only the root path has a null key.
+        // Only the root path has a null key, and only a path in a list, which
+        // has a `listKey`, has a numeric key.
+        // $FlowFixMe[incompatible-type]
         current.listKey ?? current.key,
       ),
     );

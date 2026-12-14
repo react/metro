@@ -271,6 +271,203 @@ describe('GraphTraversal', () => {
     );
   });
 
+  describe('a virtual module entry whose importer is also visited', () => {
+    const virtualPath = p('/virtual.js');
+    const modulePath = deriveVirtualModulePath(virtualPath);
+    const stored = {
+      type: 'buffer' as const,
+      source: Buffer.from('stored'),
+      sha1: 'a'.repeat(40),
+    };
+    const resolved = {
+      type: 'buffer' as const,
+      source: Buffer.from('resolved'),
+      sha1: 'b'.repeat(40),
+    };
+    // The dependencies each source of the virtual module transforms to, by
+    // source hash.
+    let virtualDeps: Map<string, ReadonlyArray<TransformResultDependency>>;
+    // Runs before the transform of the virtual module source with the given
+    // hash settles.
+    let beforeVirtualTransformSettles: Map<string, () => Promise<void>>;
+    let localParams;
+
+    beforeEach(() => {
+      virtualDeps = new Map([
+        [stored.sha1, [makeTransformDep('bar')]],
+        [resolved.sha1, [makeTransformDep('baz')]],
+      ]);
+      beforeVirtualTransformSettles = new Map();
+      transformDeps.set(p('/bundle'), [makeTransformDep('virtual')]);
+      localParams = {
+        ...params,
+        resolve: (
+          from: string,
+          dep: TransformResultDependency,
+        ): BundlerResolution =>
+          dep.name === 'virtual'
+            ? {
+                type: 'virtualModule',
+                filePath: modulePath,
+                source: resolved.source,
+                sha1: resolved.sha1,
+              }
+            : params.resolve(from, dep),
+        transform: jest.fn(async (path: string, source: ?VirtualSource) => {
+          if (path !== virtualPath || source?.type !== 'buffer') {
+            return params.transform(path, source);
+          }
+          await beforeVirtualTransformSettles.get(source.sha1)?.();
+          return {
+            dependencies: nullthrows(virtualDeps.get(source.sha1)),
+            output: [],
+            getSource: () => source.source,
+          };
+        }),
+      };
+    });
+
+    const build = (
+      entryPaths: ReadonlyArray<string>,
+      storedSource: VirtualSource = stored,
+    ) =>
+      buildSubgraph(
+        new Set(entryPaths),
+        new Map([[modulePath, storedSource]]),
+        localParams,
+      );
+
+    const expectResolvedSource = ({
+      moduleData,
+      errors,
+    }: Awaited<ReturnType<typeof build>>) => {
+      expect([...errors]).toEqual([]);
+      const virtualModule = nullthrows(moduleData.get(modulePath));
+      expect(virtualModule.getSource().toString()).toBe('resolved');
+      expect([...virtualModule.dependencies.keys()]).toEqual(['key-baz']);
+    };
+
+    test.each([[[p('/bundle'), modulePath]], [[modulePath, p('/bundle')]]])(
+      'takes the source its importer resolves, not the stored one (entries: %p)',
+      async entryPaths => {
+        expectResolvedSource(await build(entryPaths));
+        expect(localParams.transform).toHaveBeenCalledWith(
+          virtualPath,
+          resolved,
+        );
+      },
+    );
+
+    // Resolves when the transform of the given file starts, which is after
+    // the visit that discovered it has recorded its own result.
+    const transformStarted = (filePath: string): Promise<void> =>
+      new Promise(resolve => {
+        const transform = params.transform;
+        params.transform = jest.fn(async (path, source) => {
+          if (path === filePath) {
+            resolve();
+          }
+          return transform(path, source);
+        });
+      });
+
+    test('takes the resolved source when the visit with the stored source finishes last', async () => {
+      // `/baz` is a dependency of the resolved source only.
+      const resolvedVisitRecorded = transformStarted(p('/baz'));
+      beforeVirtualTransformSettles.set(
+        stored.sha1,
+        () => resolvedVisitRecorded,
+      );
+
+      expectResolvedSource(await build([modulePath, p('/bundle')]));
+    });
+
+    test.each([
+      [
+        'transform',
+        () => {
+          // Thrown after the visit with the resolved source has started.
+          const resolvedVisitRecorded = transformStarted(p('/baz'));
+          beforeVirtualTransformSettles.set(stored.sha1, async () => {
+            await resolvedVisitRecorded;
+            throw new BadTransformError();
+          });
+        },
+      ],
+      [
+        'resolve',
+        () => {
+          virtualDeps.set(stored.sha1, [makeTransformDep('does-not-exist')]);
+        },
+      ],
+    ])(
+      'discards an error from the %s of the stored source',
+      async (_, setUp) => {
+        setUp();
+        expectResolvedSource(await build([modulePath, p('/bundle')]));
+      },
+    );
+
+    test.each([[['importer', 'virtual']], [['virtual', 'importer']]])(
+      'takes the source another virtual module entry resolves (entries: %p)',
+      async order => {
+        const importerPath = p('/importer.js');
+        const importerModulePath = deriveVirtualModulePath(importerPath);
+        transformDeps.set(importerPath, [makeTransformDep('virtual')]);
+        const entryPaths = {importer: importerModulePath, virtual: modulePath};
+
+        expectResolvedSource(
+          await buildSubgraph(
+            new Set(order.map(name => entryPaths[name])),
+            new Map([
+              [modulePath, stored],
+              [
+                importerModulePath,
+                {
+                  type: 'buffer',
+                  source: Buffer.from('importer'),
+                  sha1: 'c'.repeat(40),
+                },
+              ],
+            ]),
+            localParams,
+          ),
+        );
+      },
+    );
+
+    test('returns an error from the resolved source', async () => {
+      virtualDeps.set(resolved.sha1, [makeTransformDep('does-not-exist')]);
+
+      const {errors, moduleData} = await build([modulePath, p('/bundle')]);
+
+      expect([...errors]).toEqual([[modulePath, new DoesNotExistError()]]);
+      expect(moduleData.has(modulePath)).toBe(false);
+    });
+
+    test('visits with the stored source when no importer is visited', async () => {
+      const {errors, moduleData} = await build([modulePath]);
+
+      expect([...errors]).toEqual([]);
+      expect(
+        nullthrows(moduleData.get(modulePath)).getSource().toString(),
+      ).toBe('stored');
+    });
+
+    test('visits once when its importer resolves the stored source', async () => {
+      const {moduleData} = await build([modulePath, p('/bundle')], resolved);
+
+      expect(
+        nullthrows(moduleData.get(modulePath)).getSource().toString(),
+      ).toBe('resolved');
+      expect(
+        localParams.transform.mock.calls.filter(
+          ([path]) => path === virtualPath,
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
   test('does not treat a file resolution to a namespaced path as a virtual module', async () => {
     const modulePath = deriveVirtualModulePath(p('/foo'));
     transformDeps.set(modulePath, []);

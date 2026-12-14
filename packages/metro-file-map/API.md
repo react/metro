@@ -7,6 +7,8 @@
 import EventEmitter from 'node:events';
 
 export type BuildParameters = Readonly<{
+  additionalBasenames: ReadonlyArray<string>;
+  additionalFiles: ReadonlyArray<string>;
   computeSha1: boolean;
   enableSymlinks: boolean;
   extensions: ReadonlyArray<string>;
@@ -47,6 +49,7 @@ export type CacheManagerWriteOptions = Readonly<{
 export type ChangeEvent = Readonly<{
   logger?: null | undefined | RootPerfLogger;
   changes: ReadonlyFileSystemChanges<Readonly<ChangedFileMetadata>>;
+  pluginChanges: ReadonlyMap<string, unknown>;
   rootDir: string;
 }>;
 
@@ -67,6 +70,8 @@ export type CrawlerFactoryOptions = Readonly<{
 
 export type CrawlerOptions = {
   abortSignal?: null | undefined | AbortSignal;
+  additionalBasenames?: ReadonlyArray<string> | undefined;
+  additionalFiles?: ReadonlyArray<string> | undefined;
   computeSha1: boolean;
   console: Console_2;
   extensions: ReadonlyArray<string>;
@@ -176,7 +181,11 @@ interface FileSystem_2 {
     options?: Readonly<{
       subpath?: string | undefined;
     }>,
-  ): {changedFiles: FileData; removedFiles: Set<string>};
+  ): {
+    changedFiles: FileData;
+    removedFiles: Set<string>;
+    filesToStat: Map<string, number>;
+  };
   getOrComputeSha1(file: Path): Promise<null | undefined | {sha1: string; content?: Buffer | undefined}>;
   getSerializableSnapshot(): CacheData['fileSystemData'];
   getSha1(file: Path): null | undefined | string;
@@ -189,18 +198,41 @@ interface FileSystem_2 {
     },
     observations?: null | undefined | Observations,
   ): null | undefined | {absolutePath: string; containerRelativePath: string};
+  isMapped(canonicalPath: CanonicalPath): boolean;
   linkStats(file: Path): null | undefined | FileStats;
   lookup(mixedPath: Path, observations?: null | undefined | Observations): LookupResult;
-  matchFiles(opts: {
-    filter?: RegExp | null | undefined;
-    filterCompareAbsolute?: boolean | undefined;
-    filterComparePosix?: boolean | undefined;
-    follow?: boolean | undefined;
-    recursive?: boolean | undefined;
-    rootDir?: Path | null | undefined;
-  }): Iterable<Path>;
+  matchFiles(
+    opts: {
+      filter?: RegExp | null | undefined;
+      filterCompareAbsolute?: boolean | undefined;
+      filterComparePosix?: boolean | undefined;
+      follow?: boolean | undefined;
+      recursive?: boolean | undefined;
+      rootDir?: Path | null | undefined;
+    },
+    observations?: null | undefined | Observations,
+  ): Iterable<Path>;
 }
 export {FileSystem_2 as FileSystem};
+
+export function getPluginChanges<ChangeSummary>(
+  event: ChangeEvent,
+  plugin: FileMapPlugin<
+    /**
+     * >    |   plugin: FileMapPlugin<empty, empty, ChangeSummary>,
+     *      |                         ^^^^^ Unsupported feature: Translating "empty type" is currently not supported.
+     **/
+    any,
+    /**
+     * >    |   plugin: FileMapPlugin<empty, empty, ChangeSummary>,
+     *      |                                ^^^^^ Unsupported feature: Translating "empty type" is currently not supported.
+     **/
+    any,
+    ChangeSummary
+  >,
+): ChangeSummary | void;
+
+export type HasteChanges = Readonly<{changedNames: ReadonlySet<string>}>;
 
 export class HasteConflictsError extends Error {
   constructor(conflicts: ReadonlyArray<HasteConflict>);
@@ -220,7 +252,7 @@ export type HasteMapItem = {
   [platform: string]: HasteMapItemMetadata;
 };
 
-export class HastePlugin implements HasteMap, FileMapPlugin<null, string | null> {
+export class HastePlugin implements HasteMap, FileMapPlugin<null, string | null, HasteChanges | void> {
   constructor(options: HasteMapOptions);
   assertValid(): void;
   computeConflicts(): Array<HasteConflict>;
@@ -232,7 +264,7 @@ export class HastePlugin implements HasteMap, FileMapPlugin<null, string | null>
   getWorker(): FileMapPluginWorker;
   initialize(opts: FileMapPluginInitOptions<null, string | null>): Promise<void>;
   readonly name: 'haste';
-  onChanged(delta: ReadonlyFileSystemChanges<null | undefined | string>): void;
+  onChanged(delta: ReadonlyFileSystemChanges<null | undefined | string>): HasteChanges | void;
   setModule(id: string, module: HasteMapItemMetadata): void;
 }
 
@@ -258,18 +290,21 @@ export type HealthCheckResult =
 
 export type InputFileMapPlugin = FileMapPlugin<
   /**
-   * >     | export type InputFileMapPlugin = FileMapPlugin<empty, empty>;
+   * >     | export type InputFileMapPlugin = FileMapPlugin<empty, empty, unknown>;
    *       |                                                ^^^^^ Unsupported feature: Translating "empty type" is currently not supported.
    **/
   any,
   /**
-   * >     | export type InputFileMapPlugin = FileMapPlugin<empty, empty>;
+   * >     | export type InputFileMapPlugin = FileMapPlugin<empty, empty, unknown>;
    *       |                                                       ^^^^^ Unsupported feature: Translating "empty type" is currently not supported.
    **/
-  any
+  any,
+  unknown
 >;
 
 export type InputOptions = Readonly<{
+  additionalBasenames?: ReadonlyArray<string> | undefined;
+  additionalFiles?: ReadonlyArray<string> | undefined;
   computeSha1?: null | undefined | boolean;
   enableSymlinks?: null | undefined | boolean;
   extensions: ReadonlyArray<string>;

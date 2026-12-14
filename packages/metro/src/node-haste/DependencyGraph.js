@@ -11,6 +11,7 @@
 
 import type {
   BundlerResolution,
+  ResolutionObservations,
   TransformResultDependency,
 } from '../DeltaBundler/types';
 import type {DynamicRoot} from '../lib/dynamicRoots';
@@ -33,6 +34,9 @@ import {getMetroBabelRuntimePackageJsonPath} from '../lib/metroBabelRuntime';
 import {getMetroRuntimePackageJsonPath} from '../lib/metroRuntime';
 import createFileMap from './DependencyGraph/createFileMap';
 import createModuleResolver from './DependencyGraph/createModuleResolver';
+import ResolutionCache, {
+  getOrCreateMap,
+} from './DependencyGraph/ResolutionCache';
 import {PackageCache} from './PackageCache';
 import {
   AmbiguousModuleResolutionError,
@@ -50,24 +54,12 @@ const {createActionStartEntry, createActionEndEntry, log} = Logger;
 
 const NULL_PLATFORM = Symbol();
 
-function getOrCreateMap<T>(
-  map: Map<string | symbol, Map<string | symbol, T>>,
-  field: string,
-): Map<string | symbol, T> {
-  let subMap = map.get(field);
-  if (!subMap) {
-    subMap = new Map();
-    map.set(field, subMap);
-  }
-  return subMap;
-}
-
 export default class DependencyGraph extends EventEmitter {
   _config: ConfigT;
   _haste: MetroFileMap;
   _fileSystem: FileSystem;
   #packageCache: PackageCache;
-  _hasteMap: HasteMap;
+  _hasteMap: ?HasteMap;
   #dependencyPlugin: ?DependencyPlugin;
   _moduleResolver: ModuleResolver;
   _resolutionCache: Map<
@@ -87,6 +79,9 @@ export default class DependencyGraph extends EventEmitter {
       >,
     >,
   >;
+  // Holds resolutions in place of `_resolutionCache`, with
+  // `resolver.unstable_incrementalResolution` on.
+  readonly #incrementalResolutionCache: ?ResolutionCache;
   _initializedPromise: Promise<void>;
   #dynamicRoots: ReadonlyArray<DynamicRoot> = [];
   #dynamicRootsSource: ?ReadonlyArray<FileMapRoot> = null;
@@ -115,6 +110,10 @@ export default class DependencyGraph extends EventEmitter {
       throwOnModuleCollision: false,
       watch,
     });
+    this.#incrementalResolutionCache = config.resolver
+      .unstable_incrementalResolution
+      ? new ResolutionCache(hasteMap)
+      : null;
 
     // We can have a lot of graphs listening to Haste for changes.
     // Bump this up to silence the max listeners EventEmitter warning.
@@ -138,8 +137,8 @@ export default class DependencyGraph extends EventEmitter {
       );
       this._resolutionCache = new Map();
       this.#packageCache = new PackageCache({
-        getClosestPackage: absoluteModulePath =>
-          this._getClosestPackage(absoluteModulePath),
+        getClosestPackage: (absoluteModulePath, observations) =>
+          this._getClosestPackage(absoluteModulePath, observations),
       });
       this._createModuleResolver();
     });
@@ -195,8 +194,13 @@ export default class DependencyGraph extends EventEmitter {
     await this._initializedPromise;
   }
 
-  _onHasteChange({changes, rootDir}: ChangeEvent) {
-    this._resolutionCache = new Map();
+  _onHasteChange(changeEvent: ChangeEvent) {
+    const {changes, rootDir} = changeEvent;
+    if (this.#incrementalResolutionCache != null) {
+      this.#incrementalResolutionCache.invalidate(changeEvent);
+    } else {
+      this._resolutionCache = new Map();
+    }
     [
       ...changes.addedFiles,
       ...changes.modifiedFiles,
@@ -219,6 +223,7 @@ export default class DependencyGraph extends EventEmitter {
 
   _getClosestPackage(
     absoluteModulePath: string,
+    observations?: ?ResolutionObservations,
   ): ?{packageJsonPath: string, packageRelativePath: string} {
     const result = this._fileSystem.hierarchicalLookup(
       absoluteModulePath,
@@ -227,7 +232,15 @@ export default class DependencyGraph extends EventEmitter {
         breakOnSegment: 'node_modules',
         subpathType: 'f',
       },
+      observations,
     );
+    if (result != null && observations != null) {
+      // The package's manifest is read, so its contents are observed too.
+      const manifest = this._fileSystem.lookup(result.absolutePath);
+      if (manifest.exists) {
+        observations.content.add(manifest.canonicalPath);
+      }
+    }
     return result
       ? {
           packageJsonPath: result.absolutePath,
@@ -319,6 +332,24 @@ export default class DependencyGraph extends EventEmitter {
       to + (dependency.data.isESMImport === true ? '\0esm' : '\0cjs');
     const platformKey = platform ?? NULL_PLATFORM;
 
+    const incrementalResolutionCache = this.#incrementalResolutionCache;
+    if (incrementalResolutionCache != null) {
+      return incrementalResolutionCache.resolve(
+        resolverOptionsKey,
+        originKey,
+        originModulePath,
+        targetKey,
+        platformKey,
+        () =>
+          this.#resolveUncached(
+            originModulePath,
+            dependency,
+            platform,
+            resolverOptions,
+          ),
+      );
+    }
+
     // Traverse the resolver cache, which is a tree of maps
     const mapByResolverOptions = this._resolutionCache;
     const mapByOrigin = getOrCreateMap(
@@ -335,27 +366,12 @@ export default class DependencyGraph extends EventEmitter {
       mapByOrigin.get(originModulePath)?.get(targetKey)?.get(platformKey);
 
     if (!resolution) {
-      try {
-        resolution = this._moduleResolver.resolveDependency(
-          originModulePath,
-          dependency,
-          true,
-          platform,
-          resolverOptions,
-        );
-      } catch (error) {
-        if (error instanceof DuplicateHasteCandidatesError) {
-          throw new AmbiguousModuleResolutionError(originModulePath, error);
-        }
-        if (error instanceof InvalidPackageError) {
-          throw new PackageResolutionError({
-            packageError: error,
-            originModulePath,
-            targetModuleName: to,
-          });
-        }
-        throw error;
-      }
+      resolution = this.#resolveUncached(
+        originModulePath,
+        dependency,
+        platform,
+        resolverOptions,
+      );
     }
 
     const memoOriginKey =
@@ -367,12 +383,52 @@ export default class DependencyGraph extends EventEmitter {
     return resolution;
   }
 
+  #resolveUncached(
+    originModulePath: string,
+    dependency: TransformResultDependency,
+    platform: string | null,
+    resolverOptions: ResolverInputOptions,
+  ): BundlerResolution {
+    try {
+      return this._moduleResolver.resolveDependency(
+        originModulePath,
+        dependency,
+        true,
+        platform,
+        resolverOptions,
+      );
+    } catch (error) {
+      if (error instanceof DuplicateHasteCandidatesError) {
+        throw new AmbiguousModuleResolutionError(originModulePath, error);
+      }
+      if (error instanceof InvalidPackageError) {
+        throw new PackageResolutionError({
+          packageError: error,
+          originModulePath,
+          targetModuleName: dependency.name,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The modules given a resolution that a change event from the file map may
+   * have invalidated, by the path each resolves from. Null without
+   * `resolver.unstable_incrementalResolution`.
+   */
+  unstable_getInvalidatedModules(
+    changeEvent: ChangeEvent,
+  ): ?ReadonlySet<string> {
+    return this.#incrementalResolutionCache?.invalidate(changeEvent) ?? null;
+  }
+
   doesFileExist = (filePath: string): boolean => {
     return this._fileSystem.exists(filePath);
   };
 
   getHasteName(filePath: string): string {
-    const hasteName = this._hasteMap.getModuleNameByPath(filePath);
+    const hasteName = this._hasteMap?.getModuleNameByPath(filePath);
 
     if (hasteName) {
       return hasteName;

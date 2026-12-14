@@ -137,17 +137,42 @@ export async function buildSubgraph<T>(
 }> {
   const moduleData: Map<string, ModuleData<T>> = new Map();
   const errors: Map<string, Error> = new Map();
-  const visitedPaths: Set<string> = new Set();
+  // Visited paths, with the SHA-1 of the source a virtual module was last
+  // visited with.
+  const visitedPaths: Map<string, ?string> = new Map();
   const virtualSourceHashes: VirtualSourceHashes = new Map();
+
+  // Whether an edge supplies a source other than the one this path was visited
+  // with. Entry paths are visited first, with the stored source, so the edge's
+  // source is newer.
+  function differsFromVisitedSource(
+    absolutePath: string,
+    virtualSource: ?VirtualSource,
+  ): boolean {
+    return (
+      virtualSource?.type === 'buffer' &&
+      visitedPaths.get(absolutePath) !== virtualSource.sha1
+    );
+  }
 
   async function visit(
     absolutePath: string,
     virtualSource: ?VirtualSource,
   ): Promise<void> {
     if (visitedPaths.has(absolutePath)) {
-      return;
+      if (!differsFromVisitedSource(absolutePath, virtualSource)) {
+        return;
+      }
+      // Discard what the superseded visit has recorded. The modules it
+      // discovered stay visited, because their results don't depend on how
+      // they were reached.
+      moduleData.delete(absolutePath);
+      errors.delete(absolutePath);
     }
-    visitedPaths.add(absolutePath);
+    visitedPaths.set(
+      absolutePath,
+      virtualSource?.type === 'buffer' ? virtualSource.sha1 : null,
+    );
     // A virtual module, i.e. one with a buffer source, is transformed as, and
     // resolves its dependencies from, its virtual path.
     const sourcePath =
@@ -155,6 +180,11 @@ export async function buildSubgraph<T>(
         ? getModuleSourcePath(absolutePath)
         : absolutePath;
     const transformResult = await transform(sourcePath, virtualSource);
+
+    if (differsFromVisitedSource(absolutePath, virtualSource)) {
+      // Superseded while the transform was in flight.
+      return;
+    }
 
     // Get the absolute path of all sub-dependencies (some of them could have been
     // moved but maintain the same relative path).
@@ -180,13 +210,16 @@ export async function buildSubgraph<T>(
       );
       if (
         shouldTraverse(dependency, dependencyVirtualSource) &&
-        !visitedPaths.has(dependency.absolutePath)
+        (!visitedPaths.has(dependency.absolutePath) ||
+          differsFromVisitedSource(
+            dependency.absolutePath,
+            dependencyVirtualSource,
+          ))
       ) {
         visitPromises.push(
-          visit(dependency.absolutePath, dependencyVirtualSource).catch(
-            error => {
-              errors.set(dependency.absolutePath, error);
-            },
+          visitAndCollectErrors(
+            dependency.absolutePath,
+            dependencyVirtualSource,
           ),
         );
       }
@@ -194,11 +227,21 @@ export async function buildSubgraph<T>(
     await Promise.all(visitPromises);
   }
 
+  function visitAndCollectErrors(
+    absolutePath: string,
+    virtualSource: ?VirtualSource,
+  ): Promise<void> {
+    return visit(absolutePath, virtualSource).catch(error => {
+      // An error from a superseded visit is not an error in the module.
+      if (!differsFromVisitedSource(absolutePath, virtualSource)) {
+        errors.set(absolutePath, error);
+      }
+    });
+  }
+
   await Promise.all(
     [...entryPaths].map(absolutePath =>
-      visit(absolutePath, virtualSources.get(absolutePath)).catch(error =>
-        errors.set(absolutePath, error),
-      ),
+      visitAndCollectErrors(absolutePath, virtualSources.get(absolutePath)),
     ),
   );
 

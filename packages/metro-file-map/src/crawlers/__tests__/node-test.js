@@ -4,17 +4,35 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
 
+import type {
+  CrawlerOptions,
+  CrawlResult,
+  FileData,
+  FileMetadata,
+  FileSystem,
+  PerfLogger,
+} from '../../flow-types';
 import type TreeFSType from '../../lib/TreeFS';
+import type {CrawlWatcher} from '../node';
+
+type TestCrawlerOptions = Readonly<{
+  ...Omit<
+    CrawlerOptions,
+    'computeSha1' | 'includeSymlinks' | 'onStatus' | 'previousState',
+  >,
+  previousState: Readonly<{fileSystem: FileSystem}>,
+}>;
 
 let mockPathModule;
 jest.mock('node:path', () => mockPathModule);
 
 // The platform-specific path helper `p` for the fs mock
-let mockP: string => string;
+let mockP: (filePath: string) => string;
 
 jest.useRealTimers();
 
@@ -22,7 +40,10 @@ jest.mock('node:fs', () => {
   const slash = require('slash');
   let mtime = 32;
   const size = 42;
-  const stat = (path, callback) => {
+  const stat = (
+    path: string,
+    callback: (error: null, stats: {...}) => void,
+  ) => {
     setTimeout(
       () =>
         callback(null, {
@@ -108,6 +129,40 @@ jest.mock('node:fs', () => {
             ),
           0,
         );
+      } else if (dir === mockP('/project/dotfiles')) {
+        setTimeout(
+          () =>
+            callback(
+              null,
+              [
+                '.env',
+                '.env.local',
+                '.envrc',
+                '.js',
+                'env',
+                'index.js',
+                'types.d.ts',
+              ].map(name => ({
+                isDirectory: () => false,
+                isSymbolicLink: () => false,
+                name,
+              })),
+            ),
+          0,
+        );
+      } else if (dir === mockP('/project/named')) {
+        setTimeout(
+          () =>
+            callback(
+              null,
+              ['a.js', 'BUCK', 'NOTBUCK', 'README'].map(name => ({
+                isDirectory: () => false,
+                isSymbolicLink: () => false,
+                name,
+              })),
+            ),
+          0,
+        );
       } else if (dir === mockP('/project')) {
         setTimeout(
           () =>
@@ -140,31 +195,52 @@ jest.mock('node:fs', () => {
   };
 });
 
-const pearMatcher = path => /pear/.test(path);
+const pearMatcher = (path: string) => /pear/.test(path);
 
 describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   // Convenience function to write paths with posix separators but convert them
   // to system separators
-  const p: string => string = filePath =>
+  const p: (filePath: string) => string = filePath =>
     platform === 'win32'
       ? filePath.replace(/\//g, '\\').replace(/^\\/, 'C:\\')
       : filePath;
-  const createMap = obj =>
+  const createMap = (obj: {readonly [path: string]: FileMetadata}): FileData =>
     new Map(Object.keys(obj).map(key => [p(key), obj[key]]));
 
   const rootDir = p('/project');
+  const processFile = () => {
+    throw new Error('Not implemented');
+  };
   let TreeFS: Class<TreeFSType>;
   let emptyFS: TreeFSType;
   let getFS: (files: FileData) => TreeFSType;
-  let nodeCrawl;
+  let nodeCrawl: (
+    options: CrawlerOptions,
+    watchers?: ?ReadonlyArray<?CrawlWatcher>,
+  ) => Promise<CrawlResult>;
+
+  const crawl = (
+    {previousState, ...options}: TestCrawlerOptions,
+    watchers?: ReadonlyArray<CrawlWatcher>,
+  ): Promise<CrawlResult> =>
+    nodeCrawl(
+      {
+        ...options,
+        computeSha1: false,
+        includeSymlinks: false,
+        onStatus: () => {},
+        previousState: {...previousState, clocks: new Map()},
+      },
+      watchers,
+    );
 
   beforeEach(() => {
     jest.resetModules();
     mockPathModule = jest.requireActual<{}>('path')[platform];
     mockP = p;
     TreeFS = require('../../lib/TreeFS').default;
-    emptyFS = new TreeFS({rootDir, files: new Map()});
-    getFS = files => new TreeFS({rootDir, files});
+    emptyFS = new TreeFS({rootDir, files: new Map(), processFile});
+    getFS = files => new TreeFS({rootDir, files, processFile});
   });
 
   test('updates only changed files', async () => {
@@ -178,7 +254,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [32, 42, 1, null, 0],
     });
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -208,7 +284,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       'fruits/tomato.js': [32, 42, 0, null, 0],
     });
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: getFS(files)},
       extensions: ['js'],
@@ -224,7 +300,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('completes with empty roots', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -245,7 +321,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       warn: jest.fn(),
     };
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: mockConsole,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -267,7 +343,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const fs = require('node:fs');
 
-    const {changedFiles, removedFiles} = await nodeCrawl({
+    const {changedFiles, removedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -276,24 +352,176 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       roots: [p('/project/fruits')],
     });
 
+    // New files are recorded without a stat.
     expect(changedFiles).toEqual(
       createMap({
-        'fruits/directory/strawberry.js': [33, 42, 0, null, 0],
-        'fruits/tomato.js': [32, 42, 0, null, 0],
+        'fruits/directory/strawberry.js': [null, null, 0, null, 0],
+        'fruits/tomato.js': [null, null, 0, null, 0],
       }),
     );
     expect(removedFiles).toEqual(new Set());
     // once for /project/fruits, once for /project/fruits/directory
     expect(fs.readdir).toHaveBeenCalledTimes(2);
-    // once for strawberry.js, once for tomato.js
+    expect(fs.lstat).not.toHaveBeenCalled();
+  });
+
+  test("does not stat a file that was not stat'd before", async () => {
+    nodeCrawl = require('../node').default;
+    const fs = require('node:fs');
+
+    // Neither file has any data derived from its content, so neither can be
+    // stale, whatever has changed on disk.
+    const files = createMap({
+      'fruits/directory/strawberry.js': [null, null, 0, null, 0],
+      'fruits/tomato.js': [null, null, 0, null, 0],
+    });
+
+    const {changedFiles, removedFiles} = await crawl({
+      console: global.console,
+      previousState: {fileSystem: getFS(files)},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/fruits')],
+    });
+
+    expect(changedFiles).toEqual(new Map());
+    expect(removedFiles).toEqual(new Set());
+    expect(fs.lstat).not.toHaveBeenCalled();
+  });
+
+  test("stats only the files that were stat'd before, without looking them up", async () => {
+    nodeCrawl = require('../node').default;
+    const fs = require('node:fs');
+
+    const files = createMap({
+      'fruits/directory/strawberry.js': [null, null, 0, null, 0],
+      'fruits/tomato.js': [30, 40, 1, 'abc', 0],
+    });
+    const fileSystem = getFS(files);
+    // The comparison with the previous file map finds them.
+    const lookup = jest.spyOn(fileSystem, 'lookup');
+    const linkStats = jest.spyOn(fileSystem, 'linkStats');
+
+    const {changedFiles} = await crawl({
+      console: global.console,
+      previousState: {fileSystem},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/fruits')],
+    });
+
+    // tomato.js's mtime is now 32, so its SHA-1 is no longer valid.
+    expect(changedFiles).toEqual(
+      createMap({'fruits/tomato.js': [32, 42, 0, null, 0]}),
+    );
+    expect(fs.lstat).toHaveBeenCalledTimes(1);
+    expect(fs.lstat).toHaveBeenCalledWith(
+      p('/project/fruits/tomato.js'),
+      expect.any(Function),
+    );
+    expect(lookup).not.toHaveBeenCalled();
+    expect(linkStats).not.toHaveBeenCalled();
+  });
+
+  test('does not compare a file with one reached through a previous symlink', async () => {
+    nodeCrawl = require('../node').default;
+
+    // Before, `directory` was a symlink to `other`, whose strawberry.js has the
+    // same modified time as the crawled one (as a hard link would).
+    const files = createMap({
+      'fruits/directory': [0, 0, 0, null, 'fruits/other'],
+      'fruits/other/strawberry.js': [32, 42, 1, 'abc', 0],
+      'fruits/tomato.js': [null, null, 0, null, 0],
+    });
+
+    const {changedFiles, removedFiles} = await crawl({
+      console: global.console,
+      previousState: {fileSystem: getFS(files)},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/fruits')],
+    });
+
+    expect(changedFiles).toEqual(
+      createMap({'fruits/directory/strawberry.js': [null, null, 0, null, 0]}),
+    );
+    expect(removedFiles).toEqual(
+      new Set([p('fruits/directory'), p('fruits/other/strawberry.js')]),
+    );
+  });
+
+  test("a scoped recrawl stats files that weren't stat'd before", async () => {
+    nodeCrawl = require('../node').default;
+    const fs = require('node:fs');
+
+    const files = createMap({
+      'fruits/directory/strawberry.js': [null, null, 0, null, 0],
+      'fruits/tomato.js': [null, null, 0, null, 0],
+    });
+
+    const {changedFiles} = await crawl({
+      console: global.console,
+      previousState: {fileSystem: getFS(files)},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/fruits')],
+      subpath: p('fruits'),
+    });
+
+    // Their contents may have been read outside the file map, so they're
+    // reported as changed.
+    expect(changedFiles).toEqual(
+      new Map([
+        [
+          p('fruits/directory/strawberry.js'),
+          [expect.any(Number), 42, 0, null, 0],
+        ],
+        [p('fruits/tomato.js'), [expect.any(Number), 42, 0, null, 0]],
+      ]),
+    );
     expect(fs.lstat).toHaveBeenCalledTimes(2);
+  });
+
+  test("reports each root's directories and symlinks to its watcher", async () => {
+    nodeCrawl = require('../node').default;
+    const reported: Array<Array<string>> = [[], []];
+    const watcherFor = (i: number) => ({
+      onDirectory: (dir: string) => reported[i].push(dir),
+      onSkippedDirectory: async () => {},
+      onSymlink: (symlink: string) => reported[i].push(`link:${symlink}`),
+    });
+
+    await crawl(
+      {
+        console: global.console,
+        previousState: {fileSystem: emptyFS},
+        extensions: ['js'],
+        ignore: pearMatcher,
+        rootDir,
+        roots: [p('/project/fruits'), p('/project/prototype')],
+      },
+      [watcherFor(0), watcherFor(1)],
+    );
+
+    expect(reported).toEqual([
+      [
+        p('/project/fruits'),
+        p('/project/fruits/directory'),
+        `link:${p('/project/fruits/symlink')}`,
+      ],
+      [p('/project/prototype')],
+    ]);
   });
 
   test('aborts the crawl on pre-aborted signal', async () => {
     nodeCrawl = require('../node').default;
     const err = new Error('aborted for test');
     await expect(
-      nodeCrawl({
+      crawl({
         console: global.console,
         abortSignal: AbortSignal.abort(err),
         previousState: {fileSystem: emptyFS},
@@ -310,8 +538,8 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     const abortController = new AbortController();
 
     // Pass a fake perf logger that will trigger the abort controller
-    const fakePerfLogger = {
-      point(name, opts) {
+    const fakePerfLogger: PerfLogger = {
+      point() {
         abortController.abort(err);
       },
       annotate() {
@@ -324,7 +552,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
 
     nodeCrawl = require('../node').default;
     await expect(
-      nodeCrawl({
+      crawl({
         console: global.console,
         perfLogger: fakePerfLogger,
         abortSignal: abortController.signal,
@@ -340,7 +568,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
   test('only crawls files with a listed extension', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -353,13 +581,53 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     expect([...changedFiles.keys()]).toEqual([p('prototype/a.js')]);
   });
 
+  test('crawls dotfiles and multi-part extensions with a listed extension', async () => {
+    nodeCrawl = require('../node').default;
+
+    const {changedFiles} = await crawl({
+      console: global.console,
+      previousState: {fileSystem: emptyFS},
+      extensions: ['js', 'env', 'd.ts'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/dotfiles')],
+    });
+
+    expect([...changedFiles.keys()].sort()).toEqual(
+      [
+        'dotfiles/.env',
+        'dotfiles/.js',
+        'dotfiles/index.js',
+        'dotfiles/types.d.ts',
+      ].map(p),
+    );
+  });
+
+  test('also crawls files with a listed basename', async () => {
+    nodeCrawl = require('../node').default;
+
+    const {changedFiles} = await crawl({
+      additionalBasenames: ['BUCK'],
+      console: global.console,
+      previousState: {fileSystem: emptyFS},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/named')],
+    });
+
+    expect(new Set(changedFiles.keys())).toEqual(
+      new Set([p('named/a.js'), p('named/BUCK')]),
+    );
+  });
+
   test('crawls a root that is the parent of rootDir', async () => {
     nodeCrawl = require('../node').default;
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {
-        fileSystem: new TreeFS({rootDir: p('/project/fruits')}),
+        fileSystem: new TreeFS({rootDir: p('/project/fruits'), processFile}),
       },
       extensions: ['js'],
       ignore: pearMatcher,
@@ -380,7 +648,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const ignore = jest.fn(pearMatcher);
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -400,7 +668,7 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const ignore = jest.fn(pearMatcher);
 
-    const {changedFiles} = await nodeCrawl({
+    const {changedFiles} = await crawl({
       console: global.console,
       previousState: {fileSystem: emptyFS},
       extensions: ['js'],
@@ -413,8 +681,9 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
       ['fruits/directory/strawberry.js', 'fruits/tomato.js'].map(p),
     );
     expect(ignore).toHaveBeenCalledWith(p('/project'));
-    expect(fs.lstat).toHaveBeenCalledWith(
-      p('/project/fruits/tomato.js'),
+    expect(fs.readdir).toHaveBeenCalledWith(
+      p('/project/fruits/directory'),
+      expect.anything(),
       expect.any(Function),
     );
   });

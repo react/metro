@@ -71,7 +71,7 @@ type JestMockFn<TArguments extends ReadonlyArray<any>, TReturn> = {
   /**
    * Returns the current implementation, or undefined for an unimplemented mock.
    */
-  getMockImplementation(): void | ((...args: TArguments) => TReturn),
+  getMockImplementation(): undefined | ((...args: TArguments) => TReturn),
   /**
    * Accepts a function that should be used as the implementation of the mock.
    * The mock itself will still record all calls that go into and instances
@@ -938,6 +938,12 @@ type JestObjectType = {
    * setInterval(), and setImmediate()).
    */
   runAllTimers(): void,
+  // MODIFIED: Added the async timer methods and advanceTimersToNextTimer from Jest 29.5.
+  /**
+   * Asynchronous equivalent of `runAllTimers`. It also yields to the event
+   * loop, so scheduled promise callbacks run before the timers.
+   */
+  runAllTimersAsync(): Promise<void>,
   /**
    * Exhausts all tasks queued by setImmediate().
    */
@@ -948,11 +954,32 @@ type JestObjectType = {
    */
   advanceTimersByTime(msToRun: number): void,
   /**
+   * Asynchronous equivalent of `advanceTimersByTime`. It also yields to the
+   * event loop, so scheduled promise callbacks run before the timers.
+   */
+  advanceTimersByTimeAsync(msToRun: number): Promise<void>,
+  /**
+   * Advances all timers by the needed milliseconds so that only the next
+   * timeouts/intervals will run. Optionally, steps can be given to run that
+   * many next timeouts/intervals.
+   */
+  advanceTimersToNextTimer(steps?: number): void,
+  /**
+   * Asynchronous equivalent of `advanceTimersToNextTimer`. It also yields to
+   * the event loop, so scheduled promise callbacks run before the timers.
+   */
+  advanceTimersToNextTimerAsync(steps?: number): Promise<void>,
+  /**
    * Executes only the macro-tasks that are currently pending (i.e., only the
    * tasks that have been queued by setTimeout() or setInterval() up to this
    * point)
    */
   runOnlyPendingTimers(): void,
+  /**
+   * Asynchronous equivalent of `runOnlyPendingTimers`. It also yields to the
+   * event loop, so scheduled promise callbacks run before the timers.
+   */
+  runOnlyPendingTimersAsync(): Promise<void>,
   /**
    * Explicitly supplies the mock object that the module system should return
    * for the specified module. Note: It is recommended to use jest.mock()
@@ -1001,22 +1028,22 @@ type JestDoneFn = {
 
 /** Runs this function after every test inside this context */
 declare function afterEach(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** Runs this function before every test inside this context */
 declare function beforeEach(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** Runs this function after all tests have finished inside this context */
 declare function afterAll(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** Runs this function before any tests have started inside this context */
 declare function beforeAll(
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 
@@ -1148,7 +1175,7 @@ declare var it: {
 
 declare function fit(
   name: JestTestName,
-  fn: (done: JestDoneFn) => ?Promise<unknown>,
+  fn: (done: JestDoneFn) => void | Promise<unknown>,
   timeout?: number,
 ): void;
 /** An individual test unit */

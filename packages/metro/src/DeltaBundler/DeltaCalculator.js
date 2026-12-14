@@ -12,6 +12,7 @@
 import type {DeltaResult, Options} from './types';
 import type {ChangeEvent} from 'metro-file-map';
 
+import {deriveVirtualModulePath} from '../lib/modulePath';
 import {Graph} from './Graph';
 import debugModule from 'debug';
 import crypto from 'node:crypto';
@@ -29,6 +30,15 @@ const debug = debugModule('Metro:DeltaCalculator');
 const changeEventIds: WeakMap<ChangeEvent, string> = new WeakMap();
 
 /**
+ * Returns the modules that a change event invalidates other than by naming
+ * them, e.g. those whose dependencies may now resolve differently, by the path
+ * each resolves from.
+ */
+export type GetInvalidatedModules = (
+  changeEvent: ChangeEvent,
+) => ?Iterable<string>;
+
+/**
  * This class is in charge of calculating the delta of changed modules that
  * happen between calls. To do so, it subscribes to file changes, so it can
  * traverse the files that have been changed between calls and avoid having to
@@ -43,6 +53,11 @@ export default class DeltaCalculator<T> extends EventEmitter {
   _modifiedFiles: Set<string> = new Set();
   _addedFiles: Set<string> = new Set();
   _requiresReset: boolean = false;
+  readonly #getInvalidatedModules: ?GetInvalidatedModules;
+  // What `#getInvalidatedModules` has returned since the last build. These
+  // don't go through the file transitions, so an invalidation never undoes a
+  // deletion, including one restored after a failed build.
+  #invalidatedModules: Set<string> = new Set();
 
   _graph: Graph<T>;
 
@@ -50,11 +65,13 @@ export default class DeltaCalculator<T> extends EventEmitter {
     entryPoints: ReadonlySet<string>,
     changeEventSource: EventEmitter,
     options: Options<T>,
+    unstable_getInvalidatedModules?: ?GetInvalidatedModules,
   ) {
     super();
 
     this._options = options;
     this._changeEventSource = changeEventSource;
+    this.#getInvalidatedModules = unstable_getInvalidatedModules;
 
     this._graph = new Graph({
       entryPoints,
@@ -83,6 +100,7 @@ export default class DeltaCalculator<T> extends EventEmitter {
     this._modifiedFiles = new Set();
     this._deletedFiles = new Set();
     this._addedFiles = new Set();
+    this.#invalidatedModules = new Set();
   }
 
   /**
@@ -100,7 +118,8 @@ export default class DeltaCalculator<T> extends EventEmitter {
     debug('Calculating delta (reset: %s, shallow: %s)', reset, shallow);
     // If there is already a build in progress, wait until it finish to start
     // processing a new one (delta server doesn't support concurrent builds).
-    if (this._currentBuildPromise) {
+    // Another request waiting on the same build may start the next one first.
+    while (this._currentBuildPromise) {
       await this._currentBuildPromise;
     }
 
@@ -115,18 +134,27 @@ export default class DeltaCalculator<T> extends EventEmitter {
     this._addedFiles = new Set();
     const requiresReset = this._requiresReset;
     this._requiresReset = false;
+    const invalidatedModules = this.#invalidatedModules;
+    this.#invalidatedModules = new Set();
 
+    const markModified = (file: string) => {
+      if (!addedFiles.has(file) && !deletedFiles.has(file)) {
+        modifiedFiles.add(file);
+      }
+    };
     // Revisit all files if changes require a graph reset - resolutions may be
     // invalidated but we don't yet know which. This should be optimized in the
     // future.
     if (requiresReset) {
-      const markModified = (file: string) => {
-        if (!addedFiles.has(file) && !deletedFiles.has(file)) {
-          modifiedFiles.add(file);
-        }
-      };
       this._graph.dependencies.forEach((_, key) => markModified(key));
       this._graph.entryPoints.forEach(markModified);
+    }
+    // Revisit the modules that changes invalidated without naming them, e.g.
+    // the importer of `foo` once there is a `foo.ios.js`.
+    for (const sourcePath of invalidatedModules) {
+      markModified(sourcePath);
+      // A virtual module resolves from its virtual path.
+      markModified(deriveVirtualModulePath(sourcePath));
     }
 
     // Concurrent requests should reuse the same bundling process. To do so,
@@ -238,6 +266,13 @@ export default class DeltaCalculator<T> extends EventEmitter {
 
   _handleMultipleFileChanges = (changeEvent: ChangeEvent) => {
     const {changes, logger, rootDir} = changeEvent;
+
+    const invalidatedModules = this.#getInvalidatedModules?.(changeEvent);
+    if (invalidatedModules != null) {
+      for (const sourcePath of invalidatedModules) {
+        this.#invalidatedModules.add(sourcePath);
+      }
+    }
 
     for (const [canonicalPath, metadata] of changes.addedFiles) {
       debug('Handling add: %s', canonicalPath);

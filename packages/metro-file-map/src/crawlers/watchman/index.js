@@ -20,8 +20,10 @@ import type {
 } from '../../flow-types';
 import type {WatchmanQueryResponse, WatchmanWatchResponse} from 'fb-watchman';
 
+import hasIncludedExtension from '../../lib/hasIncludedExtension';
 import normalizePathSeparatorsToPosix from '../../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../../lib/normalizePathSeparatorsToSystem';
+import relativePathWithin from '../../lib/relativePathWithin';
 import {RootPathUtils} from '../../lib/RootPathUtils';
 import {planQuery} from './planQuery';
 import watchman from 'fb-watchman';
@@ -48,6 +50,8 @@ function makeWatchmanError(error: Error): Error {
 
 export default async function watchmanCrawl({
   abortSignal,
+  additionalBasenames = [],
+  additionalFiles = [],
   computeSha1,
   extensions,
   ignore,
@@ -67,6 +71,10 @@ export default async function watchmanCrawl({
   perfLogger?.point('watchmanCrawl_start');
 
   const newClocks = new Map<Path, WatchmanClockSpec>();
+
+  // Listed files under a crawled root, by watch root, as posix paths relative
+  // to the watch root.
+  const additionalFilesByWatchRoot = new Map<string, Set<string>>();
 
   let clientError;
   client.on('error', error => {
@@ -117,7 +125,6 @@ export default async function watchmanCrawl({
       // $FlowFixMe[incompatible-type]
       return response;
     } finally {
-      // $FlowFixMe[incompatible-type] clearInterval / clearTimeout are interchangeable
       clearInterval(intervalOrTimeoutId);
       if (didLogWatchmanWaitMessage) {
         onStatus({
@@ -142,6 +149,20 @@ export default async function watchmanCrawl({
           root,
         );
         perfLogger?.point(`watchmanCrawl/watchProject_${index}_end`);
+        for (const filePath of additionalFiles) {
+          const relativePath = relativePathWithin(root, filePath);
+          if (relativePath != null) {
+            let watchRootFiles = additionalFilesByWatchRoot.get(response.watch);
+            if (watchRootFiles == null) {
+              watchRootFiles = new Set();
+              additionalFilesByWatchRoot.set(response.watch, watchRootFiles);
+            }
+            watchRootFiles.add(
+              (response.relative_path ? response.relative_path + '/' : '') +
+                normalizePathSeparatorsToPosix(relativePath),
+            );
+          }
+        }
         const existing = watchmanRoots.get(response.watch);
         // A root can only be filtered if it was never seen with a
         // relative_path before.
@@ -204,6 +225,10 @@ export default async function watchmanCrawl({
           const {query, queryGenerator} = planQuery({
             since,
             extensions,
+            additionalBasenames,
+            additionalFiles: [
+              ...(additionalFilesByWatchRoot.get(posixSeparatedRoot) ?? []),
+            ],
             directoryFilters,
             includeSha1: computeSha1,
             includeSymlinks,
@@ -288,8 +313,11 @@ export default async function watchmanCrawl({
   perfLogger?.point('watchmanCrawl/processResults_start');
 
   const freshFileData: FileData = new Map();
+  const extensionSet = new Set(extensions);
+  const additionalBasenameSet = new Set(additionalBasenames);
 
   for (const [watchRoot, response] of results) {
+    const watchRootFiles = additionalFilesByWatchRoot.get(watchRoot);
     const fsRoot = normalizePathSeparatorsToSystem(watchRoot);
     const relativeFsRoot = pathUtils.absoluteToNormal(fsRoot);
     newClocks.set(
@@ -301,6 +329,19 @@ export default async function watchmanCrawl({
     );
 
     for (const fileData of response.files) {
+      // The query asks Watchman for regular files by the last segment of each
+      // extension (see planQuery), so keep only listed files and those with a
+      // listed extension or basename.
+      const basename = fileData.name.slice(fileData.name.lastIndexOf('/') + 1);
+      if (
+        fileData.exists &&
+        fileData.type !== 'l' &&
+        !hasIncludedExtension(extensionSet, basename) &&
+        !additionalBasenameSet.has(basename) &&
+        watchRootFiles?.has(fileData.name) !== true
+      ) {
+        continue;
+      }
       const filePath =
         fsRoot + path.sep + normalizePathSeparatorsToSystem(fileData.name);
       const relativeFilePath = pathUtils.absoluteToNormal(filePath);

@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -27,11 +28,14 @@ beforeAll(async () => {
   });
 });
 
-async function buildAndExecRamBundle(entry: string): mixed {
+async function buildAndExecRamBundle(entry: string): Promise<unknown> {
   const bundlePath = path.join(os.tmpdir(), `rambundle-${Date.now()}.js`);
   try {
     await Metro.runBuild(config, {
       entry,
+      // RunBuildOptions['output'] assumes a plain bundle, not a RAM bundle.
+      // $FlowFixMe[incompatible-type]
+      // $FlowFixMe[incompatible-exact]
       output: ramBundleOutput,
       out: bundlePath,
     });
@@ -39,8 +43,8 @@ async function buildAndExecRamBundle(entry: string): mixed {
     const bundleBuffer = fs.readFileSync(bundlePath);
     const parser = new RamBundleParser(bundleBuffer);
 
-    const context = vm.createContext({
-      nativeRequire(id) {
+    const context: vm$Context = vm.createContext({
+      nativeRequire(id: number) {
         vm.runInContext(parser.getModule(id), context);
       },
     });

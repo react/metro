@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {CrawlWatcher} from '../crawlers/node';
 import type {
   Crawler,
   CrawlerOptions,
@@ -17,6 +18,7 @@ import type {
   FileMetadata,
   WatcherBackendChangeEvent,
 } from '../flow-types';
+import type {WatcherOptions} from '../Watcher';
 
 import TreeFS from '../lib/TreeFS';
 import {Watcher} from '../Watcher';
@@ -24,42 +26,65 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const mockWatchmanCrawl = jest.fn<[CrawlerOptions], Promise<CrawlResult>>();
-const mockNodeCrawl = jest.fn<[CrawlerOptions], Promise<CrawlResult>>();
+const mockNodeCrawl = jest.fn<
+  [CrawlerOptions] | [CrawlerOptions, ReadonlyArray<?CrawlWatcher>],
+  Promise<CrawlResult>,
+>();
 jest.mock(
   '../crawlers/watchman',
   () => (options: CrawlerOptions) => mockWatchmanCrawl(options),
 );
 jest.mock(
   '../crawlers/node',
-  () => (options: CrawlerOptions) => mockNodeCrawl(options),
+  () =>
+    (options: CrawlerOptions, crawlWatchers?: ?ReadonlyArray<?CrawlWatcher>) =>
+      crawlWatchers != null
+        ? mockNodeCrawl(options, crawlWatchers)
+        : mockNodeCrawl(options),
 );
 
 type MockBackend = {
-  kind: 'native' | 'watchman',
+  kind: 'fallback' | 'native' | 'watchman',
   root: string,
   clocks: ?Map<string, string>,
+  crawlFed: boolean,
+  crawledDirectories: Array<string>,
   emit: (event: WatcherBackendChangeEvent) => void,
-  isWatching: () => boolean,
 };
 const mockStartedBackends: Array<MockBackend> = [];
-const mockStartWatching = jest.fn<[string], Promise<void>>();
-const mockStopWatching = jest.fn<[string], Promise<void>>();
 let mockNativeLiveOnStart = true;
+let mockNativeSupported = true;
 function mockBackendClass(kind: MockBackend['kind']) {
   return class {
+    readonly root: string;
     #root: string;
     #clocks: ?Map<string, string>;
+    #crawlFed: boolean;
+    #crawledDirectories: Array<string> = [];
     #listener: ?(event: WatcherBackendChangeEvent) => void;
-    #isWatching: boolean = false;
     static isSupported(): boolean {
-      return true;
+      return kind !== 'native' || mockNativeSupported;
     }
     static isLiveOnStart(): boolean {
       return kind !== 'native' || mockNativeLiveOnStart;
     }
-    constructor(root: string, opts: {clocks?: ?Map<string, string>, ...}) {
+    constructor(
+      root: string,
+      opts: {clocks?: ?Map<string, string>, crawlFed?: boolean, ...},
+    ) {
+      this.root = root;
       this.#root = root;
       this.#clocks = opts.clocks;
+      this.#crawlFed = opts.crawlFed === true;
+    }
+    getCrawlWatcher(): CrawlWatcher {
+      return {
+        onDirectory: dir => {
+          this.#crawledDirectories.push(dir);
+        },
+        onSkippedDirectory: async () => {},
+        onSymlink: () => {},
+      };
     }
     onFileEvent(listener: (event: WatcherBackendChangeEvent) => void) {
       this.#listener = listener;
@@ -69,17 +94,12 @@ function mockBackendClass(kind: MockBackend['kind']) {
         kind,
         root: this.#root,
         clocks: this.#clocks,
+        crawlFed: this.#crawlFed,
+        crawledDirectories: this.#crawledDirectories,
         emit: event => this.#listener?.(event),
-        isWatching: () => this.#isWatching,
       });
-      await mockStartWatching(this.#root);
-      this.#isWatching = true;
     }
-    async stopWatching() {
-      this.#isWatching = false;
-      this.#listener = null;
-      await mockStopWatching(this.#root);
-    }
+    async stopWatching() {}
     getPauseReason(): ?string {
       return null;
     }
@@ -92,6 +112,10 @@ jest.mock('../watchers/NativeWatcher', () => ({
 jest.mock('../watchers/WatchmanWatcher', () => ({
   __esModule: true,
   default: mockBackendClass('watchman'),
+}));
+jest.mock('../watchers/FallbackWatcher', () => ({
+  __esModule: true,
+  default: mockBackendClass('fallback'),
 }));
 
 const rootDir = path.join(path.sep, 'project');
@@ -117,14 +141,15 @@ const rejectWith =
     throw new Error(message);
   };
 
-function createWatcher(
+function watcherOptions(
   useWatchman: boolean,
   crawl?: ?Crawler,
   watch: boolean = false,
-  roots: ReadonlyArray<string> = [rootDir],
-): Watcher {
-  return new Watcher({
+): WatcherOptions {
+  return {
     abortSignal: new AbortController().signal,
+    additionalBasenames: [],
+    additionalFiles: [],
     computeSha1: false,
     console: global.console,
     crawl,
@@ -134,178 +159,45 @@ function createWatcher(
     ignoreForCrawl: () => false,
     ignorePatternForWatch: /^$/,
     perfLogger: null,
-    previousState: {
-      clocks: new Map(),
-      fileSystem: new TreeFS({
-        processFile: () => {
-          throw new Error('not implemented');
-        },
-        rootDir,
-      }),
-    },
     rootDir,
-    roots,
+    roots: [rootDir],
     useWatchman,
     watch,
     watchmanDeferStates: [],
-  });
+  };
+}
+
+function createWatcher(
+  useWatchman: boolean,
+  crawl?: ?Crawler,
+  watch: boolean = false,
+): Watcher {
+  return new Watcher(watcherOptions(useWatchman, crawl, watch));
+}
+
+function emptyState(): CrawlerOptions['previousState'] {
+  return {
+    clocks: new Map(),
+    fileSystem: new TreeFS({
+      processFile: () => {
+        throw new Error('not implemented');
+      },
+      rootDir,
+    }),
+  };
 }
 
 beforeEach(() => {
   mockStartedBackends.length = 0;
   mockNativeLiveOnStart = true;
+  mockNativeSupported = true;
   mockWatchmanCrawl.mockReset();
   mockNodeCrawl.mockReset();
-  mockStartWatching.mockReset();
-  mockStartWatching.mockImplementation(async () => {});
-  mockStopWatching.mockReset();
-  mockStopWatching.mockImplementation(async () => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
-  jest.clearAllTimers();
   jest.restoreAllMocks();
-});
-
-describe('Watcher startup cleanup', () => {
-  test('rejects with the startup error and closes the backend', async () => {
-    const error = new Error('Cannot start watcher');
-    mockStartWatching.mockImplementation(async () => {
-      throw error;
-    });
-
-    await expect(createWatcher(false, null, true).crawl()).rejects.toBe(error);
-
-    expect(mockStopWatching).toHaveBeenCalledWith(rootDir);
-    expect(jest.getTimerCount()).toBe(0);
-  });
-
-  test('closes a timed-out backend, including a late startup completion', async () => {
-    let finishStart = () => {};
-    mockStartWatching.mockImplementation(
-      () => new Promise(resolve => (finishStart = resolve)),
-    );
-    const watcher = createWatcher(false, null, true);
-    const starting = watcher.crawl();
-    const rejected = expect(starting).rejects.toThrow(
-      'Failed to start watch mode.',
-    );
-
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(240000);
-    await rejected;
-    expect(mockStopWatching).toHaveBeenCalledWith(rootDir);
-
-    finishStart();
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(0);
-    expect(mockStartedBackends[0].isWatching()).toBe(false);
-    expect(jest.getTimerCount()).toBe(0);
-  });
-
-  test('lets a slow backend finish before the existing deadline', async () => {
-    let finishStart = () => {};
-    mockStartWatching.mockImplementation(
-      () => new Promise(resolve => (finishStart = resolve)),
-    );
-    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
-    const watcher = createWatcher(false, null, true);
-    const starting = watcher.crawl();
-
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(239999);
-    expect(mockStopWatching).not.toHaveBeenCalled();
-    finishStart();
-    await expect(starting).resolves.toEqual(crawlResult([]));
-    expect(mockStartedBackends[0].isWatching()).toBe(true);
-    expect(jest.getTimerCount()).toBe(0);
-    await watcher.close();
-  });
-
-  test('closes successful roots when another root fails to start', async () => {
-    const secondRoot = path.join(rootDir, 'second');
-    const error = new Error('Second watcher failed');
-    mockStartWatching.mockImplementation(async root => {
-      if (root === secondRoot) {
-        throw error;
-      }
-    });
-
-    await expect(
-      createWatcher(false, null, true, [rootDir, secondRoot]).crawl(),
-    ).rejects.toBe(error);
-
-    expect(mockStartedBackends.every(backend => !backend.isWatching())).toBe(
-      true,
-    );
-    expect(jest.getTimerCount()).toBe(0);
-  });
-
-  test('cancels other pending roots after one fails', async () => {
-    const secondRoot = path.join(rootDir, 'second');
-    const error = new Error('First watcher failed');
-    let finishStart = () => {};
-    mockStartWatching.mockImplementation(async root => {
-      if (root === rootDir) {
-        throw error;
-      }
-      await new Promise(resolve => (finishStart = resolve));
-    });
-
-    await expect(
-      createWatcher(false, null, true, [rootDir, secondRoot]).crawl(),
-    ).rejects.toBe(error);
-    expect(mockStopWatching).toHaveBeenCalledWith(secondRoot);
-    finishStart();
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(0);
-    expect(mockStartedBackends.every(backend => !backend.isWatching())).toBe(
-      true,
-    );
-    expect(jest.getTimerCount()).toBe(0);
-  });
-
-  test('close waits for a pending backend to stop', async () => {
-    let finishStart = () => {};
-    let finishStop = () => {};
-    const stopping = new Promise<void>(resolve => (finishStop = resolve));
-    mockStartWatching.mockImplementation(
-      () => new Promise(resolve => (finishStart = resolve)),
-    );
-    mockStopWatching.mockImplementation(() => stopping);
-    const watcher = createWatcher(false, null, true);
-    const rejected = expect(watcher.crawl()).rejects.toThrow('Watcher closed');
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(0);
-    let closed = false;
-    const closing = watcher.close().then(() => {
-      closed = true;
-    });
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(0);
-    expect(closed).toBe(false);
-    finishStop();
-    await closing;
-    await rejected;
-    finishStart();
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
-    await jest.advanceTimersByTimeAsync(0);
-    expect(mockStartedBackends[0].isWatching()).toBe(false);
-  });
-
-  test('keeps the startup error when cleanup also fails', async () => {
-    const error = new Error('Cannot start watcher');
-    mockStartWatching.mockImplementation(async () => {
-      throw error;
-    });
-    mockStopWatching.mockImplementation(async () => {
-      throw new Error('Cannot stop watcher');
-    });
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-
-    await expect(createWatcher(false, null, true).crawl()).rejects.toBe(error);
-  });
 });
 
 describe('Watcher crawl fallback', () => {
@@ -313,7 +205,7 @@ describe('Watcher crawl fallback', () => {
     const canonicalPath = path.join('src', 'index.js');
     mockNodeCrawl.mockImplementation(async () => crawlResult([canonicalPath]));
 
-    const result = await createWatcher(false).crawl();
+    const result = await createWatcher(false).crawl(emptyState());
 
     expect([...result.changedFiles.keys()]).toEqual([canonicalPath]);
     expect(mockNodeCrawl).toHaveBeenCalledTimes(1);
@@ -323,7 +215,7 @@ describe('Watcher crawl fallback', () => {
   test('a failing node crawler propagates, with no retry', async () => {
     mockNodeCrawl.mockImplementation(rejectWith('node crawl failed'));
 
-    await expect(createWatcher(false).crawl()).rejects.toThrow(
+    await expect(createWatcher(false).crawl(emptyState())).rejects.toThrow(
       'node crawl failed',
     );
     // The retry exists for Watchman only - retrying node with node is pointless.
@@ -336,7 +228,7 @@ describe('Watcher crawl fallback', () => {
       crawlResult([canonicalPath]),
     );
 
-    const result = await createWatcher(true).crawl();
+    const result = await createWatcher(true).crawl(emptyState());
 
     expect([...result.changedFiles.keys()]).toEqual([canonicalPath]);
     expect(mockWatchmanCrawl).toHaveBeenCalledTimes(1);
@@ -348,7 +240,7 @@ describe('Watcher crawl fallback', () => {
     mockWatchmanCrawl.mockImplementation(rejectWith('watchman unavailable'));
     mockNodeCrawl.mockImplementation(async () => crawlResult([canonicalPath]));
 
-    const result = await createWatcher(true).crawl();
+    const result = await createWatcher(true).crawl(emptyState());
 
     expect([...result.changedFiles.keys()]).toEqual([canonicalPath]);
     expect(mockNodeCrawl).toHaveBeenCalledTimes(1);
@@ -360,7 +252,7 @@ describe('Watcher crawl fallback', () => {
     mockNodeCrawl.mockImplementation(rejectWith('node crawl failed'));
 
     const thrown = await createWatcher(true)
-      .crawl()
+      .crawl(emptyState())
       .then(
         () => null,
         (error: Error) => error,
@@ -375,7 +267,7 @@ describe('Watcher crawl fallback', () => {
     mockWatchmanCrawl.mockImplementation(rejectWith('watchman unavailable'));
     mockNodeCrawl.mockImplementation(async () => crawlResult([]));
 
-    await createWatcher(true).crawl();
+    await createWatcher(true).crawl(emptyState());
 
     expect(mockNodeCrawl.mock.calls[0][0]).toBe(
       mockWatchmanCrawl.mock.calls[0][0],
@@ -395,7 +287,7 @@ describe('Watcher backend choice in watch mode', () => {
     mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
     const watcher = createWatcher(true, null, true);
 
-    await watcher.crawl();
+    await watcher.crawl(emptyState());
     expect(mockStartedBackends).toEqual([]);
 
     await watcher.watch(() => {});
@@ -406,7 +298,7 @@ describe('Watcher backend choice in watch mode', () => {
     mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
     const watcher = createWatcher(true, null, true);
 
-    await watcher.crawl();
+    await watcher.crawl(emptyState());
     await watcher.watch(() => {}, new Map([['', 'c:crawl-clock:1']]));
     const addedRoot = path.join(path.sep, 'other');
     await watcher.watchRoot(addedRoot);
@@ -429,7 +321,7 @@ describe('Watcher backend choice in watch mode', () => {
     });
     const watcher = createWatcher(true, null, true);
 
-    await watcher.crawl();
+    await watcher.crawl(emptyState());
     const onChange = jest.fn<[WatcherBackendChangeEvent], void>();
     await watcher.watch(onChange);
 
@@ -488,7 +380,7 @@ describe('Watcher with a backend that is not live on start', () => {
     const watcher = createWatcher(false, null, true);
     const warn = jest.spyOn(console, 'warn');
 
-    await watcher.crawl();
+    await watcher.crawl(emptyState());
 
     // The first health check went unreported, the second was reported.
     expect(writesBeforeCrawl).toBe(2);
@@ -508,8 +400,7 @@ describe('Watcher with a backend that is not live on start', () => {
     const watcher = createWatcher(false, null, true);
     const warn = jest.spyOn(console, 'warn');
 
-    const crawled = watcher.crawl();
-    // $FlowFixMe[prop-missing] - in Jest 29.5+, missing from flow-typed's defs
+    const crawled = watcher.crawl(emptyState());
     await jest.advanceTimersByTimeAsync(11000);
     await crawled;
 
@@ -524,7 +415,7 @@ describe('Watcher with a backend that is not live on start', () => {
   test('confirms the watch of a root added later', async () => {
     mockNodeCrawl.mockImplementation(async () => crawlResult([]));
     const watcher = createWatcher(false, null, true);
-    await watcher.crawl();
+    await watcher.crawl(emptyState());
     await watcher.watch(() => {});
     writtenFiles = [];
 
@@ -534,14 +425,85 @@ describe('Watcher with a backend that is not live on start', () => {
     expect(writtenFiles.map(f => path.dirname(f))).toEqual([addedRoot]);
   });
 
+  test('prepareCrawl() starts and confirms the watch, which the crawl then uses', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+
+    await watcher.prepareCrawl();
+
+    expect(mockStartedBackends.map(b => b.root)).toEqual([rootDir]);
+    expect(writtenFiles.map(f => path.dirname(f))).toEqual([rootDir]);
+    expect(mockNodeCrawl).not.toHaveBeenCalled();
+
+    await watcher.crawl(emptyState());
+
+    // Neither started nor confirmed again
+    expect(mockStartedBackends).toHaveLength(1);
+    expect(writtenFiles).toHaveLength(1);
+    expect(mockNodeCrawl).toHaveBeenCalledTimes(1);
+  });
+
   test('a backend that is live on start is not checked', async () => {
     mockNativeLiveOnStart = true;
     mockNodeCrawl.mockImplementation(async () => crawlResult([]));
     const watcher = createWatcher(false, null, true);
 
-    await watcher.crawl();
+    await watcher.crawl(emptyState());
 
     expect(writtenFiles).toEqual([]);
+  });
+});
+
+describe('Watcher with FallbackWatcher and the node crawler', () => {
+  beforeEach(() => {
+    mockNativeSupported = false;
+  });
+
+  test('watches what the crawl lists, instead of walking the roots', async () => {
+    const src = path.join(rootDir, 'src');
+    mockNodeCrawl.mockImplementation(async (options, crawlWatchers) => {
+      // Started, and watching the root, before the crawl
+      expect(mockStartedBackends.map(b => [b.kind, b.crawlFed])).toEqual([
+        ['fallback', true],
+      ]);
+      expect(crawlWatchers).toHaveLength(1);
+      crawlWatchers?.[0]?.onDirectory(src);
+      return crawlResult([]);
+    });
+    const watcher = createWatcher(false, null, true);
+
+    await watcher.crawl(emptyState());
+
+    expect(mockStartedBackends[0].crawledDirectories).toEqual([src]);
+  });
+
+  test('a scoped recrawl is not reported to the watcher', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    await watcher.crawl(emptyState());
+    mockNodeCrawl.mockClear();
+
+    await watcher.recrawl(
+      'src',
+      new TreeFS({
+        processFile: () => {
+          throw new Error('not implemented');
+        },
+        rootDir,
+      }),
+    );
+
+    expect(mockNodeCrawl.mock.calls).toEqual([[expect.any(Object)]]);
+  });
+
+  test('with a custom crawler, the watcher walks the roots itself', async () => {
+    const watcher = createWatcher(false, async () => crawlResult([]), true);
+
+    await watcher.crawl(emptyState());
+
+    expect(mockStartedBackends.map(b => [b.kind, b.crawlFed])).toEqual([
+      ['fallback', false],
+    ]);
   });
 });
 
@@ -557,7 +519,7 @@ describe('Watcher crawl option', () => {
     const result = await createWatcher(
       true,
       stubCrawler([canonicalPath]),
-    ).crawl();
+    ).crawl(emptyState());
 
     expect([...result.changedFiles.keys()]).toEqual([canonicalPath]);
     expect(mockWatchmanCrawl).not.toHaveBeenCalled();
@@ -569,7 +531,7 @@ describe('Watcher crawl option', () => {
       stubCrawler([]),
     );
 
-    await createWatcher(true, crawl).crawl();
+    await createWatcher(true, crawl).crawl(emptyState());
 
     const options = crawl.mock.calls[0][0];
     expect(options).toMatchObject({
@@ -584,37 +546,50 @@ describe('Watcher crawl option', () => {
     expect(options.previousState.fileSystem).toBeDefined();
   });
 
-  test('is also used for a scoped recrawl, and receives its subpath', async () => {
-    const crawl = jest.fn<[CrawlerOptions], Promise<CrawlResult>>(
-      stubCrawler([]),
-    );
-    const fileSystem = new TreeFS({
-      processFile: () => {
-        throw new Error('not implemented');
-      },
-      rootDir,
-    });
+  test.each([
+    ['posix', '/project', 'src/nested', '/project/src/nested'],
+    ['posix', '/project', '../store/lib', '/store/lib'],
+    ['win32', 'C:\\project', 'src\\nested', 'C:\\project\\src\\nested'],
+    // A directory on another drive
+    ['win32', 'C:\\project', '..\\..\\D:\\store\\lib', 'D:\\store\\lib'],
+  ])(
+    'is also used for a scoped recrawl (%s, root %s), of subpath %s at %s',
+    async (platform, root, subpath, absolutePath) => {
+      jest.resetModules();
+      jest.doMock('node:path', () => {
+        const actualPath = jest.requireActual<{
+          posix: unknown,
+          win32: unknown,
+        }>('node:path');
+        return platform === 'win32' ? actualPath.win32 : actualPath.posix;
+      });
+      const {Watcher: PlatformWatcher} = require('../Watcher');
+      const crawl = jest.fn<[CrawlerOptions], Promise<CrawlResult>>(
+        stubCrawler([]),
+      );
 
-    await createWatcher(true, crawl).recrawl(
-      path.join('src', 'nested'),
-      fileSystem,
-    );
+      await new PlatformWatcher({
+        ...watcherOptions(true, crawl),
+        rootDir: root,
+        roots: [root],
+      }).recrawl(subpath, emptyState().fileSystem);
 
-    expect(crawl).toHaveBeenCalledTimes(1);
-    expect(crawl.mock.calls[0][0]).toMatchObject({
-      roots: [path.join(rootDir, 'src', 'nested')],
-      subpath: path.join('src', 'nested'),
-    });
-  });
+      expect(crawl).toHaveBeenCalledTimes(1);
+      expect(crawl.mock.calls[0][0]).toMatchObject({
+        roots: [absolutePath],
+        subpath,
+      });
+    },
+  );
 
   test('failures are fatal, with no fallback to the node crawler', async () => {
     // Falling back would silently crawl the real filesystem, which is exactly
     // what a supplied crawler exists to avoid.
     const crawl: Crawler = rejectWith('crawler exploded');
 
-    await expect(createWatcher(true, crawl).crawl()).rejects.toThrow(
-      'crawler exploded',
-    );
+    await expect(
+      createWatcher(true, crawl).crawl(emptyState()),
+    ).rejects.toThrow('crawler exploded');
     expect(mockNodeCrawl).not.toHaveBeenCalled();
   });
 });

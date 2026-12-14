@@ -11,7 +11,9 @@
 
 import type {WatcherIncludedFiles} from '../../flow-types';
 
-import {isIncluded} from '../common';
+import {getWatchRoot, isIncluded} from '../common';
+import fs from 'node:fs';
+import os from 'node:os';
 import {join} from 'node:path';
 
 describe('isIncluded', () => {
@@ -19,6 +21,7 @@ describe('isIncluded', () => {
     extensions: new Set(['js', 'json', 'env', 'local', 'd.ts']),
     basenames: new Set(['package.json', 'BUCK']),
     basenamePrefixes: ['.metro-health-check'],
+    paths: new Set([join('app', '.env.development')]),
   };
 
   test.each([
@@ -39,6 +42,10 @@ describe('isIncluded', () => {
     [join('src', 'types.d.ts'), true],
     ['.envrc', false],
     [join('src', 'index.js.map'), false],
+    [join('app', '.env.development'), true],
+    ['.env.development', false],
+    [join('app', 'nested', '.env.development'), false],
+    [join('app', '.env.production'), false],
   ])('regular file %s -> %s', (relativePath, expected) => {
     expect(isIncluded('f', included, relativePath)).toBe(expected);
   });
@@ -52,5 +59,19 @@ describe('isIncluded', () => {
 
   test('null included files include every regular file', () => {
     expect(isIncluded('f', null, join('src', 'foo.ts'))).toBe(true);
+  });
+});
+
+describe('getWatchRoot', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('skips expansion for Windows paths without ~', () => {
+    jest.spyOn(os, 'platform').mockReturnValue('win32');
+    const realpath = jest.spyOn(fs.realpathSync, 'native');
+    const root = 'C:\\workspace\\linked-project';
+    expect(getWatchRoot(root)).toBe(root);
+    expect(realpath).not.toHaveBeenCalled();
   });
 });

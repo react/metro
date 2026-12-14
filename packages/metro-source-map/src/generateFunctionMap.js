@@ -27,7 +27,6 @@ import type {
   Program as BabelNodeProgram,
   SourceLocation as BabelNodeSourceLocation,
 } from '@babel/types';
-import type {MetroBabelFileMetadata} from 'metro-babel-transformer';
 
 import B64Builder from './B64Builder';
 import {traverse} from '@babel/core';
@@ -36,6 +35,8 @@ import {
   isAssignmentExpression,
   isClassBody,
   isClassMethod,
+  isClassPrivateMethod,
+  isClassPrivateProperty,
   isClassProperty,
   isExportDefaultDeclaration,
   isIdentifier,
@@ -49,6 +50,7 @@ import {
   isObjectExpression,
   isObjectMethod,
   isObjectProperty,
+  isPrivateName,
   isProgram,
   isRegExpLiteral,
   isTemplateLiteral,
@@ -58,6 +60,13 @@ import {
 import invariant from 'invariant';
 import fsPath from 'node:path';
 import nullthrows from 'nullthrows';
+
+// The part of Babel file metadata this plugin writes, which
+// metro-babel-transformer reads back as `MetroBabelFileMetadata`.
+type FunctionMapFileMetadata = {
+  metro?: ?{functionMap?: ?FBSourceFunctionMap, ...},
+  ...
+};
 
 type Position = {
   line: number,
@@ -143,7 +152,7 @@ function functionMapBabelPlugin(): PluginObj<> {
       visitor.exit(programPath);
 
       // $FlowFixMe[incompatible-type] Babel `File` is not generically typed
-      const metroMetadata: MetroBabelFileMetadata = metadata;
+      const metroMetadata: FunctionMapFileMetadata = metadata;
 
       const functionMap = encoder.getResult();
 
@@ -259,7 +268,11 @@ function getNameForPath(path: NodePath<>): string {
   let kind: ?string;
 
   // Find or construct an AST node that names the current node.
-  if (isObjectMethod(node) || isClassMethod(node)) {
+  if (
+    isObjectMethod(node) ||
+    isClassMethod(node) ||
+    isClassPrivateMethod(node)
+  ) {
     // ({ foo() {} });
     id = node.key;
     if (node.kind !== 'method' && node.kind !== 'constructor') {
@@ -269,7 +282,11 @@ function getNameForPath(path: NodePath<>): string {
     // Also store the path to the property so we can find its context
     // (object/class) later and add _its_ name to the result.
     propertyPath = path;
-  } else if (isObjectProperty(parent) || isClassProperty(parent)) {
+  } else if (
+    isObjectProperty(parent) ||
+    isClassProperty(parent) ||
+    isClassPrivateProperty(parent)
+  ) {
     // ({ foo: function() {} });
     id = parent.key;
     // Also store the path to the property so we can find its context
@@ -454,6 +471,9 @@ function getNamePartsFromId(id: BabelNode): ReadonlyArray<string> {
 
   if (isImport(id)) {
     name = 'import';
+  } else if (isPrivateName(id)) {
+    // class C { #m() {} }
+    name = '#' + id.id.name;
   }
 
   if (name != null) {

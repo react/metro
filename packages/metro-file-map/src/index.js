@@ -78,6 +78,19 @@ export type {
 };
 
 export type InputOptions = Readonly<{
+  /**
+   * Basenames of regular files to include regardless of extension, such as
+   * `BUCK`.
+   */
+  additionalBasenames?: ReadonlyArray<string>,
+  /**
+   * Absolute paths of regular files to include whatever their extension, for
+   * inputs that an extension can't name without matching other files. Each
+   * must be spelled as a root is (with the same case, and through the same
+   * symlinks), and must not pass through a symlink below that root. Files
+   * outside every root are not crawled or watched.
+   */
+  additionalFiles?: ReadonlyArray<string>,
   computeSha1?: ?boolean,
   enableSymlinks?: ?boolean,
   extensions: ReadonlyArray<string>,
@@ -123,7 +136,7 @@ type InternalOptions = Readonly<{
 
 type IndexedPlugin = Readonly<{
   // $FlowFixMe[unclear-type] Plugin types cannot be known statically
-  plugin: FileMapPlugin<any, any>,
+  plugin: FileMapPlugin<any, any, unknown>,
   dataIdx: ?number,
 }>;
 type InternalEnqueuedEvent = Readonly<
@@ -148,7 +161,9 @@ export type {FileDataPluginOptions} from './plugins/FileDataPlugin';
 export type {DependencyPluginOptions} from './plugins/DependencyPlugin';
 export {DuplicateHasteCandidatesError} from './plugins/haste/DuplicateHasteCandidatesError';
 export {HasteConflictsError} from './plugins/haste/HasteConflictsError';
+export {default as getPluginChanges} from './lib/getPluginChanges';
 export {default as HastePlugin} from './plugins/HastePlugin';
+export type {HasteChanges} from './plugins/HastePlugin';
 
 export type {HasteMap} from './flow-types';
 export type {HealthCheckResult} from './Watcher';
@@ -172,7 +187,7 @@ export type {
 // This should be bumped whenever a code change to `metro-file-map` itself
 // would cause a change to the cache data structure and/or content (for a given
 // filesystem state and build parameters).
-const CACHE_BREAKER = '14';
+const CACHE_BREAKER = '16';
 
 const CHANGE_INTERVAL = 30;
 
@@ -284,6 +299,8 @@ export default class FileMap extends EventEmitter {
   readonly #crawler: ?Crawler;
   // Roots added by `addRoot`, mapped to the completion of each addition.
   readonly #dynamicRoots: Map<string, Promise<void>> = new Map();
+  // Roots added by `addRoot` whose files have been applied to the file system.
+  readonly #mappedDynamicRoots: Set<string> = new Set();
   #fileSystem: ?TreeFS;
   // Applies and emits watcher events waiting on the change interval. Set in
   // watch mode.
@@ -331,19 +348,19 @@ export default class FileMap extends EventEmitter {
     const pluginWorkers: Array<FileMapPluginWorker> = [];
     const pluginDataIndices = new Map<string, number>();
     const plugins = options.plugins ?? [];
+    const pluginNames = new Set<string>();
     for (const plugin of plugins) {
+      // Slots, persisted state and change summaries are all keyed by name
+      invariant(
+        !pluginNames.has(plugin.name),
+        'metro-file-map: Duplicate plugin name: %s',
+        plugin.name,
+      );
+      pluginNames.add(plugin.name);
       const maybeWorker = plugin.getWorker();
       const dataIdx = maybeWorker != null ? dataSlot++ : null;
       indexedPlugins.push({plugin, dataIdx});
       if (dataIdx != null) {
-        // Crawlers address plugin data by name, so names must be unique among
-        // plugins holding a slot - otherwise a crawler would silently write to
-        // the shadowed plugin's slot.
-        invariant(
-          !pluginDataIndices.has(plugin.name),
-          'metro-file-map: Duplicate plugin name: %s',
-          plugin.name,
-        );
         pluginDataIndices.set(plugin.name, dataIdx);
       }
       if (maybeWorker != null) {
@@ -353,6 +370,16 @@ export default class FileMap extends EventEmitter {
     this.#plugins = indexedPlugins;
 
     const buildParameters: BuildParameters = {
+      additionalBasenames: Array.from(
+        new Set(options.additionalBasenames),
+      ).sort(),
+      additionalFiles: Array.from(
+        new Set(
+          (options.additionalFiles ?? []).map(filePath =>
+            path.resolve(filePath),
+          ),
+        ),
+      ),
       cacheBreaker: CACHE_BREAKER,
       computeSha1: options.computeSha1 || false,
       enableSymlinks: options.enableSymlinks || false,
@@ -409,10 +436,12 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('build_start');
     if (!this.#buildPromise) {
       this.#buildPromise = (async () => {
-        let initialData: ?CacheData;
-        if (this.#options.resetCache !== true) {
-          initialData = await this.read();
-        }
+        // Creating and preparing the watcher doesn't depend on the cache, so
+        // it runs while the cache is read.
+        const [initialData] = await Promise.all([
+          this.#options.resetCache !== true ? this.read() : null,
+          this.#createWatcher().then(watcher => watcher.prepareCrawl()),
+        ]);
         if (!initialData) {
           debug('Not using a cache');
         } else {
@@ -451,6 +480,7 @@ export default class FileMap extends EventEmitter {
                 rootDir,
               })
             : new TreeFS({processFile, rootDir});
+        fileSystem.setRoots(this.#options.roots);
         this.#startupPerfLogger?.point('constructFileSystem_end');
 
         const plugins = this.#plugins;
@@ -557,7 +587,8 @@ export default class FileMap extends EventEmitter {
         }
 
         // Update `fileSystem` and plugins based on the file delta.
-        const actualChanges = await this.#applyFileDelta(
+        // The initial build emits nothing, so plugin summaries are unused
+        const {changeAggregator: actualChanges} = await this.#applyFileDelta(
           fileSystem,
           plugins,
           fileDelta,
@@ -685,18 +716,24 @@ export default class FileMap extends EventEmitter {
       // end() may have been called during the crawl or while applying it.
       const abortSignal = this.#crawlerAbortController.signal;
       abortSignal.throwIfAborted();
-      const changeAggregator = await this.#applyFileDelta(
+      const {changeAggregator, pluginChanges} = await this.#applyFileDelta(
         fileSystem,
         this.#plugins,
         crawlResult,
       );
       abortSignal.throwIfAborted();
+      this.#mappedDynamicRoots.add(absoluteRoot);
+      fileSystem.setRoots([
+        ...this.#options.roots,
+        ...this.#mappedDynamicRoots,
+      ]);
       if (changeAggregator.getSize() === 0) {
         return;
       }
       const changeEvent: ChangeEvent = {
         changes: changeAggregator.getMappedView(toPublicMetadata),
         logger: null,
+        pluginChanges,
         rootDir: this.#options.rootDir,
       };
       this.emit('change', changeEvent);
@@ -726,15 +763,10 @@ export default class FileMap extends EventEmitter {
     return data;
   }
 
-  /**
-   * 2. crawl the file system.
-   */
-  async #buildFileDelta(
-    previousState: CrawlerOptions['previousState'],
-  ): Promise<CrawlResult> {
-    this.#startupPerfLogger?.point('buildFileDelta_start');
-
+  async #createWatcher(): Promise<Watcher> {
     const {
+      additionalBasenames,
+      additionalFiles,
       computeSha1,
       enableSymlinks,
       extensions,
@@ -748,12 +780,18 @@ export default class FileMap extends EventEmitter {
 
     this.#watcher = new Watcher({
       abortSignal: this.#crawlerAbortController.signal,
+      additionalBasenames,
+      additionalFiles,
       computeSha1,
       console: this.#console,
       crawl: this.#crawler,
       enableSymlinks,
       extensions,
-      healthCheckFilePrefix: this.#options.healthCheck.filePrefix,
+      // Files whose names start with this prefix are health check files, which
+      // are left out of the crawl and the watcher's changes. Every name starts
+      // with an empty prefix, so the default is used instead.
+      healthCheckFilePrefix:
+        this.#options.healthCheck.filePrefix || '.metro-health-check',
       // TODO: Refactor out the two different ignore strategies here.
       ignoreForCrawl: filePath => {
         const ignoreMatched = ignorePattern.test(filePath);
@@ -763,7 +801,6 @@ export default class FileMap extends EventEmitter {
       },
       ignorePatternForWatch: ignorePattern,
       perfLogger: this.#startupPerfLogger,
-      previousState,
       rootDir,
       roots,
       // A supplied crawler makes the Watchman capability probe - which spawns
@@ -773,10 +810,20 @@ export default class FileMap extends EventEmitter {
       watchmanDeferStates,
     });
     const watcher = this.#watcher;
-
     watcher.on('status', status => this.emit('status', status));
+    return watcher;
+  }
 
-    const result = await watcher.crawl();
+  /**
+   * 2. crawl the file system.
+   */
+  async #buildFileDelta(
+    previousState: CrawlerOptions['previousState'],
+  ): Promise<CrawlResult> {
+    this.#startupPerfLogger?.point('buildFileDelta_start');
+    const watcher = this.#watcher;
+    invariant(watcher != null, 'Expected #createWatcher() to have been called');
+    const result = await watcher.crawl(previousState);
     this.#startupPerfLogger?.point('buildFileDelta_end');
     return result;
   }
@@ -797,6 +844,24 @@ export default class FileMap extends EventEmitter {
     return null;
   }
 
+  /** Update every plugin with a batch and collect their summaries. */
+  #updatePlugins(
+    changeAggregator: FileSystemChangeAggregator,
+  ): Map<string, unknown> {
+    const pluginChanges = new Map<string, unknown>();
+    this.#plugins.forEach(({plugin, dataIdx}) => {
+      const summary = plugin.onChanged(
+        changeAggregator.getMappedView(
+          dataIdx != null ? metadata => metadata[dataIdx] : () => null,
+        ),
+      );
+      if (summary != null) {
+        pluginChanges.set(plugin.name, summary);
+      }
+    });
+    return pluginChanges;
+  }
+
   async #applyFileDelta(
     fileSystem: MutableFileSystem,
     plugins: ReadonlyArray<IndexedPlugin>,
@@ -805,7 +870,10 @@ export default class FileMap extends EventEmitter {
       removedFiles: ReadonlySet<CanonicalPath>,
       clocks?: WatchmanClocks,
     }>,
-  ): Promise<FileSystemChangeAggregator> {
+  ): Promise<{
+    changeAggregator: FileSystemChangeAggregator,
+    pluginChanges: ReadonlyMap<string, unknown>,
+  }> {
     this.#startupPerfLogger?.point('applyFileDelta_start');
     const {changedFiles, removedFiles} = delta;
     this.#startupPerfLogger?.point('applyFileDelta_preprocess_start');
@@ -821,7 +889,7 @@ export default class FileMap extends EventEmitter {
     const readLinkPromises: Array<Promise<void>> = [];
     const readLinkErrors: Array<{
       normalFilePath: string,
-      error: Error & {code?: string},
+      error: Error & {code?: string, ...},
     }> = [];
     const filesToProcess: Array<[string, FileMetadata]> = [];
 
@@ -863,11 +931,12 @@ export default class FileMap extends EventEmitter {
     ]);
     this.#startupPerfLogger?.point('applyFileDelta_process_end');
 
-    // It's possible that a file could be deleted between being seen by the
-    // crawler and our attempt to process it. For our purposes, this is
-    // equivalent to the file being deleted before the crawl, being absent
-    // from `changedFiles`, and (if we loaded from cache, and the file
-    // existed previously) possibly being reported in `removedFiles`.
+    // It's possible that a file could be deleted (or become unreadable)
+    // between being seen by the crawler and our attempt to process it, or be
+    // unreadable to begin with. For our purposes, this is equivalent to the
+    // file being deleted before the crawl, being absent from `changedFiles`,
+    // and (if we loaded from cache, and the file existed previously) possibly
+    // being reported in `removedFiles`.
     //
     // Treat the file accordingly - don't add it to `FileSystem`, and remove
     // it if it already exists. We're not emitting events at this point in
@@ -878,7 +947,7 @@ export default class FileMap extends EventEmitter {
     )) {
       /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
        * Array.{includes,indexOf,lastIndexOf} */
-      if (['ENOENT', 'EACCESS'].includes(error.code)) {
+      if (['ENOENT', 'EACCES'].includes(error.code)) {
         delta.changedFiles.delete(normalFilePath);
         fileSystem.remove(normalFilePath, changeAggregator);
       } else {
@@ -894,24 +963,18 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('applyFileDelta_add_end');
 
     this.#startupPerfLogger?.point('applyFileDelta_updatePlugins_start');
-    this.#plugins.forEach(({plugin, dataIdx}) => {
-      plugin.onChanged(
-        changeAggregator.getMappedView(
-          dataIdx != null ? metadata => metadata[dataIdx] : () => null,
-        ),
-      );
-    });
+    const pluginChanges = this.#updatePlugins(changeAggregator);
     this.#startupPerfLogger?.point('applyFileDelta_updatePlugins_end');
     this.#startupPerfLogger?.point('applyFileDelta_end');
 
-    return changeAggregator;
+    return {changeAggregator, pluginChanges};
   }
 
   /**
    * 4. Serialize a snapshot of our raw data via the configured cache manager
    */
   async #takeSnapshotAndPersist(
-    fileSystem: FileSystem,
+    fileSystem: MutableFileSystem,
     clocks: WatchmanClocks,
     plugins: ReadonlyArray<IndexedPlugin>,
     changedSinceCacheRead: boolean,
@@ -920,7 +983,7 @@ export default class FileMap extends EventEmitter {
     await this.#cacheManager.write(
       () => ({
         clocks: new Map(clocks),
-        fileSystemData: fileSystem.getSerializableSnapshot(),
+        fileSystemData: fileSystem.getSerializableState(),
         plugins: new Map(
           plugins.map(({plugin}) => [
             plugin.name,
@@ -965,8 +1028,11 @@ export default class FileMap extends EventEmitter {
       return;
     }
 
-    const hasWatchedExtension = (filePath: string) =>
-      this.#options.extensions.some(ext => filePath.endsWith(ext));
+    const additionalBasenameSet = new Set(this.#options.additionalBasenames);
+    const isIncludedFile = (filePath: string) =>
+      this.#options.extensions.some(ext => filePath.endsWith(ext)) ||
+      additionalBasenameSet.has(path.basename(filePath));
+    const additionalFileSet = new Set(this.#options.additionalFiles);
 
     let nextEmit: ?{
       events: Array<InternalEnqueuedEvent>,
@@ -1012,13 +1078,7 @@ export default class FileMap extends EventEmitter {
       }
 
       const _netChange = changeAggregator.getView();
-      this.#plugins.forEach(({plugin, dataIdx}) => {
-        plugin.onChanged(
-          changeAggregator.getMappedView(
-            dataIdx != null ? metadata => metadata[dataIdx] : () => null,
-          ),
-        );
-      });
+      const pluginChanges = this.#updatePlugins(changeAggregator);
 
       const changesWithMetadata =
         changeAggregator.getMappedView(toPublicMetadata);
@@ -1038,6 +1098,7 @@ export default class FileMap extends EventEmitter {
       const changeEvent: ChangeEvent = {
         changes: changesWithMetadata,
         logger: hmrPerfLogger,
+        pluginChanges,
         rootDir: this.#options.rootDir,
       };
       this.emit('change', changeEvent);
@@ -1045,25 +1106,26 @@ export default class FileMap extends EventEmitter {
     };
 
     const onChange = (change: WatcherBackendChangeEvent) => {
+      const absoluteFilePath = path.join(
+        change.root,
+        normalizePathSeparatorsToSystem(change.relativePath),
+      );
+
       // Recrawl events bypass normal filtering - they trigger a full subdirectory scan
       if (
         change.event !== 'recrawl' &&
         change.metadata &&
         // Ignore all directory events
         (change.metadata.type === 'd' ||
-          // Ignore regular files with unwatched extensions
+          // Ignore regular files the map does not include
           (change.metadata.type === 'f' &&
-            !hasWatchedExtension(change.relativePath)) ||
+            !isIncludedFile(change.relativePath) &&
+            !additionalFileSet.has(absoluteFilePath)) ||
           // Don't emit events relating to symlinks if enableSymlinks: false
           (!this.#options.enableSymlinks && change.metadata?.type === 'l'))
       ) {
         return;
       }
-
-      const absoluteFilePath = path.join(
-        change.root,
-        normalizePathSeparatorsToSystem(change.relativePath),
-      );
 
       // Ignore files (including symlinks) whose path matches ignorePattern
       // (we don't ignore node_modules in watch mode)
@@ -1140,15 +1202,20 @@ export default class FileMap extends EventEmitter {
                 type: change.event,
               });
             } catch (e) {
-              if (!['ENOENT', 'EACCESS'].includes(e.code)) {
+              if (!['ENOENT', 'EACCES'].includes(e.code)) {
                 throw e;
               }
-              // Swallow ENOENT/ACCESS errors silently. Safe because either:
-              // - We never knew about the file, so neither did any consumers.
-              // Or,
-              // - The watcher will soon (or has already) report a "delete"
-              //   event for it, and we'll clean up in the usual way at that
-              //   point.
+              // Treat a file we can't read as missing, as at startup. A
+              // missing (ENOENT) file will also be reported deleted by the
+              // watcher, but an unreadable (EACCES) one will not, and keeping
+              // its existing entry would leave stale metadata (e.g. its old
+              // SHA-1) in the map. Removing a file the map doesn't have is a
+              // no-op.
+              enqueueEvent({
+                clock: change.clock,
+                relativeFilePath,
+                type: 'delete',
+              });
             }
           } else if (change.event === 'delete') {
             enqueueEvent({
@@ -1182,7 +1249,10 @@ export default class FileMap extends EventEmitter {
             }
 
             // Reuse the same batch processing logic as build()
-            const recrawlChangeAggregator = await this.#applyFileDelta(
+            const {
+              changeAggregator: recrawlChangeAggregator,
+              pluginChanges: recrawlPluginChanges,
+            } = await this.#applyFileDelta(
               fileSystem,
               this.#plugins,
               crawlResult,
@@ -1203,6 +1273,7 @@ export default class FileMap extends EventEmitter {
             const changeEvent: ChangeEvent = {
               changes: changesWithMetadata,
               logger: null,
+              pluginChanges: recrawlPluginChanges,
               rootDir: this.#options.rootDir,
             };
             this.emit('change', changeEvent);
@@ -1337,7 +1408,7 @@ const toPublicMetadata = (
 const mapIterable: <T, S>(
   it: Iterable<T>,
   fn: (item: T) => S,
-) => IteratorObject<S> = (it, fn) =>
+) => IteratorObject<S, void, void> = (it, fn) =>
   (function* mapped() {
     for (const item of it) {
       yield fn(item);

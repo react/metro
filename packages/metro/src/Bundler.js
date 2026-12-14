@@ -10,9 +10,11 @@
  */
 
 import type {TransformResultWithSource} from './DeltaBundler';
+import type {ReleasedModules} from './DeltaBundler/types';
 import type {TransformOptions} from './DeltaBundler/Worker';
 import type {DynamicRoot} from './lib/dynamicRoots';
 import type {ConfigT} from 'metro-config';
+import type {ChangeEvent} from 'metro-file-map';
 import type EventEmitter from 'node:events';
 
 import Transformer from './DeltaBundler/Transformer';
@@ -61,6 +63,15 @@ export default class Bundler {
     return this._depGraph.getWatcher();
   }
 
+  /**
+   * See `DependencyGraph.unstable_getInvalidatedModules`.
+   */
+  unstable_getInvalidatedModules(
+    changeEvent: ChangeEvent,
+  ): ?ReadonlySet<string> {
+    return this._depGraph.unstable_getInvalidatedModules(changeEvent);
+  }
+
   async end(): Promise<void> {
     // Initialization errors are surfaced by ready() and the reporter, and
     // shouldn't prevent teardown of whatever was started.
@@ -102,6 +113,14 @@ export default class Bundler {
       transformOptions,
       fileBuffer,
     );
+  }
+
+  /**
+   * Drops the shared transform results of released modules that no graph
+   * holds any more. See `transformer.unstable_shareTransformResults`.
+   */
+  releaseSharedTransformResults(released: ReleasedModules<>): void {
+    this._transformer?.releaseSharedResults(released);
   }
 
   // Waits for the bundler to become ready.
