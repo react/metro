@@ -910,3 +910,72 @@ test('allows outputting comments when `minify: true`', async () => {
     });"
   `);
 });
+
+describe('import() parsed as ImportExpression', () => {
+  let createImportExpressions = false;
+
+  beforeEach(() => {
+    jest.resetModules();
+    // Constant folding drops side-effect-free expressions, so use the real one.
+    jest.doMock('metro-transform-plugins', () =>
+      jest.requireActual('metro-transform-plugins'),
+    );
+    jest.doMock(babelTransformerPath, () => ({
+      transform({filename, plugins, src}: BabelTransformerArgs) {
+        const {parseSync, transformFromAstSync} = require('@babel/core');
+        const ast = parseSync(src, {
+          babelrc: false,
+          configFile: false,
+          filename,
+          parserOpts: {createImportExpressions},
+          sourceType: 'module',
+        });
+        return transformFromAstSync(ast, src, {
+          ast: true,
+          babelrc: false,
+          cloneInputAst: false,
+          code: false,
+          configFile: false,
+          filename,
+          plugins,
+        });
+      },
+    }));
+    Transformer = require('../');
+  });
+
+  test.each([
+    ['dev', {...baseTransformOptions, dev: true}],
+    [
+      'prod with inlineRequires',
+      {...baseTransformOptions, dev: false, inlineRequires: true},
+    ],
+  ])('transforms identically: %s', async (_, transformOptions) => {
+    const source = [
+      'import a from "a";',
+      'export async function load() {',
+      '  if ((import("./b"), true)) {',
+      '    return import("./c").then(m => [a, m]);',
+      '  }',
+      '}',
+    ].join('\n');
+    const transform = () =>
+      Transformer.transform(
+        baseConfig,
+        '/root',
+        'local/file.js',
+        Buffer.from(source, 'utf8'),
+        transformOptions,
+      );
+
+    createImportExpressions = false;
+    const callExpressionResult = await transform();
+    createImportExpressions = true;
+    const importExpressionResult = await transform();
+
+    expect(callExpressionResult.dependencies).toContainEqual(
+      expect.objectContaining({name: './b'}),
+    );
+    expect(importExpressionResult).toEqual(callExpressionResult);
+  });
+});
