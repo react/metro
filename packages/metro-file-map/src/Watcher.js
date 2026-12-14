@@ -28,6 +28,7 @@ import watchmanCrawl from './crawlers/watchman';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
 import relativePathWithin from './lib/relativePathWithin';
+import {formatResourceLimit, getResourceLimit} from './lib/resourceLimits';
 import {RootPathUtils} from './lib/RootPathUtils';
 import {LOST_EVENT, TOUCH_EVENT} from './watchers/common';
 import FallbackWatcher from './watchers/FallbackWatcher';
@@ -90,18 +91,6 @@ export type WatcherOptions = {
 
 let nextInstanceId = 0;
 
-const WATCH_LIMIT_GUIDANCE: {readonly [code: string]: string} = {
-  ENOSPC:
-    'The system limit on file watches has been reached. Raise it (on ' +
-    'Linux, fs.inotify.max_user_watches), or install Watchman.',
-  EMFILE:
-    'The process limit on open files has been reached. Raise it (ulimit ' +
-    '-n), or install Watchman.',
-  ENFILE:
-    'The system limit on open files has been reached. Raise it, or install ' +
-    'Watchman.',
-};
-
 /**
  * An error a watcher backend could not recover from. Changes under `root` may
  * be missed from then on.
@@ -111,16 +100,14 @@ export class WatchError extends Error {
   readonly root: string;
 
   constructor(root: string, cause: Error) {
-    const code = getErrorCode(cause);
-    const guidance = code != null ? WATCH_LIMIT_GUIDANCE[code] : null;
     super(
       `metro-file-map: Failed to watch ${root}, so changes under it may be ` +
-        `missed: ${cause.message}` +
-        (guidance != null ? `\n  ${guidance}` : ''),
+        `missed: ${cause.message.trim()}` +
+        formatResourceLimit(getResourceLimit(cause)),
     );
     this.name = 'WatchError';
     this.cause = cause;
-    this.code = code;
+    this.code = getErrorCode(cause);
     this.root = root;
   }
 }
@@ -320,13 +307,16 @@ export class Watcher extends EventEmitter {
         throw firstError;
       }
       crawler = 'node';
+      const limit = getResourceLimit(firstError);
       options.console.warn(
         'metro-file-map: Watchman crawl failed. Retrying once with node ' +
-          'crawler.\n' +
-          "  Usually this happens when watchman isn't running. Create an " +
-          "empty `.watchmanconfig` file in your project's root folder or " +
-          'initialize a git or hg repository in your project.\n' +
-          '  ' +
+          'crawler.' +
+          (limit != null
+            ? formatResourceLimit(limit)
+            : "\n  Usually this happens when watchman isn't running. Create " +
+              "an empty `.watchmanconfig` file in your project's root folder " +
+              'or initialize a git or hg repository in your project.') +
+          '\n  ' +
           firstError.toString(),
       );
       // Watch with a non-Watchman backend, started before the node crawl so
@@ -485,7 +475,11 @@ export class Watcher extends EventEmitter {
         // Release whatever the backend acquired before failing, e.g. a
         // Watchman connection, which would otherwise hold the process open.
         await watcher.stopWatching();
-        throw error;
+        // With no 'error' listener, an error the backend reported is thrown
+        // here as a WatchError already.
+        throw !(error instanceof WatchError) && getResourceLimit(error) != null
+          ? new WatchError(watcher.root, error)
+          : error;
       } finally {
         if (rejectTimeout != null) {
           clearTimeout(rejectTimeout);

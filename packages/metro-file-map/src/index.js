@@ -45,7 +45,6 @@ import type {
   WatchmanClocks,
 } from './flow-types';
 import type {DirectoryPoller} from './lib/pollForDirectory';
-import type {WatchError} from './Watcher';
 
 import {DiskCacheManager} from './cache/DiskCacheManager';
 import H from './constants';
@@ -57,9 +56,10 @@ import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix
 import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
 import pollForDirectory from './lib/pollForDirectory';
 import relativePathWithin from './lib/relativePathWithin';
+import {ResourceLimitError} from './lib/resourceLimits';
 import {RootPathUtils} from './lib/RootPathUtils';
 import TreeFS from './lib/TreeFS';
-import {Watcher} from './Watcher';
+import {Watcher, WatchError} from './Watcher';
 import debugModule from 'debug';
 import invariant from 'invariant';
 import EventEmitter from 'node:events';
@@ -1538,6 +1538,15 @@ export default class FileMap extends EventEmitter {
           return null;
         })
         .catch((error: Error) => {
+          // A recrawl that failed for lack of resources leaves the file map
+          // out of date, as a failed watch does.
+          if (error instanceof ResourceLimitError) {
+            this.emit(
+              'error',
+              new WatchError(this.#options.rootDir, error.error),
+            );
+            return;
+          }
           this.#console.error(
             // $FlowFixMe[incompatible-type]
             `metro-file-map: watch error:\n  ${error.stack}\n`,

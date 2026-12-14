@@ -504,6 +504,65 @@ describe('WatchmanWatcher', () => {
       },
     );
 
+    describe('when a new directory is reported', () => {
+      const reportFile = (type: 'd' | 'f') =>
+        clients[0].emit('subscription', {
+          subscription: watchmanWatcher.subscriptionName,
+          is_fresh_instance: false,
+          files: [
+            {name: 'new', exists: true, new: true, type, size: 0, mtime_ms: 1},
+          ],
+          clock: 'c:2',
+        });
+      const poisonedError = (failedPath: string) =>
+        new Error(
+          'A non-recoverable condition has triggered.  Watchman needs your ' +
+            'help!\nThe triggering condition was at timestamp=1797114689: ' +
+            `opendir(${failedPath}) -> Too many open files\nAll requests ` +
+            'will continue to fail with this message until you resolve',
+        );
+
+      test('reports an error if Watchman failed to watch it', () => {
+        reportFile('d');
+        expect(lastCommand(clients[0])).toEqual(['clock', p('/project')]);
+        const error = poisonedError(wp('/project/subdir/js/new'));
+        clients[0].command.mock.lastCall[1](error);
+        expect(errors).toEqual([error]);
+      });
+
+      test('warns once if Watchman failed to watch another root', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        for (let i = 0; i < 2; i++) {
+          reportFile('d');
+          clients[0].command.mock.lastCall[1](
+            poisonedError(wp('/project-2/dir')),
+          );
+        }
+        expect(errors).toEqual([]);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toContain(
+          'Watchman has run out of open files',
+        );
+        warn.mockRestore();
+      });
+
+      test('ignores success, and errors of the connection', () => {
+        reportFile('d');
+        clients[0].command.mock.lastCall[1](null, {clock: 'c:3'});
+        reportFile('d');
+        clients[0].command.mock.lastCall[1](
+          new Error('The watchman connection was closed'),
+        );
+        expect(errors).toEqual([]);
+      });
+
+      test('sends no command for a new file', () => {
+        const commandCount = clients[0].command.mock.calls.length;
+        reportFile('f');
+        expect(clients[0].command).toHaveBeenCalledTimes(commandCount);
+      });
+    });
+
     test('ignores events from a client it has stopped using', async () => {
       clients[0].emit('end');
       clients[0].emit('error', new Error('late'));
