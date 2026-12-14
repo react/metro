@@ -12,11 +12,14 @@
 'use strict';
 
 import type {SerializerOptions} from '../../DeltaBundler/types';
+import type {RunBuildOptions} from '../../index.flow';
 
 const Metro = require('../../..');
 const execBundle = require('../execBundle');
 const MetroConfig = require('metro-config');
 const path = require('node:path');
+// $FlowFixMe[untyped-import] source-map has no Flow libdef.
+const {SourceMapConsumer} = require('source-map');
 
 jest.setTimeout(30 * 1000);
 
@@ -36,6 +39,65 @@ test('builds a simple bundle', async () => {
   // Assets are not returned by default
   expect(result.assets).toBeUndefined();
 });
+
+test.each([
+  [false, 1],
+  [true, 2],
+])(
+  'tree shaking preserves production bundle behavior (minify: %s, workers: %s)',
+  async (minify, maxWorkers) => {
+    const config = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+      maxWorkers,
+    });
+    const options: RunBuildOptions = {
+      entry: 'tree-shaking/index.js',
+      dev: false,
+      minify,
+    };
+    const baseline = await Metro.runBuild(config, options);
+    const disabled = await Metro.runBuild(
+      MetroConfig.mergeConfig(config, {
+        transformer: {unstable_treeShake: false},
+      }),
+      options,
+    );
+    const enabled = await Metro.runBuild(
+      MetroConfig.mergeConfig(config, {
+        transformer: {unstable_treeShake: true},
+      }),
+      options,
+    );
+
+    expect(disabled).toEqual(baseline);
+    expect(baseline.code).toContain('tree-shake-unused-marker');
+    expect(enabled.code).not.toContain('tree-shake-unused-marker');
+    expect(baseline.code).toContain('tree-shake-unused-local-function');
+    expect(baseline.code).toContain('tree-shake-unused-local-marker');
+    expect(baseline.code).toContain('tree-shake-unused-module-marker');
+    expect(enabled.code).not.toContain('tree-shake-unused-local-function');
+    expect(enabled.code).not.toContain('tree-shake-unused-local-marker');
+    expect(enabled.code).not.toContain('tree-shake-unused-module-marker');
+    const context: {[key: string]: unknown} = {};
+    expect(execBundle(enabled.code, context)).toEqual({
+      result: 'tree-shake-kept-marker',
+    });
+    expect(context.treeShakeSideEffect).toBe(true);
+    expect(execBundle(enabled.code)).toEqual(execBundle(baseline.code));
+
+    const generated = enabled.code
+      .slice(0, enabled.code.indexOf('tree-shake-kept-marker') - 1)
+      .split('\n');
+    const line = generated.length;
+    const column = generated[line - 1].length;
+    const position = new SourceMapConsumer(enabled.map).originalPositionFor({
+      line,
+      column,
+    });
+    expect(position.source).toMatch(/\/tree-shaking\/exports\.js$/);
+    expect(position.line).toBe(11);
+  },
+);
 
 test('builds a bundle that runs under a global prefix', async () => {
   const baseConfig = await Metro.loadConfig({

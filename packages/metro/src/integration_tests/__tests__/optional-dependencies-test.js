@@ -50,6 +50,21 @@ test('builds a simple bundle', async () => {
   Object.defineProperty(exports, '__esModule', {
     value: true
   });
+  function _export(name, get) {
+    Object.defineProperty(exports, name, {
+      enumerable: true,
+      get: get
+    });
+  }
+  _export(\\"a\\", function () {
+    return a;
+  });
+  _export(\\"b\\", function () {
+    return b;
+  });
+  _export(\\"c\\", function () {
+    return c;
+  });
   var shouldBeB, shouldBeC;
   try {
     shouldBeB = require(_dependencyMap[0], \\"./not-exists\\");
@@ -61,12 +76,9 @@ test('builds a simple bundle', async () => {
       shouldBeC = require(_dependencyMap[2], \\"./optional-c\\");
     } catch (e) {}
   })();
-  var a = require(_dependencyMap[3], \\"./required-a\\");
-  var b = shouldBeB;
-  var c = shouldBeC;
-  exports.a = a;
-  exports.b = b;
-  exports.c = c;
+  const a = require(_dependencyMap[3], \\"./required-a\\");
+  const b = shouldBeB;
+  const c = shouldBeC;
 },0,[null,1,2,3],\\"optional-dependencies/index.js\\");"
 `);
 

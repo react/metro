@@ -84,6 +84,7 @@ export default async function getPrependedScripts(
   return [
     _getPrelude({
       dev: options.dev,
+      treeShake: options.unstable_treeShake === true,
       globalPrefix: config.transformer.globalPrefix,
       requireCycleIgnorePatterns: config.resolver.requireCycleIgnorePatterns,
       unstable_forceFullRefreshPatterns:
@@ -95,11 +96,13 @@ export default async function getPrependedScripts(
 
 function _getPrelude({
   dev,
+  treeShake,
   globalPrefix,
   requireCycleIgnorePatterns,
   unstable_forceFullRefreshPatterns,
 }: {
   dev: boolean,
+  treeShake: boolean,
   globalPrefix: string,
   requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
   unstable_forceFullRefreshPatterns: ReadonlyArray<RegExp>,
@@ -107,6 +110,7 @@ function _getPrelude({
 }): Module<> {
   const code = getPreludeCode({
     isDev: dev,
+    treeShake,
     globalPrefix,
     requireCycleIgnorePatterns,
     unstable_forceFullRefreshPatterns,

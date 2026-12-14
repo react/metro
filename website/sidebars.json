@@ -4,6 +4,12 @@
     "API Reference": ["api", "module-api", "configuration", "cli"],
     "Guides": ["package-exports", "troubleshooting"],
     "Contributing": ["local-development"],
-    "Deep Dives": ["bundling", "caching", "resolution", "source-map-format"]
+    "Deep Dives": [
+      "bundling",
+      "tree-shaking",
+      "caching",
+      "resolution",
+      "source-map-format"
+    ]
   }
 }

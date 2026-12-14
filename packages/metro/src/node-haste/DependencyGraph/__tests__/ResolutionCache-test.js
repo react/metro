@@ -34,7 +34,9 @@ function virtualModule(
   existence: ReadonlyArray<string>,
 ): BundlerResolution {
   return {
-    ...sourceFile(filePath, existence),
+    filePath,
+    unstable_observations: sourceFile(filePath, existence)
+      .unstable_observations,
     type: 'virtualModule',
     source: Buffer.from(''),
     sha1: '',

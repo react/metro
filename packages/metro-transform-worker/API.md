@@ -8,6 +8,33 @@ export type CustomTransformOptions = {
   [key: string]: unknown;
 };
 
+export type FinalizedOutput = {code: string; map: VlqMap; lineCount: number};
+
+export function finalizeModule(code: string, moduleSyntax: ModuleSyntaxMeta, options: FinalizeOptions): Promise<FinalizedOutput>;
+
+export type FinalizeOptions = Readonly<{
+  usedExports: UsedExports;
+  filename: string;
+  sourceMap?: VlqMap | undefined;
+  reexportDemandBySource: {[sourceLiteral: string]: ReadonlyArray<string>};
+  dependencyMapName: string;
+  esmDependencyIndices?: Readonly<{[source: string]: number}> | undefined;
+  esmDefaultSources?: ReadonlyArray<string> | undefined;
+  defaultOnlyStarSources?: ReadonlyArray<string> | undefined;
+  immutableDefaultSources?: ReadonlyArray<string> | undefined;
+  acyclicSources?: null | undefined | ReadonlyArray<string>;
+  isAcyclic?: boolean | undefined;
+  exportHelperName?: null | undefined | string;
+  compact?: boolean | undefined;
+  globalPrefix: string;
+  minify: boolean;
+  minifierPath: string;
+  minifierConfig: MinifierConfig;
+  dev: boolean;
+  eliminatedReexportSources: {[sourceLiteral: string]: true};
+  parserPlugins: ReadonlyArray<string | [string, unknown]>;
+}>;
+
 export const getCacheKey: (config: JsTransformerConfig, opts?: Readonly<{projectRoot: string}>) => string;
 
 export type getCacheKey = typeof getCacheKey;
@@ -46,6 +73,7 @@ export type JsTransformerConfig = Readonly<{
   unstable_allowRequireContext: boolean;
   unstable_memoizeInlineRequires?: boolean | undefined;
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
+  unstable_treeShake?: boolean | undefined;
   unstable_supportsInlineModules?: boolean | undefined;
 }>;
 
@@ -63,6 +91,7 @@ export type JsTransformOptions = Readonly<{
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
   unstable_staticHermesOptimizedRequire?: boolean | undefined;
   unstable_transformProfile: TransformProfile;
+  unstable_treeShake?: boolean | undefined;
 }>;
 
 export type Minifier = (opts: MinifierOptions) => MinifierResult | Promise<MinifierResult>;
@@ -81,10 +110,22 @@ export type MinifierResult = {
   readonly decodedMap?: null | undefined | BabelDecodedMap;
 };
 
+export type ModuleSyntaxMeta = {
+  hasOnlyESMExports?: boolean | undefined;
+  hasImmutableDefault?: boolean | undefined;
+  exports: ReadonlyArray<ExportBinding>;
+  isESModule: boolean;
+  directExportNames: ReadonlyArray<string>;
+  dependencyMapName?: string | undefined;
+  parserPlugins: ReadonlyArray<string | [string, unknown]>;
+};
+
 export const transform: (config: JsTransformerConfig, projectRoot: string, projectRelativePath: string, data: Buffer, options: JsTransformOptions, assetUrlPath?: string) => Promise<TransformResponse>;
 
 export type transform = typeof transform;
 
 export type Type = 'script' | 'module' | 'asset';
+
+export type UsedExports = {type: 'all'} | {type: 'named'; names: ReadonlyArray<string>} | {type: 'none'};
 
 ```

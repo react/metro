@@ -109,7 +109,16 @@ function resolveDependencies(
           // exactly as long as the module is reachable.
           virtualSources.set(key, {type: 'buffer', source, sha1});
         }
-        maybeResolvedDep = {absolutePath: resolution.filePath, data: dep};
+        maybeResolvedDep = {
+          absolutePath: resolution.filePath,
+          data: dep,
+          ...(resolution.type === 'sourceFile' && resolution.sideEffects != null
+            ? {
+                sideEffects: resolution.sideEffects,
+                sideEffectsRoot: resolution.sideEffectsRoot,
+              }
+            : null),
+        };
       }
     }
 
@@ -158,6 +167,8 @@ export async function buildSubgraph<T>(
   async function visit(
     absolutePath: string,
     virtualSource: ?VirtualSource,
+    sideEffects?: boolean | ReadonlyArray<string>,
+    sideEffectsRoot?: string,
   ): Promise<void> {
     if (visitedPaths.has(absolutePath)) {
       if (!differsFromVisitedSource(absolutePath, virtualSource)) {
@@ -195,10 +206,24 @@ export async function buildSubgraph<T>(
       virtualSourceHashes,
     );
 
-    moduleData.set(absolutePath, {
+    let moduleRecord: ModuleData<T> = {
       ...transformResult,
       ...resolutionResult,
-    });
+    };
+    if (sideEffects != null) {
+      moduleRecord = {
+        ...moduleRecord,
+        sideEffects,
+      };
+    }
+    if (sideEffectsRoot != null) {
+      moduleRecord = {
+        ...moduleRecord,
+        sideEffectsRoot,
+      };
+    }
+
+    moduleData.set(absolutePath, moduleRecord);
 
     const visitPromises: Array<Promise<void>> = [];
     for (const dependency of resolutionResult.dependencies.values()) {
@@ -220,6 +245,8 @@ export async function buildSubgraph<T>(
           visitAndCollectErrors(
             dependency.absolutePath,
             dependencyVirtualSource,
+            dependency.sideEffects,
+            dependency.sideEffectsRoot,
           ),
         );
       }
@@ -230,8 +257,15 @@ export async function buildSubgraph<T>(
   function visitAndCollectErrors(
     absolutePath: string,
     virtualSource: ?VirtualSource,
+    sideEffects?: boolean | ReadonlyArray<string>,
+    sideEffectsRoot?: string,
   ): Promise<void> {
-    return visit(absolutePath, virtualSource).catch(error => {
+    return visit(
+      absolutePath,
+      virtualSource,
+      sideEffects,
+      sideEffectsRoot,
+    ).catch(error => {
       // An error from a superseded visit is not an error in the module.
       if (!differsFromVisitedSource(absolutePath, virtualSource)) {
         errors.set(absolutePath, error);

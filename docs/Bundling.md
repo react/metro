@@ -3,7 +3,7 @@ id: bundling
 title: Bundling
 ---
 
-_Bundling_ turns your app's source files into a _bundle_: the JavaScript your app loads at runtime. A bundle contains every [module](./Concepts.md#module) reachable from the [entry point](./Concepts.md#entry-point), [transformed](./Concepts.md#transformation) into code the app's JavaScript engine can run, and combined by Metro's [serializer](./Concepts.md#serialization).
+_Bundling_ turns your app's source files into a _bundle_: the JavaScript your app loads at runtime. By default, a bundle contains every [module](./Concepts.md#module) reachable from the [entry point](./Concepts.md#entry-point), [transformed](./Concepts.md#transformation) into code the app's JavaScript engine can run, and combined by Metro's [serializer](./Concepts.md#serialization).
 
 ## Building a bundle
 
@@ -15,8 +15,9 @@ You can get a bundle from Metro:
 To build a bundle, Metro:
 
 1. [Resolves](./Concepts.md#resolution) and [transforms](./Concepts.md#transformation) the entry point and, recursively, every module it depends on, building the [dependency graph](./Concepts.md#dependency-graph).
-2. Assigns each module a numeric ID, using [`serializer.createModuleIdFactory`](./Configuration.md#createmoduleidfactory).
-3. [Serializes](./Concepts.md#serialization) the graph into a bundle, in this order:
+2. If [tree shaking](./TreeShaking.md) is enabled, removes unused exports and modules where possible.
+3. Assigns each module a numeric ID, using [`serializer.createModuleIdFactory`](./Configuration.md#createmoduleidfactory).
+4. [Serializes](./Concepts.md#serialization) the graph into a bundle, in this order:
    - Variable declarations Metro's runtime relies on, such as `__DEV__`.
    - [Scripts](#scripts): Metro's module system and polyfills.
    - Each [module](#modules), wrapped in a `__d` call.

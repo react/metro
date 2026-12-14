@@ -805,8 +805,15 @@ export class Graph<T = MixedOutput> {
   }
 
   _moduleSnapshot(module: Module<T>): ModuleData<T> {
-    const {dependencies, getSource, output, unstable_transformResultKey} =
-      module;
+    const {
+      dependencies,
+      getSource,
+      output,
+      unstable_transformResultKey,
+      moduleSyntax,
+      sideEffects,
+      sideEffectsRoot,
+    } = module;
 
     const virtualSources: Map<string, VirtualSource> = new Map();
     for (const [key, dependency] of dependencies) {
@@ -824,6 +831,9 @@ export class Graph<T = MixedOutput> {
       output,
       virtualSources,
       unstable_transformResultKey,
+      moduleSyntax,
+      sideEffects,
+      sideEffectsRoot,
     };
   }
 

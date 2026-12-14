@@ -23,6 +23,11 @@ import type {TransformResult} from '../types';
 import type {TransformerConfig, TransformOptions} from '../Worker';
 import type {CacheStore} from 'metro-cache';
 import type {ConfigT} from 'metro-config';
+import type {
+  FinalizedOutput,
+  FinalizeOptions,
+  ModuleSyntaxMeta,
+} from 'metro-transform-worker';
 
 // Must be required after mocks above
 const Transformer = require('../Transformer').default;
@@ -47,6 +52,10 @@ const getTransformCacheKey: GetTransformCacheKeyMock = jest.requireMock(
 );
 const MockWorkerFarm: JestMockFn<[ConfigT, TransformerConfig], void> =
   jest.requireMock('../WorkerFarm').default;
+const finalizeModule: JestMockFn<
+  [string, ModuleSyntaxMeta, FinalizeOptions],
+  Promise<FinalizedOutput>,
+> = jest.requireMock('../WorkerFarm').default.prototype.finalizeModule;
 
 // Transform options with only the fields that a test sets, which the mocked
 // worker receives as they are.
@@ -99,6 +108,7 @@ describe('Transformer', function () {
     fs.writeFileSync('/path/to/transformer.js', '');
 
     getTransformCacheKey.mockClear();
+    finalizeModule.mockClear();
   });
 
   test('uses new cache layers when transforming if requested to do so', async () => {
@@ -539,6 +549,138 @@ describe('Transformer', function () {
     await transformerInstance.transformFile('./foo.js', partialOptions());
 
     expect(getTransformCacheKey).not.toBeCalled();
+  });
+
+  function createFinalizationTransformer() {
+    const store = new Map<string, TransformResult<>>();
+    const cacheStore: CacheStore<TransformResult<>> = {
+      get: key => store.get(key.toString('hex')),
+      set: (key, value) => {
+        store.set(key.toString('hex'), value);
+      },
+      clear: () => store.clear(),
+    };
+    return new Transformer(
+      {
+        ...commonOptions,
+        cacheStores: [cacheStore],
+        watchFolders,
+      },
+      {getOrComputeSha1},
+    );
+  }
+
+  test('reuses finalization cache for identical finalize inputs', async () => {
+    const transformerInstance = createFinalizationTransformer();
+    const finalized: FinalizedOutput = {
+      code: 'c',
+      lineCount: 1,
+      map: {mappings: '', names: []},
+    };
+    finalizeModule.mockImplementation(async () => finalized);
+
+    const moduleSyntax: ModuleSyntaxMeta = {
+      directExportNames: [],
+      exports: [],
+      isESModule: true,
+      parserPlugins: [],
+    };
+    const options: FinalizeOptions = {
+      usedExports: {type: 'named', names: ['foo']},
+      filename: '/root/file.js',
+      reexportDemandBySource: {'./dep': ['foo']},
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: ['flow', 'jsx'],
+    };
+
+    const first = await transformerInstance.finalizeModule(
+      'transform-key-1',
+      'export * from "./dep";',
+      moduleSyntax,
+      options,
+    );
+    const second = await transformerInstance.finalizeModule(
+      'transform-key-1',
+      'export * from "./dep";',
+      moduleSyntax,
+      options,
+    );
+
+    expect(first).toBe(finalized);
+    expect(second).toBe(finalized);
+    expect(finalizeModule).toHaveBeenCalledTimes(1);
+  });
+
+  test('finalization cache key includes reexport demand, dependency slots and cycles', async () => {
+    const transformerInstance = createFinalizationTransformer();
+    finalizeModule.mockImplementation(async () => ({
+      code: 'a',
+      lineCount: 1,
+      map: {mappings: '', names: []},
+    }));
+
+    const moduleSyntax: ModuleSyntaxMeta = {
+      directExportNames: [],
+      exports: [],
+      isESModule: true,
+      parserPlugins: [],
+    };
+
+    const baseOptions: Omit<FinalizeOptions, 'reexportDemandBySource'> = {
+      usedExports: {type: 'named', names: ['foo']},
+      filename: '/root/file.js',
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: ['flow', 'jsx'],
+    };
+
+    await transformerInstance.finalizeModule(
+      'transform-key-2',
+      'export * from "./dep";',
+      moduleSyntax,
+      {...baseOptions, reexportDemandBySource: {'./dep': ['foo']}},
+    );
+    await transformerInstance.finalizeModule(
+      'transform-key-2',
+      'export * from "./dep";',
+      moduleSyntax,
+      {...baseOptions, reexportDemandBySource: {'./dep': ['bar']}},
+    );
+    await transformerInstance.finalizeModule(
+      'transform-key-2',
+      'export * from "./dep";',
+      moduleSyntax,
+      {
+        ...baseOptions,
+        reexportDemandBySource: {'./dep': ['bar']},
+        esmDependencyIndices: {'./dep': 2},
+      },
+    );
+
+    await transformerInstance.finalizeModule(
+      'transform-key-2',
+      'export * from "./dep";',
+      moduleSyntax,
+      {
+        ...baseOptions,
+        reexportDemandBySource: {'./dep': ['bar']},
+        esmDependencyIndices: {'./dep': 2},
+        isAcyclic: true,
+      },
+    );
+
+    expect(finalizeModule).toHaveBeenCalledTimes(4);
   });
 
   test('passes an indexed watch folder URL path to asset transforms', async () => {
