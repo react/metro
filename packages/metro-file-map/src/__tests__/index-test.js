@@ -2718,6 +2718,30 @@ describe('FileMap', () => {
       });
 
       fm_it(
+        'a recrawl that fails for lack of resources is reported as an error',
+        async ({fileMap}) => {
+          const {ResourceLimitError} = require('../lib/resourceLimits');
+          await fileMap.build();
+          const cause = new Error('EMFILE: too many open files');
+          mockNodeCrawler.mockImplementationOnce(async () => {
+            throw new ResourceLimitError('Failed to read', cause, {
+              process: 'metro',
+              resources: ['open-files'],
+            });
+          });
+          const reported = new Promise(resolve =>
+            fileMap.once('error', resolve),
+          );
+          mockEmitters[p('/project/fruits')].emitFileEvent({
+            event: 'recrawl',
+            relativePath: 'tropical',
+          });
+          expect(await reported).toMatchObject({name: 'WatchError', cause});
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
         'recrawl event triggers subdirectory crawl and detects added files',
         async ({fileMap, hasteMap}) => {
           const {fileSystem: _fileSystem} = await fileMap.build();

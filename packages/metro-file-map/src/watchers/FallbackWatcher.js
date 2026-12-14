@@ -21,6 +21,7 @@ import type {
 import type {WatcherOptions} from './common';
 import type {Dirent, FSWatcher} from 'node:fs';
 
+import {getResourceLimit} from '../lib/resourceLimits';
 import {AbstractWatcher} from './AbstractWatcher';
 import * as common from './common';
 import fs from 'node:fs';
@@ -390,7 +391,7 @@ export default class FallbackWatcher extends AbstractWatcher {
       return;
     }
     const relativePath = path.relative(this.root, dir);
-    if (common.isWatchLimitError(error) || !this.allowRecovery(relativePath)) {
+    if (getResourceLimit(error) != null || !this.allowRecovery(relativePath)) {
       this.emitError(error);
       return;
     }
