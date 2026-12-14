@@ -73,7 +73,7 @@ describe('WatchmanWatcher', () => {
     });
 
     expect(mockClient.command).toHaveBeenCalledWith(
-      ['clock', p('/project')],
+      ['clock', p('/project'), {sync_timeout: 60000}],
       expect.any(Function),
     );
     cmdCallback<WatchmanClockResponse>(null, {
@@ -164,7 +164,7 @@ describe('WatchmanWatcher', () => {
     });
 
     expect(mockClient.command).toHaveBeenLastCalledWith(
-      ['clock', p('/project')],
+      ['clock', p('/project'), {sync_timeout: 60000}],
       expect.any(Function),
     );
     cmdCallback<WatchmanClockResponse>(null, {
@@ -245,6 +245,27 @@ describe('WatchmanWatcher', () => {
         clock: [p('/project'), 'c:124'],
         metadata: expect.any(Object),
       });
+    });
+
+    test('reports its root lost, and nothing more, when Watchman cancels the subscription', () => {
+      const handler = jest.fn();
+      watchmanWatcher.onFileEvent(handler);
+      // As Watchman sends when the watch root is deleted.
+      mockClient.emit('subscription', {
+        root: '/project',
+        subscription: watchmanWatcher.subscriptionName,
+        unilateral: true,
+        canceled: true,
+      });
+      mockClient.emit('subscription', {
+        is_fresh_instance: false,
+        files: [{name: 'Foo.js', type: 'f', exists: false}],
+        clock: 'c:125',
+        subscription: watchmanWatcher.subscriptionName,
+      });
+      expect(handler.mock.calls).toEqual([
+        [{event: 'lost', relativePath: '', root: p('/project/subdir/js')}],
+      ]);
     });
   });
 

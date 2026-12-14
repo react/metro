@@ -60,6 +60,8 @@ let mockStartError: ?Error = null;
 let mockStartErrorRoots: ?ReadonlyArray<string> = null;
 // A root whose start waits for `promise`.
 let mockSlowStart: ?{root: string, promise: Promise<void>} = null;
+// Roots whose backends report them lost as they start.
+let mockLostRoots: ReadonlyArray<string> = [];
 function mockBackendClass(kind: MockBackend['kind']) {
   return class {
     readonly root: string;
@@ -115,6 +117,9 @@ function mockBackendClass(kind: MockBackend['kind']) {
         crawledDirectories: this.#crawledDirectories,
         emit: event => this.#listener?.(event),
       });
+      if (mockLostRoots.includes(this.#root)) {
+        this.#listener?.({event: 'lost', relativePath: '', root: this.root});
+      }
     }
     async stopWatching() {
       mockStoppedRoots.push(this.#root);
@@ -214,6 +219,7 @@ beforeEach(() => {
   mockStartError = null;
   mockStartErrorRoots = null;
   mockSlowStart = null;
+  mockLostRoots = [];
   mockWatchmanCrawl.mockReset();
   mockNodeCrawl.mockReset();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -563,6 +569,33 @@ describe('Watcher with FallbackWatcher and the node crawler', () => {
     await watcher.crawl(emptyState());
 
     expect(mockStartedBackends[0].crawledDirectories).toEqual([src]);
+  });
+
+  test("gives each root's crawl its own watcher when a root before it is lost", async () => {
+    const missing = path.join(path.sep, 'missing');
+    const otherRoot = path.join(path.sep, 'other');
+    const otherSrc = path.join(otherRoot, 'src');
+    mockLostRoots = [missing];
+    mockNodeCrawl.mockImplementation(async (options, crawlWatchers) => {
+      expect(crawlWatchers).toHaveLength(3);
+      expect(crawlWatchers?.[1]).toBeNull();
+      crawlWatchers?.[2]?.onDirectory(otherSrc);
+      return crawlResult([]);
+    });
+    const watcher = new Watcher({
+      ...watcherOptions(false, null, true),
+      roots: [rootDir, missing, otherRoot],
+    });
+
+    await watcher.crawl(emptyState());
+
+    expect(
+      mockStartedBackends.map(b => [b.root, b.crawledDirectories]),
+    ).toEqual([
+      [rootDir, []],
+      [missing, []],
+      [otherRoot, [otherSrc]],
+    ]);
   });
 
   test('a scoped recrawl is not reported to the watcher', async () => {

@@ -136,7 +136,10 @@ export default class WatchmanWatcher extends AbstractWatcher {
 
       // If the crawl gave us a clock for this watch root, subscribe `since`
       // it, so that changes made between the crawl and this subscription are
-      // reported rather than missed. Otherwise request a fresh clock.
+      // reported rather than missed. Otherwise request a fresh clock, once
+      // Watchman has caught up with the disk, so that a change already made,
+      // e.g. a file written just before addRoot(), is not reported against
+      // a state that predates it.
       const sinceClock = self.#clocks?.get(
         normalizePathSeparatorsToPosix(resp.watch),
       );
@@ -144,7 +147,11 @@ export default class WatchmanWatcher extends AbstractWatcher {
       if (sinceClock != null) {
         subscribe(sinceClock);
       } else {
-        self.#client.command(['clock', getWatchRoot()], onClock);
+        self.#client.command(
+          // Watchman's default sync timeout for a query.
+          ['clock', getWatchRoot(), {sync_timeout: 60000}],
+          onClock,
+        );
       }
     }
 
@@ -219,6 +226,13 @@ export default class WatchmanWatcher extends AbstractWatcher {
       this.subscriptionName,
       'Invalid subscription event.',
     );
+
+    // Watchman ends a subscription when its watch ends, e.g. when the watch
+    // root is deleted.
+    if (resp.canceled === true) {
+      this.emitRootLost();
+      return;
+    }
 
     if (Array.isArray(resp.files)) {
       resp.files.forEach(change => this.#handleFileChange(change, resp.clock));
