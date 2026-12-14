@@ -208,6 +208,20 @@ function bindRequireCallElements(
   return {depIndex: depIndex.value, exprPath: requireCallPath};
 }
 
+// `$SHBuiltin.moduleFactory(id, fn)`, which wraps a module factory under
+// `unstable_staticHermesOptimizedRequire`.
+function isStaticHermesModuleFactory(node: Node): boolean {
+  return (
+    node.type === 'CallExpression' &&
+    node.callee.type === 'MemberExpression' &&
+    node.callee.computed !== true &&
+    node.callee.object.type === 'Identifier' &&
+    node.callee.object.name === '$SHBuiltin' &&
+    node.callee.property.type === 'Identifier' &&
+    node.callee.property.name === 'moduleFactory'
+  );
+}
+
 function bindModuleIRElements(file: IRFile): Readonly<{
   requireParamBinding: Binding,
   importDefaultParamBinding: Binding,
@@ -246,12 +260,22 @@ function bindModuleIRElements(file: IRFile): Readonly<{
           moduleDefinerFnCall.arguments.length >= 1,
           'Invalid Metro module IR',
         );
-        const moduleDefinerFn = moduleDefinerFnCall.arguments[0];
+        let moduleDefinerFn = moduleDefinerFnCall.arguments[0];
+        let factoryPath = 'body.0.expression.arguments.0';
+        if (isStaticHermesModuleFactory(moduleDefinerFn)) {
+          invariant(
+            moduleDefinerFn.type === 'CallExpression' &&
+              moduleDefinerFn.arguments.length === 2,
+            'Invalid Metro module IR',
+          );
+          moduleDefinerFn = moduleDefinerFn.arguments[1];
+          factoryPath += '.arguments.1';
+        }
         invariant(
           moduleDefinerFn.type === 'FunctionExpression',
           'Invalid Metro module IR',
         );
-        const allParamPaths = path.get('body.0.expression.arguments.0.params');
+        const allParamPaths = path.get(factoryPath + '.params');
         invariant(Array.isArray(allParamPaths), 'Invalid Metro module IR');
         invariant(allParamPaths.length >= 2, 'Invalid Metro module IR');
         const requireParamPath = allParamPaths[1];

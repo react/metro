@@ -134,6 +134,32 @@ describe('FallbackWatcher', () => {
     await rm(watchRoot, {recursive: true});
   });
 
+  test('does not open new watches when a startup read finishes after stopping', async () => {
+    const child = join(watchRoot, 'child');
+    mutedDirs.add(watchRoot);
+    await mkdir(child);
+    let releaseRead = () => {};
+    const reading = new Promise(resolve => (releaseRead = resolve));
+    jest
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation(async (dir, ...args) => {
+        calls.push(`readdir:${String(dir)}`);
+        const entries = await unmockedReaddir(dir, ...args);
+        if (dir === watchRoot) {
+          await reading;
+        }
+        return entries;
+      });
+    const starting = watcher?.startWatching();
+    await waitFor(() => indexOfCall('readdir', watchRoot) >= 0);
+
+    await watcher?.stopWatching();
+    releaseRead();
+    await starting;
+
+    expect(indexOfCall('watch', child)).toBe(-1);
+  });
+
   // A file written into a directory after it has been listed but before it is
   // watched is reported by neither the listing nor any subsequent event, and is
   // missed until the next full crawl. This is how installing a package against

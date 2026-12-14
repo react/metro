@@ -1299,7 +1299,12 @@ export default class FileMap extends EventEmitter {
       this.#watcher != null,
       'Expected #watcher to have been initialised by build()',
     );
-    await this.#watcher.watch(onChange, clocks);
+    try {
+      await this.#watcher.watch(onChange, clocks);
+    } catch (error) {
+      this.#stopChangePolling();
+      throw error;
+    }
 
     if (this.#options.healthCheck.enabled) {
       const performHealthCheck = () => {
@@ -1322,10 +1327,16 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('watch_end');
   }
 
-  async end(): Promise<void> {
-    if (this.#changeInterval) {
+  #stopChangePolling(): void {
+    if (this.#changeInterval != null) {
       clearInterval(this.#changeInterval);
     }
+    this.#changeInterval = null;
+    this.#flushPendingChanges = null;
+  }
+
+  async end(): Promise<void> {
+    this.#stopChangePolling();
     if (this.#healthCheckInterval) {
       clearInterval(this.#healthCheckInterval);
     }

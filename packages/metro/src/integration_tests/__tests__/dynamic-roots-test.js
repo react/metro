@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -61,7 +62,6 @@ describe("Metro's own @babel/runtime outside every configured root", () => {
     let onCloseResolve;
     serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
     ({httpServer} = await Metro.runServer(config, {
-      reporter: {update() {}},
       onClose: () => {
         onCloseResolve();
       },
@@ -155,6 +155,7 @@ describe("Metro's own metro-runtime outside every configured root", () => {
     const result = await Metro.runBuild(config, {
       entry: 'metro-runtime/index.js',
     });
+    // $FlowFixMe[incompatible-use] - the bundle evaluates to the entry's exports
     await expect(execBundle(result.code).lazyValue).resolves.toBe('lazy');
   });
 
@@ -172,6 +173,7 @@ describe("Metro's own metro-runtime outside every configured root", () => {
       },
       {entry: 'metro-runtime/empty.js'},
     );
+    // $FlowFixMe[incompatible-use] - the bundle evaluates to the entry's exports
     expect(execBundle(result.code).emptyValue).toEqual({});
   });
 });

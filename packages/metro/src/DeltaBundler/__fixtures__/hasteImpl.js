@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
@@ -16,7 +17,7 @@ const fs = require('node:fs');
  * Simple hasteImpl that parses @providesModule annotation from JS modules.
  */
 module.exports = {
-  getHasteName(filename: string) {
+  getHasteName(filename: string): ?string {
     const matches = fs
       .readFileSync(filename, 'utf8')
       .match(/@providesModule ([^\n]+)/);
@@ -27,7 +28,7 @@ module.exports = {
 
     return matches[1];
   },
-  getCacheKey() {
+  getCacheKey(): string {
     return 'hasteImplFixture';
   },
 };
