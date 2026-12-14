@@ -105,11 +105,31 @@ export class ModuleResolver {
   // An empty module, the result of resolving `emptyModulePath` from the project root.
   _cachedEmptyModule: ?BundlerResolution;
   _isResolvingEmptyModule: boolean = false;
+  // The capabilities of a resolution that records nothing, created once.
+  _unobserved: Readonly<{
+    fileSystemLookup: FileSystemLookup,
+    getPackage: (packageJsonPath: string) => ?PackageJson,
+    getPackageForModule: (absolutePath: string) => ?PackageForModule,
+    resolveAsset: ResolveAsset,
+  }>;
 
   constructor(options: Options) {
     this._options = options;
-    const {projectRoot} = this._options;
+    const {
+      fileSystemLookup,
+      getPackage,
+      getPackageForModule,
+      projectRoot,
+      resolveAsset,
+    } = this._options;
     this._projectRootFakeModulePath = path.join(projectRoot, '_');
+    this._unobserved = {
+      fileSystemLookup: filePath => fileSystemLookup(filePath),
+      getPackage: packageJsonPath => getPackage(packageJsonPath),
+      getPackageForModule: absolutePath => getPackageForModule(absolutePath),
+      resolveAsset: (dirPath, assetName, extension) =>
+        resolveAsset(dirPath, assetName, extension),
+    };
   }
 
   _getEmptyModule(): BundlerResolution {
@@ -278,17 +298,20 @@ export class ModuleResolver {
         dev: resolverOptions.dev,
         disableHierarchicalLookup,
         extraNodeModules,
+        // Capabilities are wrapped, so that more arguments from a custom
+        // resolver (e.g. through `Array.prototype.map`) aren't taken for
+        // observations.
         fileSystemLookup:
           observations == null
-            ? fileSystemLookup
+            ? this._unobserved.fileSystemLookup
             : filePath => fileSystemLookup(filePath, observations),
         getPackage:
           observations == null
-            ? getPackage
+            ? this._unobserved.getPackage
             : packageJsonPath => getPackage(packageJsonPath, observations),
         getPackageForModule:
           observations == null
-            ? getPackageForModule
+            ? this._unobserved.getPackageForModule
             : absolutePath => getPackageForModule(absolutePath, observations),
         isESMImport: dependency.data.isESMImport,
         mainFields,
@@ -297,7 +320,7 @@ export class ModuleResolver {
         preferNativePlatform,
         resolveAsset:
           observations == null
-            ? resolveAsset
+            ? this._unobserved.resolveAsset
             : (dirPath, assetName, extension) =>
                 resolveAsset(dirPath, assetName, extension, observations),
         // Recorded by name, found or not: lookups fall back across platforms
