@@ -266,13 +266,11 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
                 return;
               }
               const init: Expression = maybeInit;
-              const initPath = declarationPath.get('init');
 
-              if (Array.isArray(initPath)) {
-                return;
-              }
-
-              const initLoc = getNearestLocFromPath(initPath);
+              // Start from the call, not `init`. In `const a = require('m').b`
+              // the member expression may have the location of a reference to
+              // `b`, rather than of the import that introduced it.
+              const initLoc = getNearestLocFromPath(path);
 
               deleteLocation(init);
               traverse(init, {
@@ -650,12 +648,24 @@ function getInlineableModule(
     : {moduleName, requireFnName: fnName};
 }
 
+// A call that has already been inlined has no `loc`, but carries the location of
+// its original declaration, which takes precedence over the `loc` of any
+// enclosing node. collectDependencies resolves locations in the same way, and
+// matches them against import declarations to tell ESM imports from requires.
 function getNearestLocFromPath(path: NodePath<>): ?BabelSourceLocation {
   let current: ?(NodePath<> | NodePath<Node>) = path;
-  while (current && !current.node.loc) {
+  while (
+    current &&
+    !current.node.loc &&
+    // $FlowFixMe[prop-missing] METRO_INLINE_REQUIRES_INIT_LOC is Metro-specific and not typed
+    !current.node.METRO_INLINE_REQUIRES_INIT_LOC
+  ) {
     current = current.parentPath;
   }
-  return current?.node.loc;
+  return (
+    // $FlowFixMe[prop-missing] METRO_INLINE_REQUIRES_INIT_LOC is Metro-specific and not typed
+    current?.node.METRO_INLINE_REQUIRES_INIT_LOC ?? current?.node.loc
+  );
 }
 
 // check if a node is a branch
