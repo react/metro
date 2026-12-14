@@ -668,4 +668,113 @@ describe('constant expressions', () => {
 
     compare([constantFoldingPlugin], code, code);
   });
+
+  test('does not fold a var assigned only inside a block the read is not in', () => {
+    const code = `
+      export function f(x, y) {
+        if (x) {
+          var a = true;
+        }
+        if (y) {
+          return a ? 'yes' : 'no';
+        }
+      }
+      export function g(items) {
+        for (const item of items) {
+          var b = 'last';
+        }
+        return b === 'last' ? 1 : 2;
+      }
+      export function h(kind) {
+        switch (kind) {
+          case 1:
+            var c = 2;
+            break;
+          case 2:
+            return c * 3;
+        }
+      }
+      export function k(load) {
+        try {
+          load();
+          var d = 'loaded';
+        } catch {}
+        return d === 'loaded' ? 1 : 2;
+      }
+    `;
+
+    compare([constantFoldingPlugin], code, code);
+  });
+
+  test('still folds a var whose declaration always runs before the read', () => {
+    const code = `
+      var DEBUG = false;
+      export var LEVEL = 2;
+      export function log(message) {
+        if (DEBUG) {
+          console.log(message);
+        }
+        return LEVEL > 1 ? 'verbose' : 'quiet';
+      }
+      export function f(x, y) {
+        var a = true;
+        if (y) {
+          return a ? 'yes' : 'no';
+        }
+      }
+      export function g(x) {
+        if (x) {
+          var b = 'on';
+          return b === 'on' ? 1 : 2;
+        }
+      }
+      export function n() {
+        for (var i = 0, count = 3; i < count; i++) {}
+        return count * 2;
+      }
+    `;
+
+    const expected = `
+      var DEBUG = false;
+      export var LEVEL = 2;
+      export function log(message) {
+        return 'verbose';
+      }
+      export function f(x, y) {
+        var a = true;
+        if (y) {
+          return 'yes';
+        }
+      }
+      export function g(x) {
+        if (x) {
+          var b = 'on';
+          return 1;
+        }
+      }
+      export function n() {
+        for (var i = 0, count = 3; i < count; i++) {}
+        return 6;
+      }
+    `;
+
+    compare([constantFoldingPlugin], code, expected);
+  });
+
+  test('a var assigned in a skipped branch reads as undefined at runtime', () => {
+    const code = `
+      function f(x, y) {
+        if (x) {
+          var a = true;
+        }
+        if (y) {
+          return a ? 'yes' : 'no';
+        }
+      }
+      f(false, true);
+    `;
+
+    const ast = transformToAst([constantFoldingPlugin], code, {});
+    expect(vm.runInNewContext(generate(ast).code)).toBe('no');
+  });
 });
