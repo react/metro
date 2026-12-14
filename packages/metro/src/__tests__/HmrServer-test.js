@@ -51,6 +51,7 @@ jest.mock('../lib/transformHelpers', () => ({
 jest.mock('../IncrementalBundler');
 
 describe('HmrServer', () => {
+  let config;
   let hmrServer;
   let incrementalBundlerMock;
   const getRevisionMock = jest.fn();
@@ -142,7 +143,7 @@ describe('HmrServer', () => {
     });
 
     report.mockClear();
-    const config = mergeConfig(getDefaultValues(p('/root')), {
+    config = mergeConfig(getDefaultValues(p('/root')), {
       serializer: {experimentalSerializerHook: () => {}},
       reporter: {update: report},
       transformer: {
@@ -389,6 +390,119 @@ describe('HmrServer', () => {
     );
 
     expect(getRevisionByGraphIdMock).toBeCalledWith(
+      getGraphId(
+        p('/root/EntryPoint.js'),
+        {
+          customTransformOptions: {},
+          dev: true,
+          minify: false,
+          platform: 'ios',
+          type: 'module',
+          unstable_transformProfile: 'default',
+        },
+        {
+          shallow: false,
+          lazy: false,
+          unstable_allowRequireContext: false,
+          resolverOptions: {
+            dev: true,
+          },
+        },
+      ),
+    );
+  });
+
+  test.each([
+    [
+      'a normal URL',
+      'http://localhost/EntryPoint.bundle?platform=ios&dev=true',
+    ],
+    [
+      'a JSC-safe URL',
+      'http://localhost/EntryPoint.bundle//&platform=ios&dev=true',
+    ],
+  ])(
+    'should register an entry point given %s',
+    async (_label, entryPointUrl) => {
+      const rewriteRequestUrl = jest.spyOn(config.server, 'rewriteRequestUrl');
+      const sendMessage = jest.fn();
+      const client = await hmrServer.onClientConnect(
+        'ws://localhost/hot',
+        sendMessage,
+      );
+      await message(
+        client,
+        {type: 'register-entrypoints', entryPoints: [entryPointUrl]},
+        sendMessage,
+      );
+
+      expect(rewriteRequestUrl).toHaveBeenCalledWith(
+        'http://localhost/EntryPoint.bundle?platform=ios&dev=true',
+      );
+      expect(getRevisionByGraphIdMock).toHaveBeenLastCalledWith(
+        getGraphId(
+          p('/root/EntryPoint.js'),
+          {
+            customTransformOptions: {},
+            dev: true,
+            minify: false,
+            platform: 'ios',
+            type: 'module',
+            unstable_transformProfile: 'default',
+          },
+          {
+            shallow: false,
+            lazy: false,
+            unstable_allowRequireContext: false,
+            resolverOptions: {
+              dev: true,
+            },
+          },
+        ),
+      );
+
+      sendMessage.mockReset();
+      updateGraphMock.mockResolvedValue({
+        revision: {id: 'rev1', graph: mockedGraph},
+        delta: {
+          added: new Map(),
+          modified: new Map([[hiModule.path, hiModule]]),
+          deleted: new Set(),
+        },
+      });
+      await emitChangeEvent();
+
+      const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+      expect(messages).toMatchObject([
+        {type: 'update-start'},
+        {
+          type: 'update',
+          body: {
+            modified: [
+              {
+                sourceURL:
+                  'http://localhost/hi.bundle//&platform=ios&dev=true&minify=false&modulesOnly=true&runModule=false&shallow=true',
+              },
+            ],
+          },
+        },
+        {type: 'update-done'},
+      ]);
+    },
+  );
+
+  test('should normalize a JSC-safe URL returned by rewriteRequestUrl', async () => {
+    jest
+      .spyOn(config.server, 'rewriteRequestUrl')
+      .mockImplementation(url =>
+        url.replace('Entry.bundle?', 'EntryPoint.bundle//&'),
+      );
+
+    await connect('/Entry.bundle?platform=ios', undefined, {
+      baseUrl: 'http://localhost',
+    });
+
+    expect(getRevisionByGraphIdMock).toHaveBeenLastCalledWith(
       getGraphId(
         p('/root/EntryPoint.js'),
         {

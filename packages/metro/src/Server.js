@@ -67,6 +67,7 @@ import {
 import parseBundleOptionsFromBundleRequestUrl from './lib/parseBundleOptionsFromBundleRequestUrl';
 import parseJsonBody from './lib/parseJsonBody';
 import {RESERVED_STRING} from './lib/reservedString';
+import rewriteAndNormalizeRequestUrl from './lib/rewriteAndNormalizeRequestUrl';
 import RootUrlMap from './lib/RootUrlMap';
 import splitBundleOptions from './lib/splitBundleOptions';
 import * as transformHelpers from './lib/transformHelpers';
@@ -76,7 +77,6 @@ import MultipartResponse from './Server/MultipartResponse';
 import symbolicate from './Server/symbolicate';
 import {SourcePathsMode} from './shared/types';
 import debugModule from 'debug';
-import * as jscSafeUrl from 'jsc-safe-url';
 import {Logger} from 'metro-core';
 import mime from 'mime-types';
 import fs from 'node:fs';
@@ -645,8 +645,9 @@ export default class Server {
   }
 
   _rewriteAndNormalizeUrl(requestUrl: string): string {
-    return jscSafeUrl.toNormalUrl(
-      this._config.server.rewriteRequestUrl(jscSafeUrl.toNormalUrl(requestUrl)),
+    return rewriteAndNormalizeRequestUrl(
+      requestUrl,
+      this._config.server.rewriteRequestUrl,
     );
   }
 
