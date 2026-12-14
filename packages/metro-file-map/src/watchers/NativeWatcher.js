@@ -54,6 +54,7 @@ export default class NativeWatcher extends AbstractWatcher {
    * Promise chain to emit events in the order they were received.
    */
   #emitQueue: Promise<void> = Promise.resolve();
+  #stopped: boolean = false;
 
   static isSupported(): boolean {
     return platform() === 'darwin';
@@ -84,7 +85,17 @@ export default class NativeWatcher extends AbstractWatcher {
     if (!(await this.recordRootIdentity())) {
       return;
     }
-    this.#fsWatcher = watch(
+    this.#watch();
+    debug('Watching %s', this.root);
+    // FSEvents reports nothing to a watch whose ancestor directory is deleted.
+    this.pollRoot(() => {
+      // In order after any events already being handled.
+      this.#emitQueue = this.#emitQueue.then(() => this.emitRootLost());
+    });
+  }
+
+  #watch(): void {
+    const fsWatcher = watch(
       getWatchRoot(this.root),
       {
         // Don't hold the process open if we forget to close()
@@ -118,19 +129,71 @@ export default class NativeWatcher extends AbstractWatcher {
         });
       },
     );
-
-    debug('Watching %s', this.root);
-    // FSEvents reports nothing to a watch whose ancestor directory is deleted.
-    this.pollRoot(() => {
-      // In order after any events already being handled.
-      this.#emitQueue = this.#emitQueue.then(() => this.emitRootLost());
+    fsWatcher.on('error', error => {
+      this.#recoverWatch(fsWatcher, error);
     });
+    this.#fsWatcher = fsWatcher;
+  }
+
+  /**
+   * The root's watch failed, and Node has closed it. It may have missed
+   * changes, so watch the root again, then have the file map recrawl it. A
+   * root that is gone or replaced is reported lost instead, and a watch that
+   * keeps failing is reported as an error.
+   *
+   * On macOS, this is FSEventStreamStart failing (EMFILE, reported to every
+   * handle) or ENOMEM, either of which can pass.
+   */
+  #recoverWatch(fsWatcher: FSWatcher, error: Error): void {
+    if (this.#stopped || this.#fsWatcher !== fsWatcher) {
+      return;
+    }
+    if (!this.allowRecovery('')) {
+      this.emitError(error);
+      return;
+    }
+    this.isRootLost()
+      .then(lost => {
+        if (this.#stopped) {
+          return;
+        }
+        let rootLost = lost;
+        if (!rootLost) {
+          debug(
+            'Watching %s again after an error: %s',
+            this.root,
+            error.message,
+          );
+          try {
+            this.#watch();
+          } catch (watchError) {
+            // Deleted, or replaced by a file, since it was checked.
+            if (
+              watchError?.code !== 'ENOENT' &&
+              watchError?.code !== 'ENOTDIR'
+            ) {
+              throw watchError;
+            }
+            rootLost = true;
+          }
+        }
+        // After any events already queued.
+        this.#emitQueue = this.#emitQueue.then(() => {
+          if (rootLost) {
+            this.emitRootLost();
+          } else {
+            this.emitFileEvent({event: RECRAWL_EVENT, relativePath: ''});
+          }
+        });
+      })
+      .catch((recoveryError: Error) => this.emitError(recoveryError));
   }
 
   /**
    * End watching.
    */
   async stopWatching(): Promise<void> {
+    this.#stopped = true;
     await super.stopWatching();
     if (this.#fsWatcher) {
       this.#fsWatcher.close();
@@ -210,11 +273,18 @@ export default class NativeWatcher extends AbstractWatcher {
         },
       };
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
+      // Gone, or a directory above it was replaced by a file.
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        return {event: DELETE_EVENT, relativePath};
+      }
+      // What's at this path is unknown, so have its directory recrawled.
+      const parent = path.dirname(relativePath);
+      const parentPath = parent === '.' ? '' : parent;
+      if (!this.allowRecovery(parentPath)) {
         throw error;
       }
-
-      return {event: DELETE_EVENT, relativePath};
+      debug('Recrawling %s after an error: %s', parentPath, error.message);
+      return {event: RECRAWL_EVENT, relativePath: parentPath};
     }
   }
 }
