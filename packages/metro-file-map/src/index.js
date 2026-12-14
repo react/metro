@@ -45,6 +45,7 @@ import type {
   WatchmanClocks,
 } from './flow-types';
 import type {DirectoryPoller} from './lib/pollForDirectory';
+import type {WatchError} from './Watcher';
 
 import {DiskCacheManager} from './cache/DiskCacheManager';
 import H from './constants';
@@ -1056,6 +1057,9 @@ export default class FileMap extends EventEmitter {
     });
     const watcher = this.#watcher;
     watcher.on('status', status => this.emit('status', status));
+    // A watch failed and could not be re-established, so the file map may miss
+    // changes from now on. With no 'error' listener, this ends the process.
+    watcher.on('error', (error: WatchError) => this.emit('error', error));
     return watcher;
   }
 

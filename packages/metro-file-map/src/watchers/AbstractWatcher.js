@@ -36,6 +36,7 @@ export class AbstractWatcher implements WatcherBackend {
   #emitter: EventEmitter = new EventEmitter();
   #rootIdentity: ?DirectoryIdentity = null;
   #rootLost: boolean = false;
+  #stopped: boolean = false;
 
   /**
    * Whether a watch reports every change made after `startWatching` resolves.
@@ -78,6 +79,7 @@ export class AbstractWatcher implements WatcherBackend {
   }
 
   async stopWatching(): Promise<void> {
+    this.#stopped = true;
     this.#emitter.removeAllListeners();
   }
 
@@ -123,7 +125,15 @@ export class AbstractWatcher implements WatcherBackend {
     this.emitFileEvent({event: LOST_EVENT, relativePath: ''});
   }
 
+  /**
+   * Report an error the backend could not recover from, after which changes
+   * may be missed. Errors raised once the backend has stopped, e.g. by work
+   * still in flight, are dropped.
+   */
   emitError(error: Error) {
+    if (this.#stopped) {
+      return;
+    }
     this.#emitter.emit('error', error);
   }
 
