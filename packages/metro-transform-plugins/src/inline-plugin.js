@@ -208,3 +208,37 @@ export default function inlinePlugin(
     },
   };
 }
+
+/**
+ * Whether the inline plugin, run with these options, could replace this node,
+ * judged by the node's shape alone. If this is false for every node of an
+ * AST, the plugin leaves that AST unchanged.
+ */
+export function mayInlineNode(
+  node: Node,
+  options: Readonly<{dev: boolean, inlinePlatform: boolean, ...}>,
+): boolean {
+  switch (node.type) {
+    case 'Identifier':
+      return !options.dev && node.name === dev.name;
+    case 'MemberExpression': {
+      const property = node.property;
+      return (
+        property.type === 'Identifier' &&
+        ((options.inlinePlatform && property.name === 'OS') ||
+          (!options.dev && property.name === nodeEnv.name))
+      );
+    }
+    case 'CallExpression': {
+      const callee = node.callee;
+      return (
+        options.inlinePlatform &&
+        callee.type === 'MemberExpression' &&
+        callee.property.type === 'Identifier' &&
+        callee.property.name === 'select'
+      );
+    }
+    default:
+      return false;
+  }
+}

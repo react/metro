@@ -11,12 +11,14 @@
 'use strict';
 
 import type {PluginOptions, State} from '../inline-requires-plugin';
-import type {Plugins} from '@babel/core';
+import type {BabelCoreOptions, Plugins} from '@babel/core';
 import type {Node as BabelNode} from '@babel/types';
 import type {PluginTesterOptions} from 'babel-plugin-tester';
 
 import importExportPlugin from '../import-export-plugin';
-import inlineRequiresPlugin from '../inline-requires-plugin';
+import inlineRequiresPlugin, {
+  inlineFileRequires,
+} from '../inline-requires-plugin';
 import validateOutputAst from './validateOutputAst';
 import * as babel from '@babel/core';
 import pluginTester from 'babel-plugin-tester';
@@ -575,5 +577,46 @@ describe('inline-requires', () => {
         '};',
       ].join(''),
     );
+  });
+});
+
+describe('inlineFileRequires', () => {
+  const transformOptions: BabelCoreOptions = {
+    ast: true,
+    babelrc: false,
+    browserslistConfigFile: false,
+    code: false,
+    configFile: false,
+  };
+  const testCases: ReadonlyArray<[string, string]> = Object.entries(
+    TEST_CASES,
+  ).map(([name, testCase]) => [
+    name,
+    // $FlowFixMe[prop-missing] Every test case has code.
+    testCase.code,
+  ]);
+
+  describe.each([true, false])('memoizeCalls=%s:', memoizeCalls => {
+    const opts: PluginOptions = {
+      ignoredRequires: ['CommonFoo'],
+      inlineableCalls: ['customStuff'],
+      memoizeCalls,
+    };
+
+    test.each(testCases)('inlines as the plugin does: %s', (_name, code) => {
+      const expected = nullthrows(
+        babel.transformSync(code, {
+          ...transformOptions,
+          plugins: [[inlineRequiresPlugin, opts]],
+        }).ast,
+      );
+      const ast = nullthrows(babel.transformSync(code, transformOptions).ast);
+      inlineFileRequires(babel, ast, opts);
+      expect(
+        babel.transformFromAstSync(ast, code, {configFile: false}).code,
+      ).toBe(
+        babel.transformFromAstSync(expected, code, {configFile: false}).code,
+      );
+    });
   });
 });

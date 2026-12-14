@@ -14,10 +14,13 @@ import type {NodePath, Scope} from '@babel/traverse';
 import type {
   CallExpression,
   Expression,
+  File,
   MemberExpression,
   Node,
   Program,
 } from '@babel/types';
+
+import nullthrows from 'nullthrows';
 
 type Types = Babel['types'];
 
@@ -67,302 +70,330 @@ export type State = {
  * Destructuring with defaults, rest elements, nesting or computed keys is not
  * inlined.
  */
-export default ({types: t, traverse}: Babel): PluginObj<State> => ({
+export default (babel: Babel): PluginObj<State> => ({
   name: 'inline-requires',
   visitor: {
     Program: {
       enter() {},
       exit(path: NodePath<Program>, state: State): void {
-        const ignoredRequires = new Set<string>();
-        const inlineableCalls = new Set(['require']);
-        const nonMemoizedModules = new Set<string>();
-        let memoizeCalls = false;
-        const opts = state.opts;
-
-        if (opts != null) {
-          opts.ignoredRequires?.forEach(name => ignoredRequires.add(name));
-          opts.inlineableCalls?.forEach(name => inlineableCalls.add(name));
-          opts.nonMemoizedModules?.forEach(name =>
-            nonMemoizedModules.add(name),
-          );
-          memoizeCalls = opts.memoizeCalls ?? false;
-        }
-
-        const programNode = path.scope.block;
-        if (programNode.type !== 'Program') {
-          return;
-        }
-        const program: Program = programNode;
-
-        // Inlines `const {a, b: c} = require('m')` by replacing each reference
-        // to `a` or `c` with `require('m').a` or `require('m').b`. When calls
-        // are memoized, all properties share one memoized module, so each
-        // scope requires `m` at most once.
-        function inlineDestructuredRequire(
-          {
-            declarationPath,
-            moduleName,
-            requireFnName,
-            properties,
-          }: InlineableDestructuring,
-          state: State,
-        ): void {
-          const references: Array<{key: string, referencePath: NodePath<>}> =
-            [];
-          for (const {key, localName} of properties) {
-            const binding = declarationPath.scope.getBinding(localName);
-            if (
-              binding == null ||
-              binding.constantViolations.length > 0 ||
-              isExcludedMemberAssignment(moduleName, key, state)
-            ) {
-              return;
-            }
-            for (const referencePath of binding.referencePaths) {
-              references.push({key, referencePath});
-            }
-          }
-          if (
-            !references.every(({referencePath}) =>
-              canInlineAt(t, referencePath),
-            )
-          ) {
-            return;
-          }
-          // A memoized require is only assigned by the first reference in a
-          // scope, so references are replaced in program order. Source
-          // positions can't be used for this, because nodes inserted by
-          // earlier plugins (e.g. `exports.a = a`) have none.
-          const positions = new Map(
-            references.map(({referencePath}) => [
-              referencePath,
-              getTreePosition(t, referencePath),
-            ]),
-          );
-          references.sort((a, b) =>
-            compareTreePositions(
-              positions.get(a.referencePath) ?? [],
-              positions.get(b.referencePath) ?? [],
-            ),
-          );
-
-          const declarator = declarationPath.node;
-          const initPath = declarationPath.get('init');
-          if (
-            declarator.type !== 'VariableDeclarator' ||
-            declarator.init == null ||
-            Array.isArray(initPath)
-          ) {
-            return;
-          }
-          const init: Expression = declarator.init;
-          const initLoc = getNearestLocFromPath(initPath);
-          deleteLocation(init);
-          traverse(init, {
-            noScope: true,
-            enter: path => deleteLocation(path.node),
-          });
-
-          const getRequireExpr = () => {
-            const refExpr = t.cloneDeep(init);
-            // $FlowFixMe[prop-missing]
-            refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
-            return refExpr;
-          };
-          const getMember = (object: Expression, key: string) =>
-            t.isValidIdentifier(key)
-              ? t.memberExpression(object, t.identifier(key))
-              : t.memberExpression(object, t.stringLiteral(key), true);
-
-          let memoVarName: ?string = null;
-          if (
-            memoizeCalls &&
-            references.length > 0 &&
-            !nonMemoizedModules.has(moduleName)
-          ) {
-            memoVarName = path.scope.generateUid(moduleName);
-            program.body.unshift(
-              t.variableDeclaration('var', [
-                t.variableDeclarator(t.identifier(memoVarName)),
-              ]),
-            );
-          }
-
-          const scopesWithInlinedRequire = new Set<Scope>();
-          for (const {key, referencePath} of references) {
-            referencePath.scope.rename(requireFnName);
-            if (memoVarName == null) {
-              referencePath.replaceWith(getMember(getRequireExpr(), key));
-              continue;
-            }
-            referencePath.scope.rename(memoVarName);
-            const memoOrCall = t.logicalExpression(
-              '||',
-              t.identifier(memoVarName),
-              t.assignmentExpression(
-                '=',
-                t.identifier(memoVarName),
-                getRequireExpr(),
-              ),
-            );
-            // Reuse the memoized module directly once this scope has
-            // assigned it, as for identifier aliases below.
-            if (!isDirectlyEnclosedByBlock(t, referencePath)) {
-              referencePath.replaceWith(getMember(memoOrCall, key));
-            } else if (scopesWithInlinedRequire.has(referencePath.scope)) {
-              referencePath.replaceWith(
-                getMember(t.identifier(memoVarName), key),
-              );
-            } else {
-              referencePath.replaceWith(getMember(memoOrCall, key));
-              scopesWithInlinedRequire.add(referencePath.scope);
-            }
-          }
-
-          declarationPath.remove();
-        }
-
-        path.scope.crawl();
-        path.traverse<State>(
-          {
-            CallExpression(path, state) {
-              const destructuring = parseInlineableDestructuring(path, state);
-              if (destructuring != null) {
-                inlineDestructuredRequire(destructuring, state);
-                return;
-              }
-
-              const parseResult =
-                parseInlineableAlias(path, state) ||
-                parseInlineableMemberAlias(path, state);
-
-              if (parseResult == null) {
-                return;
-              }
-              const {declarationPath, moduleName, requireFnName} = parseResult;
-              const maybeInit = declarationPath.node.init;
-              const name = declarationPath.node.id
-                ? declarationPath.node.id.name
-                : null;
-
-              const binding =
-                name == null ? null : declarationPath.scope.getBinding(name);
-              if (
-                maybeInit == null ||
-                !t.isExpression(maybeInit) ||
-                binding == null ||
-                binding.constantViolations.length > 0
-              ) {
-                return;
-              }
-              for (const referencePath of binding.referencePaths) {
-                excludeMemberAssignment(moduleName, referencePath, state);
-              }
-              if (
-                !binding.referencePaths.every(referencePath =>
-                  canInlineAt(t, referencePath),
-                )
-              ) {
-                return;
-              }
-              const init: Expression = maybeInit;
-
-              // Start from the call, not `init`. In `const a = require('m').b`
-              // the member expression may have the location of a reference to
-              // `b`, rather than of the import that introduced it.
-              const initLoc = getNearestLocFromPath(path);
-
-              deleteLocation(init);
-              traverse(init, {
-                noScope: true,
-                enter: path => deleteLocation(path.node),
-              });
-
-              const memoVarName = parseResult.identifierName;
-
-              // Whether the module has a "var foo" at program scope, used to
-              // store the result of a require call if memoizeCalls is true.
-              let hasMemoVar = false;
-              if (
-                memoizeCalls &&
-                // Don't add a var init statement if there are no references to
-                // the lvalue of the require assignment.
-                binding.referencePaths.length > 0 &&
-                // Some modules should never be memoized even though they
-                // may be inlined.
-                !nonMemoizedModules.has(moduleName)
-              ) {
-                // create var init statement
-                const varInitStmt = t.variableDeclaration('var', [
-                  t.variableDeclarator(t.identifier(memoVarName)),
-                ]);
-                // The declaration must be removed before references are
-                // rewritten, so that renaming any shadowing bindings to
-                // `memoVarName` doesn't rename the original binding.
-                declarationPath.remove();
-                program.body.unshift(varInitStmt);
-                hasMemoVar = true;
-              }
-
-              function getMemoOrCallExpr() {
-                const refExpr = t.cloneDeep(init);
-                // $FlowFixMe[prop-missing]
-                refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
-                return t.logicalExpression(
-                  '||',
-                  t.identifier(memoVarName),
-                  t.assignmentExpression(
-                    '=',
-                    t.identifier(memoVarName),
-                    refExpr,
-                  ),
-                );
-              }
-
-              const scopesWithInlinedRequire = new Set<Scope>();
-              for (const referencePath of binding.referencePaths) {
-                referencePath.scope.rename(requireFnName);
-                if (hasMemoVar) {
-                  referencePath.scope.rename(memoVarName);
-                  // Swap the local reference with (v || v = require(m)),
-                  // unless it is directly enclosed.
-                  if (!isDirectlyEnclosedByBlock(t, referencePath)) {
-                    referencePath.replaceWith(getMemoOrCallExpr());
-                    continue;
-                  }
-                  // if the current scope already has a (v || v = require(m))
-                  // expression for module m, use identifier reference v
-                  // instead. Else use the full (v || v = require(m)) and
-                  // register the current scope for subsequent references.
-                  if (scopesWithInlinedRequire.has(referencePath.scope)) {
-                    referencePath.replaceWith(t.identifier(memoVarName));
-                  } else {
-                    referencePath.replaceWith(getMemoOrCallExpr());
-                    scopesWithInlinedRequire.add(referencePath.scope);
-                  }
-                } else {
-                  const refExpr = t.cloneDeep(init);
-                  // $FlowFixMe[prop-missing]
-                  refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
-                  referencePath.replaceWith(refExpr);
-                }
-              }
-
-              if (declarationPath.node != null) {
-                declarationPath.remove();
-              }
-            },
-          },
-          {
-            ignoredRequires,
-            inlineableCalls,
-            membersAssigned: new Map(),
-          },
-        );
+        inlineProgramRequires(babel, path, state.opts);
       },
     },
   },
 });
+
+const programPathVisitor = {
+  Program(path: NodePath<Program>, state: {path: ?NodePath<Program>}): void {
+    state.path = path;
+    path.stop();
+  },
+};
+
+/**
+ * Inlines the file's top-level requires, as the plugin does on exiting the
+ * program, using the program path and scope that Babel has cached for the
+ * file's AST, as a Babel pass over the AST without cloning it does. This
+ * matches running the plugin only when nothing else in that pass changes the
+ * AST, including Babel's internal blockHoist plugin. Returns whether it
+ * changed the AST.
+ */
+export function inlineFileRequires(
+  babel: Babel,
+  file: File,
+  opts: ?PluginOptions,
+): boolean {
+  const state: {path: ?NodePath<Program>} = {path: null};
+  babel.traverse(file, programPathVisitor, undefined, state);
+  return inlineProgramRequires(babel, nullthrows(state.path), opts);
+}
+
+/**
+ * Inlines the program's top-level requires, as the plugin does on exiting the
+ * program. Returns whether it changed the AST.
+ */
+function inlineProgramRequires(
+  {types: t, traverse}: Babel,
+  path: NodePath<Program>,
+  opts: ?PluginOptions,
+): boolean {
+  let changed = false;
+  const ignoredRequires = new Set<string>();
+  const inlineableCalls = new Set(['require']);
+  const nonMemoizedModules = new Set<string>();
+  let memoizeCalls = false;
+
+  if (opts != null) {
+    opts.ignoredRequires?.forEach(name => ignoredRequires.add(name));
+    opts.inlineableCalls?.forEach(name => inlineableCalls.add(name));
+    opts.nonMemoizedModules?.forEach(name => nonMemoizedModules.add(name));
+    memoizeCalls = opts.memoizeCalls ?? false;
+  }
+
+  const programNode = path.scope.block;
+  if (programNode.type !== 'Program') {
+    return false;
+  }
+  const program: Program = programNode;
+
+  // Inlines `const {a, b: c} = require('m')` by replacing each reference
+  // to `a` or `c` with `require('m').a` or `require('m').b`. When calls
+  // are memoized, all properties share one memoized module, so each
+  // scope requires `m` at most once.
+  function inlineDestructuredRequire(
+    {
+      declarationPath,
+      moduleName,
+      requireFnName,
+      properties,
+    }: InlineableDestructuring,
+    state: State,
+  ): void {
+    const references: Array<{key: string, referencePath: NodePath<>}> = [];
+    for (const {key, localName} of properties) {
+      const binding = declarationPath.scope.getBinding(localName);
+      if (
+        binding == null ||
+        binding.constantViolations.length > 0 ||
+        isExcludedMemberAssignment(moduleName, key, state)
+      ) {
+        return;
+      }
+      for (const referencePath of binding.referencePaths) {
+        references.push({key, referencePath});
+      }
+    }
+    if (!references.every(({referencePath}) => canInlineAt(t, referencePath))) {
+      return;
+    }
+    // A memoized require is only assigned by the first reference in a
+    // scope, so references are replaced in program order. Source
+    // positions can't be used for this, because nodes inserted by
+    // earlier plugins (e.g. `exports.a = a`) have none.
+    const positions = new Map(
+      references.map(({referencePath}) => [
+        referencePath,
+        getTreePosition(t, referencePath),
+      ]),
+    );
+    references.sort((a, b) =>
+      compareTreePositions(
+        positions.get(a.referencePath) ?? [],
+        positions.get(b.referencePath) ?? [],
+      ),
+    );
+
+    const declarator = declarationPath.node;
+    const initPath = declarationPath.get('init');
+    if (
+      declarator.type !== 'VariableDeclarator' ||
+      declarator.init == null ||
+      Array.isArray(initPath)
+    ) {
+      return;
+    }
+    const init: Expression = declarator.init;
+    const initLoc = getNearestLocFromPath(initPath);
+    changed = true;
+    deleteLocation(init);
+    traverse(init, {
+      noScope: true,
+      enter: path => deleteLocation(path.node),
+    });
+
+    const getRequireExpr = () => {
+      const refExpr = t.cloneDeep(init);
+      // $FlowFixMe[prop-missing]
+      refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
+      return refExpr;
+    };
+    const getMember = (object: Expression, key: string) =>
+      t.isValidIdentifier(key)
+        ? t.memberExpression(object, t.identifier(key))
+        : t.memberExpression(object, t.stringLiteral(key), true);
+
+    let memoVarName: ?string = null;
+    if (
+      memoizeCalls &&
+      references.length > 0 &&
+      !nonMemoizedModules.has(moduleName)
+    ) {
+      memoVarName = path.scope.generateUid(moduleName);
+      program.body.unshift(
+        t.variableDeclaration('var', [
+          t.variableDeclarator(t.identifier(memoVarName)),
+        ]),
+      );
+    }
+
+    const scopesWithInlinedRequire = new Set<Scope>();
+    for (const {key, referencePath} of references) {
+      referencePath.scope.rename(requireFnName);
+      if (memoVarName == null) {
+        referencePath.replaceWith(getMember(getRequireExpr(), key));
+        continue;
+      }
+      referencePath.scope.rename(memoVarName);
+      const memoOrCall = t.logicalExpression(
+        '||',
+        t.identifier(memoVarName),
+        t.assignmentExpression(
+          '=',
+          t.identifier(memoVarName),
+          getRequireExpr(),
+        ),
+      );
+      // Reuse the memoized module directly once this scope has
+      // assigned it, as for identifier aliases below.
+      if (!isDirectlyEnclosedByBlock(t, referencePath)) {
+        referencePath.replaceWith(getMember(memoOrCall, key));
+      } else if (scopesWithInlinedRequire.has(referencePath.scope)) {
+        referencePath.replaceWith(getMember(t.identifier(memoVarName), key));
+      } else {
+        referencePath.replaceWith(getMember(memoOrCall, key));
+        scopesWithInlinedRequire.add(referencePath.scope);
+      }
+    }
+
+    declarationPath.remove();
+  }
+
+  path.scope.crawl();
+  path.traverse<State>(
+    {
+      shouldSkip: cannotContainInlineableCall,
+      CallExpression(path, state) {
+        const destructuring = parseInlineableDestructuring(path, state);
+        if (destructuring != null) {
+          inlineDestructuredRequire(destructuring, state);
+          return;
+        }
+
+        const parseResult =
+          parseInlineableAlias(path, state) ||
+          parseInlineableMemberAlias(path, state);
+
+        if (parseResult == null) {
+          return;
+        }
+        const {declarationPath, moduleName, requireFnName} = parseResult;
+        const maybeInit = declarationPath.node.init;
+        const name = declarationPath.node.id
+          ? declarationPath.node.id.name
+          : null;
+
+        const binding =
+          name == null ? null : declarationPath.scope.getBinding(name);
+        if (
+          maybeInit == null ||
+          !t.isExpression(maybeInit) ||
+          binding == null ||
+          binding.constantViolations.length > 0
+        ) {
+          return;
+        }
+        for (const referencePath of binding.referencePaths) {
+          excludeMemberAssignment(moduleName, referencePath, state);
+        }
+        if (
+          !binding.referencePaths.every(referencePath =>
+            canInlineAt(t, referencePath),
+          )
+        ) {
+          return;
+        }
+        const init: Expression = maybeInit;
+
+        // Start from the call, not `init`. In `const a = require('m').b`
+        // the member expression may have the location of a reference to
+        // `b`, rather than of the import that introduced it.
+        const initLoc = getNearestLocFromPath(path);
+
+        changed = true;
+        deleteLocation(init);
+        traverse(init, {
+          noScope: true,
+          enter: path => deleteLocation(path.node),
+        });
+
+        const memoVarName = parseResult.identifierName;
+
+        // Whether the module has a "var foo" at program scope, used to
+        // store the result of a require call if memoizeCalls is true.
+        let hasMemoVar = false;
+        if (
+          memoizeCalls &&
+          // Don't add a var init statement if there are no references to
+          // the lvalue of the require assignment.
+          binding.referencePaths.length > 0 &&
+          // Some modules should never be memoized even though they
+          // may be inlined.
+          !nonMemoizedModules.has(moduleName)
+        ) {
+          // create var init statement
+          const varInitStmt = t.variableDeclaration('var', [
+            t.variableDeclarator(t.identifier(memoVarName)),
+          ]);
+          // The declaration must be removed before references are
+          // rewritten, so that renaming any shadowing bindings to
+          // `memoVarName` doesn't rename the original binding.
+          declarationPath.remove();
+          program.body.unshift(varInitStmt);
+          hasMemoVar = true;
+        }
+
+        function getMemoOrCallExpr() {
+          const refExpr = t.cloneDeep(init);
+          // $FlowFixMe[prop-missing]
+          refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
+          return t.logicalExpression(
+            '||',
+            t.identifier(memoVarName),
+            t.assignmentExpression('=', t.identifier(memoVarName), refExpr),
+          );
+        }
+
+        const scopesWithInlinedRequire = new Set<Scope>();
+        for (const referencePath of binding.referencePaths) {
+          referencePath.scope.rename(requireFnName);
+          if (hasMemoVar) {
+            referencePath.scope.rename(memoVarName);
+            // Swap the local reference with (v || v = require(m)),
+            // unless it is directly enclosed.
+            if (!isDirectlyEnclosedByBlock(t, referencePath)) {
+              referencePath.replaceWith(getMemoOrCallExpr());
+              continue;
+            }
+            // if the current scope already has a (v || v = require(m))
+            // expression for module m, use identifier reference v
+            // instead. Else use the full (v || v = require(m)) and
+            // register the current scope for subsequent references.
+            if (scopesWithInlinedRequire.has(referencePath.scope)) {
+              referencePath.replaceWith(t.identifier(memoVarName));
+            } else {
+              referencePath.replaceWith(getMemoOrCallExpr());
+              scopesWithInlinedRequire.add(referencePath.scope);
+            }
+          } else {
+            const refExpr = t.cloneDeep(init);
+            // $FlowFixMe[prop-missing]
+            refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
+            referencePath.replaceWith(refExpr);
+          }
+        }
+
+        if (declarationPath.node != null) {
+          declarationPath.remove();
+        }
+      },
+    },
+    {
+      ignoredRequires,
+      inlineableCalls,
+      membersAssigned: new Map(),
+    },
+  );
+  return changed;
+}
 
 function excludeMemberAssignment(
   moduleName: string,
@@ -589,6 +620,44 @@ function parseInlineableDestructuring(
     requireFnName: module.requireFnName,
     properties,
   };
+}
+
+/**
+ * Whether no call in this subtree can be inlined, because only a call in one
+ * of these positions can be (see the parse* functions below):
+ *   Program > VariableDeclaration > VariableDeclarator > init
+ *   Program > VariableDeclaration > VariableDeclarator > init > (any child of
+ *     a MemberExpression)
+ */
+function cannotContainInlineableCall(path: NodePath<>): boolean {
+  const parentPath = path.parentPath;
+  if (parentPath == null) {
+    return false;
+  }
+  switch (parentPath.node.type) {
+    case 'Program':
+      return path.node.type !== 'VariableDeclaration';
+    case 'VariableDeclaration':
+      return parentPath.parent.type !== 'Program';
+    case 'VariableDeclarator':
+      return (
+        path.key !== 'init' ||
+        parentPath.parent.type !== 'VariableDeclaration' ||
+        parentPath.parentPath?.parent.type !== 'Program'
+      );
+    case 'MemberExpression': {
+      const declaratorPath = parentPath.parentPath;
+      return (
+        parentPath.key !== 'init' ||
+        declaratorPath == null ||
+        declaratorPath.node.type !== 'VariableDeclarator' ||
+        declaratorPath.parent.type !== 'VariableDeclaration' ||
+        declaratorPath.parentPath?.parent.type !== 'Program'
+      );
+    }
+    default:
+      return true;
+  }
 }
 
 function getInlineableModule(
