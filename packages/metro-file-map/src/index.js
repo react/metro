@@ -1302,11 +1302,7 @@ export default class FileMap extends EventEmitter {
     try {
       await this.#watcher.watch(onChange, clocks);
     } catch (error) {
-      if (this.#changeInterval != null) {
-        clearInterval(this.#changeInterval);
-      }
-      this.#changeInterval = null;
-      this.#flushPendingChanges = null;
+      this.#stopChangePolling();
       throw error;
     }
 
@@ -1331,10 +1327,16 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('watch_end');
   }
 
-  async end(): Promise<void> {
-    if (this.#changeInterval) {
+  #stopChangePolling(): void {
+    if (this.#changeInterval != null) {
       clearInterval(this.#changeInterval);
     }
+    this.#changeInterval = null;
+    this.#flushPendingChanges = null;
+  }
+
+  async end(): Promise<void> {
+    this.#stopChangePolling();
     if (this.#healthCheckInterval) {
       clearInterval(this.#healthCheckInterval);
     }

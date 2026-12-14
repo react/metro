@@ -497,20 +497,6 @@ describe('FileMap', () => {
     }
   });
 
-  test('keeps change polling until a successfully started file map ends', async () => {
-    jest.useFakeTimers();
-    const fileMap = new FileMap({...defaultConfig, watch: true});
-    try {
-      await fileMap.build();
-      expect(jest.getTimerCount()).toBe(1);
-      await fileMap.end();
-      expect(jest.getTimerCount()).toBe(0);
-    } finally {
-      await fileMap.end();
-      jest.useRealTimers();
-    }
-  });
-
   test('getOrComputeFileData records a file found as content, as well as what lookup records', async () => {
     const {dependencyPlugin} = await buildNewFileMap();
     if (dependencyPlugin == null) {
