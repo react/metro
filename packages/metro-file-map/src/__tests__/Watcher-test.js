@@ -58,6 +58,8 @@ let mockNativeSupported = true;
 let mockStartError: ?Error = null;
 // The roots that fail to start with `mockStartError`, or null for every root.
 let mockStartErrorRoots: ?ReadonlyArray<string> = null;
+// A root whose start waits for `promise`.
+let mockSlowStart: ?{root: string, promise: Promise<void>} = null;
 function mockBackendClass(kind: MockBackend['kind']) {
   return class {
     readonly root: string;
@@ -100,6 +102,10 @@ function mockBackendClass(kind: MockBackend['kind']) {
           mockStartErrorRoots.includes(this.#root))
       ) {
         throw mockStartError;
+      }
+      const slowStart = mockSlowStart;
+      if (slowStart != null && slowStart.root === this.#root) {
+        await slowStart.promise;
       }
       mockStartedBackends.push({
         kind,
@@ -207,6 +213,7 @@ beforeEach(() => {
   mockNativeSupported = true;
   mockStartError = null;
   mockStartErrorRoots = null;
+  mockSlowStart = null;
   mockWatchmanCrawl.mockReset();
   mockNodeCrawl.mockReset();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -367,7 +374,7 @@ describe('Watcher with a backend that fails to start', () => {
     expect(mockNodeCrawl).not.toHaveBeenCalled();
   });
 
-  test('watch() rejects with its error, and the backends of the other roots are stopped', async () => {
+  test('watch() rejects with its error without waiting for the other roots, which are stopped once they start', async () => {
     mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
     const otherRoot = path.join(path.sep, 'other');
     const watcher = new Watcher({
@@ -376,11 +383,22 @@ describe('Watcher with a backend that fails to start', () => {
     });
     await watcher.crawl(emptyState());
 
+    let finishStart = () => {};
+    mockSlowStart = {
+      root: rootDir,
+      promise: new Promise(resolve => {
+        finishStart = resolve;
+      }),
+    };
     mockStartError = new Error('ENOENT: no such file or directory');
     mockStartErrorRoots = [otherRoot];
     await expect(watcher.watch(() => {})).rejects.toBe(mockStartError);
+    expect(mockStoppedRoots).toEqual([otherRoot]);
+
+    finishStart();
+    await jest.advanceTimersByTimeAsync(0);
     expect(mockStartedBackends.map(b => b.root)).toEqual([rootDir]);
-    expect(mockStoppedRoots.sort()).toEqual([otherRoot, rootDir].sort());
+    expect(mockStoppedRoots).toEqual([otherRoot, rootDir]);
   });
 });
 

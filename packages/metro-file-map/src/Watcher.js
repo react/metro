@@ -445,26 +445,21 @@ export class Watcher extends EventEmitter {
     // A root added by watchRoot() is watched before it is crawled, so it
     // needs no crawl clock.
     this.#createBackend = root => createWatcherBackend(root, null);
-    const results = await Promise.allSettled(
-      this.#options.roots.map(root =>
-        createWatcherBackend(root, watchmanClocks, {crawlFed}),
-      ),
+    const starting = this.#options.roots.map(root =>
+      createWatcherBackend(root, watchmanClocks, {crawlFed}),
     );
-    const backends = [];
-    let failure: ?{reason: unknown} = null;
-    for (const result of results) {
-      if (result.status === 'fulfilled') {
-        backends.push(result.value);
-      } else {
-        failure ??= {reason: result.reason};
+    try {
+      this.#backends = await Promise.all(starting);
+    } catch (error) {
+      // Stop the other roots as they start, since `close()` can't reach them.
+      for (const backend of starting) {
+        void backend.then(
+          started => started.stopWatching(),
+          () => {},
+        );
       }
+      throw error;
     }
-    if (failure != null) {
-      // Stop the roots that did start, which `close()` can't reach.
-      await Promise.all(backends.map(backend => backend.stopWatching()));
-      throw failure.reason;
-    }
-    this.#backends = backends;
     // Confirmed only once every backend has started, because starting one may
     // restart the others' watches (NativeWatchers share one FSEvents stream).
     this.#confirmWatches = !WatcherImpl.isLiveOnStart();
