@@ -14,6 +14,8 @@ import type {Dependency} from '../../../types';
 import {createPathNormalizer} from '../../../__tests__/test-utils';
 import CountingSet from '../../../../lib/CountingSet';
 import parseBundleOptionsFromBundleRequestUrl from '../../../../lib/parseBundleOptionsFromBundleRequestUrl';
+import {MODULE_ID_PLACEHOLDER} from '../../../../lib/reservedString';
+import {wrapJson} from '../../../../ModuleGraph/worker/JsFileWrapping';
 import {inlineModuleIdReferences, wrapModule} from '../js';
 import {wrap as raw} from 'jest-snapshot-serializer-raw';
 import createModuleIdFactory from 'metro-config/private/defaults/createModuleIdFactory';
@@ -442,6 +444,73 @@ describe('wrapModule() with inlined module ids', () => {
     ).toBe(
       `__d(function(g,r,i,a,m,e,${NAME}){r(${ref(0)});r(${ref(1)})},0,[1,2]);`,
     );
+  });
+});
+
+describe('wrapModule() with a Static Hermes module factory', () => {
+  const baseOptions = {
+    dev: false,
+    includeAsyncPaths: false,
+    projectRoot: p('/root'),
+    serverRoot: p('/root'),
+    sourceUrl: null,
+  };
+  const pad = (id: number | string) =>
+    JSON.stringify(id).padEnd(MODULE_ID_PLACEHOLDER.length);
+
+  beforeEach(() => {
+    myModule.output[0].data.code = `__d($SHBuiltin.moduleFactory(${MODULE_ID_PLACEHOLDER}, function(g,r,i,a,m,e,d){r(d[0]);r(d[1])}));`;
+  });
+
+  test('fills in the module ID, padded to the placeholder length', () => {
+    expect(
+      wrapModule(myModule, {
+        ...baseOptions,
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(
+      `__d($SHBuiltin.moduleFactory(${pad(0)}, function(g,r,i,a,m,e,d){r(d[0]);r(d[1])}),0,[1,2]);`,
+    );
+  });
+
+  test('fills in the module ID and inlines dependency IDs', () => {
+    const NAME = 'DEPENDENCY_MAP';
+    myModule.output[0].data.code = `__d($SHBuiltin.moduleFactory(${MODULE_ID_PLACEHOLDER}, function(g,r,i,a,m,e,${NAME}){r(${NAME}[0]);r(${NAME}[1])}));`;
+    expect(
+      wrapModule(myModule, {
+        ...baseOptions,
+        createModuleId: createModuleIdFactory(),
+        dependencyMapReservedName: NAME,
+        unstable_inlineDependencyMap: true,
+      }),
+    ).toBe(
+      `__d($SHBuiltin.moduleFactory(${pad(0)}, function(g,r,i,a,m,e,${NAME}){r(${'1'.padEnd(
+        `${NAME}[0]`.length,
+      )});r(${'2'.padEnd(`${NAME}[1]`.length)})}),0);`,
+    );
+  });
+
+  test('fills in the module ID of a wrapped JSON module', () => {
+    myModule.dependencies.clear();
+    myModule.output[0].data.code = wrapJson('{"a": 1}', '', true);
+    const code = wrapModule(myModule, {
+      ...baseOptions,
+      createModuleId: createModuleIdFactory(),
+    });
+    expect(code).not.toContain(MODULE_ID_PLACEHOLDER);
+    expect(code.startsWith(`__d($SHBuiltin.moduleFactory(${pad(0)}, `)).toBe(
+      true,
+    );
+    expect(code.length).toBe(myModule.output[0].data.code.length + ',0'.length);
+  });
+
+  test('throws when the module ID is longer than the placeholder', () => {
+    expect(() =>
+      wrapModule(myModule, {
+        ...baseOptions,
+        createModuleId: () => 10 ** MODULE_ID_PLACEHOLDER.length,
+      }),
+    ).toThrow(`is longer than ${MODULE_ID_PLACEHOLDER}`);
   });
 });
 
