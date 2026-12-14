@@ -90,6 +90,49 @@ export type WatcherOptions = {
 
 let nextInstanceId = 0;
 
+const WATCH_LIMIT_GUIDANCE: {readonly [code: string]: string} = {
+  ENOSPC:
+    'The system limit on file watches has been reached. Raise it (on ' +
+    'Linux, fs.inotify.max_user_watches), or install Watchman.',
+  EMFILE:
+    'The process limit on open files has been reached. Raise it (ulimit ' +
+    '-n), or install Watchman.',
+  ENFILE:
+    'The system limit on open files has been reached. Raise it, or install ' +
+    'Watchman.',
+};
+
+/**
+ * An error a watcher backend could not recover from. Changes under `root` may
+ * be missed from then on.
+ */
+export class WatchError extends Error {
+  readonly code: ?string;
+  readonly root: string;
+
+  constructor(root: string, cause: Error) {
+    const code = getErrorCode(cause);
+    const guidance = code != null ? WATCH_LIMIT_GUIDANCE[code] : null;
+    super(
+      `metro-file-map: Failed to watch ${root}, so changes under it may be ` +
+        `missed: ${cause.message}` +
+        (guidance != null ? `\n  ${guidance}` : ''),
+    );
+    this.name = 'WatchError';
+    this.cause = cause;
+    this.code = code;
+    this.root = root;
+  }
+}
+
+function getErrorCode(error: unknown): ?string {
+  return error != null &&
+    typeof error === 'object' &&
+    typeof error.code === 'string'
+    ? error.code
+    : null;
+}
+
 export type HealthCheckResult =
   | {type: 'error', timeout: number, error: Error, watcher: ?string}
   | {type: 'success', timeout: number, timeElapsed: number, watcher: ?string}
@@ -107,8 +150,8 @@ export class Watcher extends EventEmitter {
   // relied on.
   #confirmWatches: boolean = false;
   readonly #instanceId: number;
-  // Backends that have reported their root lost, and have been stopped.
-  readonly #lostBackends: WeakSet<WatcherBackend> = new WeakSet();
+  // Backends stopped after losing their root or failing.
+  readonly #stoppedBackends: WeakSet<WatcherBackend> = new WeakSet();
   #nextHealthCheckId: number = 0;
   #onChange: ?(change: WatcherBackendChangeEvent) => void;
   readonly #options: WatcherOptions;
@@ -325,7 +368,7 @@ export class Watcher extends EventEmitter {
       onChange(event);
     }
 
-    if (this.#backends.length === 0) {
+    if (this.#createBackend == null) {
       await this.#startBackends(clocks);
     }
   }
@@ -399,12 +442,13 @@ export class Watcher extends EventEmitter {
       };
       const watcher: WatcherBackend = new WatcherImpl(root, watcherOptions);
 
+      watcher.onError(error => {
+        this.#onBackendError(watcher, error);
+      });
       watcher.onFileEvent(change => {
         if (change.event === LOST_EVENT) {
           debug('Lost the watch of %s', root);
-          this.#lostBackends.add(watcher);
-          this.#backends = this.#backends.filter(b => b !== watcher);
-          void watcher.stopWatching();
+          this.#stopBackend(watcher);
         }
         const basename = path.basename(change.relativePath);
         if (basename.startsWith(this.#options.healthCheckFilePrefix)) {
@@ -470,7 +514,7 @@ export class Watcher extends EventEmitter {
       throw error;
     }
     this.#backends = backends.filter(
-      backend => !this.#lostBackends.has(backend),
+      backend => !this.#stoppedBackends.has(backend),
     );
     // Confirmed only once every backend has started, because starting one may
     // restart the others' watches (NativeWatchers share one FSEvents stream).
@@ -492,7 +536,7 @@ export class Watcher extends EventEmitter {
     const isAbandoned = () =>
       this.#closed ||
       this.#options.abortSignal.aborted ||
-      this.#lostBackends.has(backend);
+      this.#stoppedBackends.has(backend);
     const deadline = Date.now() + MAX_LIVE_WAIT_TIME;
     let result;
     do {
@@ -528,8 +572,9 @@ export class Watcher extends EventEmitter {
       await backend.stopWatching();
       return;
     }
-    // A backend whose root was lost as it started has already been stopped.
-    if (this.#lostBackends.has(backend)) {
+    // A backend that lost its root or failed as it started has already been
+    // stopped.
+    if (this.#stoppedBackends.has(backend)) {
       return;
     }
     this.#backends.push(backend);
@@ -546,6 +591,25 @@ export class Watcher extends EventEmitter {
     const stopping = this.#backends.filter(b => b.root === absoluteRoot);
     this.#backends = this.#backends.filter(b => b.root !== absoluteRoot);
     await Promise.all(stopping.map(backend => backend.stopWatching()));
+  }
+
+  /**
+   * A backend failed in a way it could not recover from: stop it, and report
+   * the failure as an 'error' event.
+   */
+  #onBackendError(backend: WatcherBackend, error: Error): void {
+    if (this.#closed || this.#stoppedBackends.has(backend)) {
+      debug('Ignoring an error from a stopped backend: %s', error.message);
+      return;
+    }
+    this.#stopBackend(backend);
+    this.emit('error', new WatchError(backend.root, error));
+  }
+
+  #stopBackend(backend: WatcherBackend): void {
+    this.#stoppedBackends.add(backend);
+    this.#backends = this.#backends.filter(b => b !== backend);
+    void backend.stopWatching();
   }
 
   #handleHealthCheckObservation(basename: string) {

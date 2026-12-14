@@ -333,6 +333,12 @@ export class NoopCacheManager implements CacheManager {
   write(): Promise<void>;
 }
 
+export class WatchError extends Error {
+  constructor(root: string, cause: Error);
+  readonly code: null | undefined | string;
+  readonly root: string;
+}
+
 export type WatcherStatus =
   | {
       type: 'watchman_slow_command';
