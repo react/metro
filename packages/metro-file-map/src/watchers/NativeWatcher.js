@@ -14,14 +14,9 @@ import type {
 } from '../flow-types';
 import type {FSWatcher} from 'node:fs';
 
+import {getResourceLimit} from '../lib/resourceLimits';
 import {AbstractWatcher} from './AbstractWatcher';
-import {
-  LOST_EVENT,
-  getWatchRoot,
-  isIncluded,
-  isWatchLimitError,
-  typeFromStat,
-} from './common';
+import {LOST_EVENT, getWatchRoot, isIncluded, typeFromStat} from './common';
 import debugModule from 'debug';
 import {promises as fsPromises, watch} from 'node:fs';
 import {platform} from 'node:os';
@@ -155,7 +150,7 @@ export default class NativeWatcher extends AbstractWatcher {
       return;
     }
     this.#fsWatcher = null;
-    if (isWatchLimitError(error) || !this.allowRecovery('')) {
+    if (getResourceLimit(error) != null || !this.allowRecovery('')) {
       this.emitError(error);
       return;
     }
@@ -289,7 +284,7 @@ export default class NativeWatcher extends AbstractWatcher {
       // What's at this path is unknown, so have its directory recrawled.
       const parent = path.dirname(relativePath);
       const parentPath = parent === '.' ? '' : parent;
-      if (isWatchLimitError(error) || !this.allowRecovery(parentPath)) {
+      if (getResourceLimit(error) != null || !this.allowRecovery(parentPath)) {
         throw error;
       }
       debug('Recrawling %s after an error: %s', parentPath, error.message);

@@ -339,6 +339,39 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     expect(removedFiles).toEqual(new Set());
   });
 
+  test('fails if a directory cannot be read for lack of resources', async () => {
+    nodeCrawl = require('../node').default;
+    const fs = require('node:fs');
+    const error = new Error('EMFILE: too many open files');
+    // $FlowFixMe[prop-missing] - Node's system errors carry a code.
+    error.code = 'EMFILE';
+    // $FlowFixMe[prop-missing] - and the call that failed.
+    error.syscall = 'scandir';
+    // $FlowFixMe[incompatible-type] - readdir is mocked above.
+    fs.readdir.mockImplementationOnce(
+      (dir: string, options: unknown, callback: (error: Error) => void) => {
+        setTimeout(() => callback(error), 0);
+      },
+    );
+
+    await expect(
+      crawl({
+        console: global.console,
+        previousState: {fileSystem: emptyFS},
+        extensions: ['js'],
+        ignore: pearMatcher,
+        rootDir,
+        roots: [p('/project/fruits')],
+      }),
+    ).rejects.toMatchObject({
+      name: 'ResourceLimitError',
+      code: 'EMFILE',
+      error,
+      limit: {process: 'metro', resources: ['open-files']},
+      message: expect.stringContaining(p('/project/fruits')),
+    });
+  });
+
   test('uses the withFileTypes option with readdir', async () => {
     nodeCrawl = require('../node').default;
     const fs = require('node:fs');
