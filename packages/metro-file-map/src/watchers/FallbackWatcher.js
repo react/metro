@@ -64,6 +64,7 @@ export default class FallbackWatcher extends AbstractWatcher {
   readonly #knownSymlinks: Set<string> = new Set();
   readonly #watched: {[key: string]: FSWatcher, __proto__: null} =
     Object.create(null);
+  #rootCheckTimer: ?ReturnType<typeof setTimeout> = null;
 
   #closed: boolean = false;
   #longPathRoot: ?string;
@@ -83,6 +84,10 @@ export default class FallbackWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
+    if (!(await this.recordRootIdentity())) {
+      this.emitRootLost();
+      return;
+    }
     this.#watchdir(this.root);
     if (this.#crawlFed) {
       return;
@@ -242,6 +247,17 @@ export default class FallbackWatcher extends AbstractWatcher {
             );
             return;
           }
+          // inotify reports the deletion or move of the watched directory
+          // itself under its own basename.
+          if (dir === this.root && filename === path.basename(dir)) {
+            void this.#checkRoot();
+          }
+          // A handle on Windows follows its directory if it is moved, reporting
+          // the moved copy's changes and nothing about the move itself, until
+          // the copy is deleted. Check the root after changes instead.
+          if (platform === 'win32') {
+            this.#scheduleRootCheck();
+          }
           this.#normalizeChange(dir, event, filename);
         },
       );
@@ -305,10 +321,27 @@ export default class FallbackWatcher extends AbstractWatcher {
     }
     if (dir === this.root) {
       await this.#stopWatching(dir);
+      this.emitRootLost();
       return;
     }
     await this.#stopWatchingTree(dir);
     await this.#processChange(path.dirname(dir), 'rename', path.basename(dir));
+  }
+
+  async #checkRoot(): Promise<void> {
+    if (await this.isRootLost()) {
+      this.emitRootLost();
+    }
+  }
+
+  #scheduleRootCheck() {
+    if (this.#rootCheckTimer != null) {
+      return;
+    }
+    this.#rootCheckTimer = setTimeout(() => {
+      this.#rootCheckTimer = null;
+      void this.#checkRoot();
+    }, DEBOUNCE_MS);
   }
 
   /**
@@ -318,6 +351,10 @@ export default class FallbackWatcher extends AbstractWatcher {
     // A walk or crawl may still be listing directories.
     this.#closed = true;
     await super.stopWatching();
+    if (this.#rootCheckTimer != null) {
+      clearTimeout(this.#rootCheckTimer);
+      this.#rootCheckTimer = null;
+    }
     const promises = Object.keys(this.#watched).map(dir =>
       this.#stopWatching(dir),
     );
