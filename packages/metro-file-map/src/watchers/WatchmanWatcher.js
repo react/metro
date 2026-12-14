@@ -79,37 +79,24 @@ export default class WatchmanWatcher extends AbstractWatcher {
    * Run the watchman `watch` command on the root and subscribe to changes.
    */
   #init(onReady: () => void, onError: (error: Error) => void) {
-    if (this.#closed) {
-      onError(new Error('Watcher closed during startup.'));
-      return;
-    }
     if (this.#client) {
       stopClient(this.#client);
     }
 
     const self = this;
-    const client = new watchman.Client();
-    this.#client = client;
-    const isActive = () => !this.#closed && this.#client === client;
+    this.#client = new watchman.Client();
     let ready = false;
-    client.on('error', error => {
-      if (isActive()) {
-        if (ready) {
-          this.emitError(error);
-        } else {
-          onError(error);
-        }
+    this.#client.on('error', error => {
+      if (ready) {
+        this.emitError(error);
+      } else {
+        onError(error);
       }
     });
-    client.on('subscription', changeEvent => {
-      if (isActive()) {
-        this.#handleChangeEvent(changeEvent);
-      }
-    });
-    client.on('end', () => {
-      if (!isActive()) {
-        return;
-      }
+    this.#client.on('subscription', changeEvent =>
+      this.#handleChangeEvent(changeEvent),
+    );
+    this.#client.on('end', () => {
       console.warn(
         '[metro-file-map] Warning: Lost connection to Watchman, reconnecting..',
       );
@@ -132,9 +119,6 @@ export default class WatchmanWatcher extends AbstractWatcher {
     function onWatchProject(error: ?Error, resp: WatchmanWatchResponse) {
       if (error) {
         onError(error);
-        return;
-      }
-      if (!isActive()) {
         return;
       }
       debug('Received watch-project response: %s', resp.relative_path);
@@ -160,16 +144,13 @@ export default class WatchmanWatcher extends AbstractWatcher {
       if (sinceClock != null) {
         subscribe(sinceClock);
       } else {
-        client.command(['clock', getWatchRoot()], onClock);
+        self.#client.command(['clock', getWatchRoot()], onClock);
       }
     }
 
     function onClock(error: ?Error, resp: WatchmanClockResponse) {
       if (error) {
         onError(error);
-        return;
-      }
-      if (!isActive()) {
         return;
       }
 
@@ -179,9 +160,6 @@ export default class WatchmanWatcher extends AbstractWatcher {
     }
 
     function subscribe(since: WatchmanClockSpec) {
-      if (!isActive()) {
-        return;
-      }
       const watchProjectInfo = self.#watchProjectInfo;
 
       invariant(
@@ -196,7 +174,7 @@ export default class WatchmanWatcher extends AbstractWatcher {
         relative_root: watchProjectInfo.relativePath,
       };
 
-      client.command(
+      self.#client.command(
         ['subscribe', getWatchRoot(), self.subscriptionName, options],
         onSubscribe,
       );
@@ -205,9 +183,6 @@ export default class WatchmanWatcher extends AbstractWatcher {
     const onSubscribe = (error: ?Error, resp: WatchmanSubscribeResponse) => {
       if (error) {
         onError(error);
-        return;
-      }
-      if (!isActive()) {
         return;
       }
       debug('Received subscribe response: %s', resp.subscribe);
@@ -222,7 +197,7 @@ export default class WatchmanWatcher extends AbstractWatcher {
       onReady();
     };
 
-    client.command(['watch-project', getWatchRoot()], onWatchProject);
+    self.#client.command(['watch-project', getWatchRoot()], onWatchProject);
   }
 
   /**
