@@ -35,6 +35,7 @@ import type {
   DependencyTransformer,
   DynamicRequiresBehavior,
 } from 'metro/private/ModuleGraph/worker/collectDependencies';
+import type {IRFile} from 'metro/private/ModuleGraph/worker/visitDependencyUses';
 
 import * as assetTransformer from './utils/assetTransformer';
 import getMinifier from './utils/getMinifier';
@@ -98,6 +99,16 @@ export type Minifier = (
 
 export type Type = 'script' | 'module' | 'asset';
 
+/**
+ * A module listed in `unstable_moduleIRAnalyzers`. `analyze` reads a wrapped
+ * module, for example with `visitDependencyUses`, and returns JSON-serializable
+ * data, which is cached with the transform result. It must not change the AST,
+ * and its result must depend only on its input.
+ */
+export type ModuleIRAnalyzer = Readonly<{
+  analyze: (file: IRFile) => unknown,
+}>;
+
 export type JsTransformerConfig = Readonly<{
   assetPlugins: ReadonlyArray<string>,
   assetRegistryPath: string,
@@ -127,6 +138,12 @@ export type JsTransformerConfig = Readonly<{
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string>,
   /** Set by Metro from `resolver.unstable_allowVirtualModules`, overriding any configured value. */
   unstable_supportsInlineModules?: boolean,
+  /**
+   * Modules (paths or package names) that analyze each JS module's code once
+   * it is wrapped, keyed by the name their results are stored under in the
+   * output's `unstable_moduleIRAnalysis`.
+   */
+  unstable_moduleIRAnalyzers?: Readonly<{[name: string]: string}>,
 }>;
 
 export type {CustomTransformOptions} from 'metro-babel-transformer';
@@ -192,6 +209,9 @@ export type JsOutput = Readonly<{
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
+    // JS modules only, with `unstable_moduleIRAnalyzers`: each analyzer's
+    // result, by name.
+    unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}>,
   }>,
   type: JSFileType,
 }>;
@@ -462,6 +482,16 @@ async function transformJS(
     }
   }
 
+  const moduleIRAnalysis =
+    file.type === 'js/module' && config.unstable_disableModuleWrapping !== true
+      ? analyzeModuleIR(config, {
+          ast: wrappedAst,
+          dependencies,
+          sourceCode: file.code,
+          globalPrefix: config.globalPrefix,
+        })
+      : null;
+
   const minify =
     options.minify &&
     options.unstable_transformProfile !== 'hermes-canary' &&
@@ -527,6 +557,9 @@ async function transformJS(
         functionMap: file.functionMap,
         lineCount,
         map,
+        ...(moduleIRAnalysis != null
+          ? {unstable_moduleIRAnalysis: moduleIRAnalysis}
+          : null),
       },
       type: file.type,
     },
@@ -536,6 +569,25 @@ async function transformJS(
     dependencies,
     output,
   };
+}
+
+// Runs `unstable_moduleIRAnalyzers` on a wrapped module, before code
+// generation, so they read the AST the worker already has.
+function analyzeModuleIR(
+  config: JsTransformerConfig,
+  file: IRFile,
+): ?{[name: string]: unknown} {
+  const analyzers = config.unstable_moduleIRAnalyzers;
+  if (analyzers == null) {
+    return null;
+  }
+  const analysis: {[name: string]: unknown} = {};
+  for (const name of Object.keys(analyzers)) {
+    // $FlowFixMe[unsupported-syntax] dynamic require
+    const analyzer = require(analyzers[name]) as ModuleIRAnalyzer;
+    analysis[name] = analyzer.analyze(file);
+  }
+  return analysis;
 }
 
 /**
@@ -774,12 +826,21 @@ export const getCacheKey = (
   config: JsTransformerConfig,
   opts?: Readonly<{projectRoot: string, ...}>,
 ): string => {
-  const {babelTransformerPath, minifierPath, ...remainingConfig} = config;
+  const {
+    babelTransformerPath,
+    minifierPath,
+    unstable_moduleIRAnalyzers,
+    ...remainingConfig
+  } = config;
+  const analyzerNames = Object.keys(unstable_moduleIRAnalyzers ?? {});
 
   const filesKey = metroGetCacheKey([
     __filename,
     require.resolve(babelTransformerPath),
     require.resolve(minifierPath),
+    ...analyzerNames.map(name =>
+      require.resolve(nullthrows(unstable_moduleIRAnalyzers)[name]),
+    ),
     require.resolve('./utils/getMinifier'),
     require.resolve('./utils/assetTransformer'),
     require.resolve('metro/private/ModuleGraph/worker/collectDependencies'),
@@ -809,6 +870,8 @@ export const getCacheKey = (
   return [
     filesKey,
     stableHash(remainingConfig).toString('hex'),
+    // Analyzer paths may be absolute; only their names and contents are keyed.
+    stableHash(analyzerNames).toString('hex'),
     babelTransformerCacheKey,
   ].join('$');
 };
