@@ -196,22 +196,20 @@ export default function importExportPlugin({
         state: State,
       ): void {
         const declaration = path.node.declaration;
-        const id =
-          declaration.id || path.scope.generateUidIdentifier('default');
-
-        // $FlowFixMe[prop-missing] Flow error uncovered by typing Babel more strictly
-        declaration.id = id;
-
         const loc = path.node.loc;
 
-        state.exportDefault.push({
-          local: id.name,
-          loc,
-        });
-
         if (isDeclaration(declaration)) {
+          const id =
+            declaration.id || path.scope.generateUidIdentifier('default');
+          // $FlowFixMe[prop-missing] Flow error uncovered by typing Babel more strictly
+          declaration.id = id;
+          state.exportDefault.push({local: id.name, loc});
           path.insertBefore(withLocation(declaration, loc));
         } else {
+          // The name of a function or class expression is only bound inside
+          // it, so it must not become a module-scope binding.
+          const id = path.scope.generateUidIdentifier('default');
+          state.exportDefault.push({local: id.name, loc});
           path.insertBefore(
             withLocation(
               t.variableDeclaration('var', [
