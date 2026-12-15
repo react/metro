@@ -125,6 +125,19 @@ describe('loadConfig', () => {
     );
   });
 
+  test('resolves relative watchFolders from the working directory', async () => {
+    const absoluteFolder = path.resolve(FIXTURES, 'absolute');
+    const result = await loadConfig({
+      cwd: FIXTURES,
+      watchFolders: ['../relative', absoluteFolder],
+    });
+    expect(result.watchFolders).toEqual([
+      result.projectRoot,
+      path.resolve(process.cwd(), '../relative'),
+      absoluteFolder,
+    ]);
+  });
+
   test('validates config for server', async () => {
     expect.assertions(1);
     try {
