@@ -102,10 +102,16 @@ export function getObservedChanges(
  * changed.
  *
  * This implementation keeps each key's record as arrays and scans them for
- * every batch, which is simple to keep correct, not fast.
+ * every batch, which is simple to keep correct, not fast. The exception is a
+ * batch that only modifies files whose content no key has observed, e.g. an
+ * edit to a source file, which can't invalidate any.
  */
 export default class ObservationIndex<K> {
   readonly #records: Map<K, ObservationRecord> = new Map();
+  // Every path whose content a key has observed, mostly `package.json` files.
+  // Paths are never removed: many keys share few paths, and one that no key
+  // still observes costs only a scan.
+  readonly #contentPaths: Set<string> = new Set();
 
   set(key: K, {lookups, haste}: ResolutionObservations): void {
     this.#records.set(key, {
@@ -113,6 +119,13 @@ export default class ObservationIndex<K> {
       lookups: lookups.slice(),
       haste: haste == null ? null : Array.from(haste),
     });
+    for (const lookup of lookups) {
+      if (typeof lookup !== 'string') {
+        for (const canonicalPath of lookup.content) {
+          this.#contentPaths.add(canonicalPath);
+        }
+      }
+    }
   }
 
   delete(key: K): void {
@@ -121,6 +134,17 @@ export default class ObservationIndex<K> {
 
   getInvalidated(changes: ObservedChanges): Set<K> {
     const invalidated = new Set<K>();
+    const {addedOrRemoved, modified, hasteNames} = changes;
+    if (
+      addedOrRemoved.size === 0 &&
+      hasteNames !== 'all' &&
+      hasteNames.size === 0 &&
+      !Array.from(modified).some(canonicalPath =>
+        this.#contentPaths.has(canonicalPath),
+      )
+    ) {
+      return invalidated;
+    }
     for (const [key, record] of this.#records) {
       if (recordIsInvalidated(record, changes)) {
         invalidated.add(key);
