@@ -94,7 +94,11 @@ export function wrapModule(module: Module<>, options: Options): string {
  * Replaces the module ID placeholder, which the transformer emits in
  * `$SHBuiltin.moduleFactory(<placeholder>, factory)` under
  * `unstable_staticHermesOptimizedRequire`, with the module's ID, right-padded
- * to the placeholder's length to keep the source map valid.
+ * to the placeholder's length so that the code after it keeps its columns and
+ * the module's source map stays valid. For module ID 42:
+ *
+ *   __d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function (...) {...}));
+ *   __d($SHBuiltin.moduleFactory(42                 , function (...) {...}));
  */
 function inlineModuleIdPlaceholder(
   code: string,
