@@ -86,6 +86,17 @@ describe('ObservationIndex', () => {
     expect(index.getInvalidated(changes(given))).toEqual(new Set(expected));
   });
 
+  test('sees content first observed after a batch that only modified it', () => {
+    const modification = changes({modified: ['g.json']});
+    expect(index.getInvalidated(modification)).toEqual(new Set());
+
+    index.set(
+      'later',
+      record({lookups: [{existence: [], content: ['g.json']}]}),
+    );
+    expect(index.getInvalidated(modification)).toEqual(new Set(['later']));
+  });
+
   test('replaces, and forgets, what a key observed', () => {
     index.set('existence', record({lookups: ['b.js']}));
     expect(
