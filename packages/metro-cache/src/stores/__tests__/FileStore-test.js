@@ -298,7 +298,7 @@ describe('FileStore', () => {
       await fileStore.set(key, {foo: 42});
       const renameSync = fs.renameSync;
       jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-        if (from === '/root/fa') {
+        if (from === path.join('/root', 'fa')) {
           fs.rmSync(from, {recursive: true});
           throw new FsError('ENOENT', 'rename');
         }
@@ -318,7 +318,7 @@ describe('FileStore', () => {
       const rmSync = fs.rmSync;
       jest.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
         rmSync(target, options);
-        if (target === '/root/fa') {
+        if (target === path.join('/root', 'fa')) {
           fs.mkdirSync(target);
           fs.writeFileSync(path.join(target, 'late'), '{}');
           throw new FsError('ENOTEMPTY', 'rmdir');
@@ -338,7 +338,7 @@ describe('FileStore', () => {
       });
       const rmSync = fs.rmSync;
       jest.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
-        if (target === '/root/fa') {
+        if (target === path.join('/root', 'fa')) {
           throw rmError;
         }
         rmSync(target, options);
