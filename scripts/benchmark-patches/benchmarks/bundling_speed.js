@@ -22,7 +22,8 @@ const HELP = `  bundling_speed [--build-command=CMD] <entry>:<platform>...
     Cold-builds each bundle in prod and dev from the current directory and
     reports wall time, CPU time (user + sys) and bundle size, with Welch's t
     vs unpatched, and whether every run's bundle is byte-identical to
-    unpatched. Requires GNU time at /usr/bin/time.
+    unpatched. The build's stdout and stderr are pipes. Requires GNU time at
+    /usr/bin/time.
 
     <entry>:<platform>   Entry point as passed to \`metro build\`, and
                          platform. E.g. index.js:ios
@@ -57,29 +58,28 @@ function parseTargets(specs, options) {
 function measure(bundle, outDir) {
   const outFile = path.join(outDir, `${bundle.name}.js`);
   const timeFile = path.join(outDir, '.time');
-  const log = fs.openSync(path.join(outDir, `${bundle.name}.log`), 'w');
-  try {
-    run(
-      '/usr/bin/time',
-      [
-        '-f',
-        '%e %U %S',
-        '-o',
-        timeFile,
-        ...bundle.buildCommand,
-        '--reset-cache',
-        '--max-workers=16',
-        `--platform=${bundle.platform}`,
-        ...(bundle.dev ? ['--dev', '--no-minify'] : ['--no-dev', '--minify']),
-        '-O',
-        outFile,
-        bundle.entry,
-      ],
-      {stdio: ['ignore', log, log]},
-    );
-  } finally {
-    fs.closeSync(log);
-  }
+  const {stdout, stderr} = run(
+    '/usr/bin/time',
+    [
+      '-f',
+      '%e %U %S',
+      '-o',
+      timeFile,
+      ...bundle.buildCommand,
+      '--reset-cache',
+      '--max-workers=16',
+      `--platform=${bundle.platform}`,
+      ...(bundle.dev ? ['--dev', '--no-minify'] : ['--no-dev', '--minify']),
+      '-O',
+      outFile,
+      bundle.entry,
+    ],
+    {maxBuffer: 1024 ** 3, stdio: ['ignore', 'pipe', 'pipe']},
+  );
+  fs.writeFileSync(
+    path.join(outDir, `${bundle.name}.log`),
+    Buffer.concat([stdout, stderr]),
+  );
   const [wall, user, sys] = fs
     .readFileSync(timeFile, 'utf8')
     .trim()
