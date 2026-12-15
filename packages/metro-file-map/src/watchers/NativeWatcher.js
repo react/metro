@@ -15,7 +15,7 @@ import type {
 import type {FSWatcher} from 'node:fs';
 
 import {AbstractWatcher} from './AbstractWatcher';
-import {getWatchRoot, isIncluded, typeFromStat} from './common';
+import {LOST_EVENT, getWatchRoot, isIncluded, typeFromStat} from './common';
 import debugModule from 'debug';
 import {promises as fsPromises, watch} from 'node:fs';
 import {platform} from 'node:os';
@@ -49,6 +49,8 @@ const RECRAWL_EVENT = 'recrawl';
  */
 export default class NativeWatcher extends AbstractWatcher {
   #fsWatcher: ?FSWatcher;
+  // The real path that #fsWatcher watches.
+  #watchedPath: ?string;
 
   /**
    * Promise chain to emit events in the order they were received.
@@ -66,6 +68,13 @@ export default class NativeWatcher extends AbstractWatcher {
     return false;
   }
 
+  // FSEvents watches a path, whichever directory is there. All of a process's
+  // watches share one stream, which closing or opening any of them restarts,
+  // and changes made to the others' directories meanwhile are never reported.
+  static isRestartable(): boolean {
+    return true;
+  }
+
   constructor(
     dir: string,
     opts: Readonly<{
@@ -81,6 +90,21 @@ export default class NativeWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
+    if (!(await this.recordRootIdentity())) {
+      return;
+    }
+    const realRoot = await fsPromises.realpath(this.root);
+    if (this.#watchedPath !== realRoot) {
+      this.#fsWatcher?.close();
+      this.#watch();
+      this.#watchedPath = realRoot;
+    }
+    debug('Watching %s', this.root);
+    // FSEvents reports nothing to a watch whose ancestor directory is deleted.
+    this.pollRoot();
+  }
+
+  #watch(): void {
     this.#fsWatcher = watch(
       getWatchRoot(this.root),
       {
@@ -115,8 +139,6 @@ export default class NativeWatcher extends AbstractWatcher {
         });
       },
     );
-
-    debug('Watching %s', this.root);
   }
 
   /**
@@ -137,6 +159,15 @@ export default class NativeWatcher extends AbstractWatcher {
     event: string,
     relativePath: string,
   ): Promise<?WatcherBackendChangeEventWithoutRoot> {
+    // FSEvents reports a change to the watched directory itself, including its
+    // deletion, or a directory moved into its place, under the directory's own
+    // basename, and nothing for the files beneath it.
+    if (
+      relativePath === path.basename(this.root) &&
+      (await this.isRootLost())
+    ) {
+      return {event: LOST_EVENT, relativePath: ''};
+    }
     const absolutePath = path.resolve(this.root, relativePath);
     if (this.doIgnore(relativePath)) {
       debug(

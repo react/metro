@@ -817,6 +817,50 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
       });
     });
 
+    test('with subpath of a directory containing rootDir considers everything under it', () => {
+      const ancestorTfs = new TreeFS({
+        rootDir: p('/repo/packages/app'),
+        files: new Map<CanonicalPath, FileMetadata>([
+          [p('kept.js'), [1, 0, 0, null, 0, null]],
+          [p('gone.js'), [1, 0, 0, null, 0, null]],
+          [p('../lib/kept.js'), [1, 0, 0, null, 0, null]],
+          [p('../lib/gone.js'), [1, 0, 0, null, 0, null]],
+          [p('../../other/kept.js'), [1, 0, 0, null, 0, null]],
+          [p('../../other/gone.js'), [1, 0, 0, null, 0, null]],
+          [p('../../../outside/gone.js'), [1, 0, 0, null, 0, null]],
+        ]),
+        processFile: () => {
+          throw new Error('Not implemented');
+        },
+      });
+      const keptIn = (...paths: Array<string>): FileData =>
+        new Map(paths.map(file => [p(file), [1, 0, 0, null, 0, null]]));
+
+      expect(
+        ancestorTfs.getDifference(
+          keptIn('kept.js', '../lib/kept.js', '../../other/kept.js'),
+          {subpath: p('../..')},
+        ),
+      ).toEqual({
+        changedFiles: new Map(),
+        removedFiles: new Set([
+          p('gone.js'),
+          p('../lib/gone.js'),
+          p('../../other/gone.js'),
+        ]),
+        filesToStat: new Map(),
+      });
+      expect(
+        ancestorTfs.getDifference(keptIn('kept.js', '../lib/kept.js'), {
+          subpath: '..',
+        }),
+      ).toEqual({
+        changedFiles: new Map(),
+        removedFiles: new Set([p('gone.js'), p('../lib/gone.js')]),
+        filesToStat: new Map(),
+      });
+    });
+
     test('with subpath detects new files under that path', () => {
       // Verify that new files are detected and existing files (under the
       // subdirectory) that are not in newFiles appear in removedFiles
