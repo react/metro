@@ -139,6 +139,7 @@ function transform(
       ? // eslint-disable-next-line import/no-commonjs
         require('flow-parser').parse(src, {
           babel: true,
+          flow: 'detect',
           sourceType: babelConfig.sourceType,
         })
       : parseSync(src, babelConfig);
