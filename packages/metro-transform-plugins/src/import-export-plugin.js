@@ -49,6 +49,7 @@ type State = {
     ...
   }>,
   imports: Array<{node: Statement}>,
+  deferredExports: Array<Statement>,
   importDefault: Node,
   importAll: Node,
   opts: Options,
@@ -99,6 +100,18 @@ const exportAllTemplate = template.statements(`
  */
 const exportTemplate = template.statement(`
   exports.REMOTE = LOCAL;
+`);
+
+/**
+ * Exports an expression that is evaluated when the export is read.
+ */
+const exportDeferredTemplate = template.statement(`
+  Object.defineProperty(exports, REMOTE, {
+    enumerable: true,
+    get: function () {
+      return VALUE;
+    },
+  });
 `);
 
 /**
@@ -164,6 +177,55 @@ export default function importExportPlugin({
   ...
 }): PluginObj<State> {
   const {isDeclaration, isVariableDeclaration} = t;
+
+  /**
+   * Lowers `import defer * as ns from 'm'` so that using `ns` evaluates 'm': each
+   * reference becomes `importAll('m')`, and each export of `ns` a getter.
+   */
+  function lowerDeferredImport(
+    path: NodePath<ImportDeclaration>,
+    state: State,
+  ): void {
+    const {source, specifiers, loc} = path.node;
+    const local = specifiers[0].local.name;
+    const binding = nullthrows(path.scope.getBinding(local));
+
+    if (binding.constantViolations.length > 0) {
+      throw binding.constantViolations[0].buildCodeFrameError<$FlowFixMe>(
+        `Cannot assign to the imported namespace "${local}"`,
+      );
+    }
+
+    binding.referencePaths.forEach(reference => {
+      const value = t.callExpression(t.identifier(state.opts.importAll), [
+        resolvePath(t.cloneNode(source, true, true), state.opts.resolve),
+      ]);
+      // Resolve as the import declaration, while source maps point to this use.
+      // $FlowFixMe[prop-missing] Read by collectDependencies
+      value.METRO_INLINE_REQUIRES_INIT_LOC = loc;
+
+      const parent = nullthrows(reference.parentPath);
+      if (parent.isExportSpecifier() || parent.isExportDefaultDeclaration()) {
+        const {exported} = parent.node;
+        const remote =
+          exported?.type === 'StringLiteral' ? exported.value : exported?.name;
+        state.deferredExports.push(
+          withLocation(
+            exportDeferredTemplate({
+              REMOTE: t.stringLiteral(remote ?? 'default'),
+              VALUE: value,
+            }),
+            parent.node.loc,
+          ),
+        );
+        parent.remove();
+      } else {
+        reference.replaceWith(value);
+      }
+    });
+
+    path.remove();
+  }
 
   return {
     visitor: {
@@ -511,6 +573,7 @@ export default function importExportPlugin({
           state.exportNamed = [];
 
           state.imports = [];
+          state.deferredExports = [];
           state.importAll = t.identifier(state.opts.importAll);
           state.importDefault = t.identifier(state.opts.importDefault);
 
@@ -521,6 +584,21 @@ export default function importExportPlugin({
           ['module', 'global', 'exports', 'require'].forEach(name =>
             path.scope.rename(name),
           );
+
+          const deferredImports = path
+            .get('body')
+            .filter(statement =>
+              statement.isImportDeclaration({phase: 'defer'}),
+            );
+          if (deferredImports.length > 0) {
+            // The scope may be cached from an earlier transform of the same AST,
+            // without the references that transform inserted, e.g. from JSX.
+            path.scope.crawl();
+            deferredImports.forEach(statement =>
+              // $FlowFixMe[incompatible-type] Only import declarations remain
+              lowerDeferredImport(statement, state),
+            );
+          }
         },
 
         exit(path: NodePath<Program>, state: State): void {
@@ -546,6 +624,8 @@ export default function importExportPlugin({
             },
           );
 
+          body.push(...state.deferredExports);
+
           state.exportDefault.forEach(
             (e: {local: string, loc: ?SourceLocation, ...}) => {
               body.push(
@@ -563,7 +643,8 @@ export default function importExportPlugin({
           if (
             state.exportDefault.length ||
             state.exportAll.length ||
-            state.exportNamed.length
+            state.exportNamed.length ||
+            state.deferredExports.length
           ) {
             body.unshift(esModuleExportTemplate());
             if (state.opts.out) {

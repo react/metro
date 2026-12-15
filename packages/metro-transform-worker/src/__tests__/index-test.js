@@ -322,6 +322,40 @@ test('transforms import/export syntax when experimental flag is on', async () =>
   ]);
 });
 
+test('defers `import defer` to uses of the namespace', async () => {
+  const contents = [
+    'import defer * as ns from "./dep";',
+    'export function read() {',
+    '  return ns.value;',
+    '}',
+  ].join('\n');
+
+  const result = await Transformer.transform(
+    {
+      ...baseConfig,
+      babelTransformerPath: require.resolve('metro-babel-transformer'),
+      hermesParser: true,
+    },
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toContain(
+    'return _$$_IMPORT_ALL(_dependencyMap[0], "./dep").value;',
+  );
+  expect(result.dependencies).toEqual([
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './dep',
+    },
+  ]);
+});
+
 test('does not add "use strict" on non-modules', async () => {
   const result = await Transformer.transform(
     baseConfig,
