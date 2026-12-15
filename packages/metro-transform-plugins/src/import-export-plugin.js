@@ -198,6 +198,9 @@ export default function importExportPlugin({
     // Resolve as the declaration, while source maps point to this use.
     // $FlowFixMe[prop-missing] Read by collectDependencies
     call.METRO_INLINE_REQUIRES_INIT_LOC = loc;
+    // The declaration isn't optional, even if this use is in a try block.
+    // $FlowFixMe[prop-missing] Read by collectDependencies
+    call.METRO_DEFERRED_IMPORT = true;
     return callee === 'require'
       ? t.memberExpression(call, t.identifier(nullthrows(name)))
       : call;
