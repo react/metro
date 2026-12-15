@@ -10,6 +10,7 @@
  */
 
 import {memfs} from 'memfs';
+import path from 'node:path';
 
 class FsError extends Error {
   code: string;
@@ -253,4 +254,88 @@ describe('FileStore', () => {
       expect(await fileStore.get(cache)).toBeNull();
     },
   );
+
+  describe('clear', () => {
+    const key = Buffer.from([0xfa, 0xce, 0xb0, 0x0c]);
+
+    test('removes every entry', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      const otherKey = Buffer.from([0x01, 0x02]);
+      await fileStore.set(key, {foo: 42});
+      await fileStore.set(otherKey, {bar: 1});
+
+      fileStore.clear();
+
+      expect(await fileStore.get(key)).toBeNull();
+      expect(await fileStore.get(otherKey)).toBeNull();
+      expect(fs.readdirSync('/root')).toEqual([]);
+    });
+
+    test('succeeds when another process writes into a directory while it is removed', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      await fileStore.set(key, {foo: 42});
+      jest.spyOn(fs, 'rmSync').mockImplementationOnce(target => {
+        fs.writeFileSync(path.join(target, 'late'), '{}');
+        throw new FsError('ENOTEMPTY', 'rmdir');
+      });
+
+      expect(() => fileStore.clear()).not.toThrow();
+      expect(await fileStore.get(key)).toBeNull();
+
+      fileStore.clear();
+      expect(fs.readdirSync('/root')).toEqual([]);
+    });
+
+    test('skips a directory that another process removed first', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      await fileStore.set(key, {foo: 42});
+      jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw new FsError('ENOENT', 'rename');
+      });
+
+      expect(() => fileStore.clear()).not.toThrow();
+    });
+
+    test.each([['EACCES'], ['EBUSY'], ['EPERM']])(
+      'removes a directory in place when renaming it fails with %s',
+      async code => {
+        const fileStore = new FileStore<unknown>({root: '/root'});
+        await fileStore.set(key, {foo: 42});
+        jest.spyOn(fs, 'renameSync').mockImplementation(() => {
+          throw new FsError(code, 'rename');
+        });
+
+        fileStore.clear();
+
+        expect(await fileStore.get(key)).toBeNull();
+      },
+    );
+
+    test('rethrows other errors from renaming a directory', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      await fileStore.set(key, {foo: 42});
+      const renameError = new FsError('EIO', 'rename');
+      jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw renameError;
+      });
+
+      expect(() => fileStore.clear()).toThrow(renameError);
+    });
+
+    test('leaves other entries in the cache root alone', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      fs.mkdirSync('/root/notes.trash', {recursive: true});
+      fs.writeFileSync('/root/README', '');
+
+      fileStore.clear();
+
+      expect(fs.readdirSync('/root').sort()).toEqual(['README', 'notes.trash']);
+    });
+
+    test('does nothing when the cache root does not exist', () => {
+      const fileStore = new FileStore<unknown>({root: '/missing'});
+
+      expect(() => fileStore.clear()).not.toThrow();
+    });
+  });
 });
