@@ -17,6 +17,7 @@ import type {
   FileMetadata,
   WatcherBackendChangeEvent,
 } from '../flow-types';
+import type {WatcherOptions} from '../Watcher';
 
 import TreeFS from '../lib/TreeFS';
 import {Watcher} from '../Watcher';
@@ -106,12 +107,12 @@ const rejectWith =
     throw new Error(message);
   };
 
-function createWatcher(
+function watcherOptions(
   useWatchman: boolean,
   crawl?: ?Crawler,
   watch: boolean = false,
-): Watcher {
-  return new Watcher({
+): WatcherOptions {
+  return {
     abortSignal: new AbortController().signal,
     computeSha1: false,
     console: global.console,
@@ -136,7 +137,15 @@ function createWatcher(
     useWatchman,
     watch,
     watchmanDeferStates: [],
-  });
+  };
+}
+
+function createWatcher(
+  useWatchman: boolean,
+  crawl?: ?Crawler,
+  watch: boolean = false,
+): Watcher {
+  return new Watcher(watcherOptions(useWatchman, crawl, watch));
 }
 
 beforeEach(() => {
@@ -427,28 +436,42 @@ describe('Watcher crawl option', () => {
     expect(options.previousState.fileSystem).toBeDefined();
   });
 
-  test('is also used for a scoped recrawl, and receives its subpath', async () => {
-    const crawl = jest.fn<[CrawlerOptions], Promise<CrawlResult>>(
-      stubCrawler([]),
-    );
-    const fileSystem = new TreeFS({
-      processFile: () => {
-        throw new Error('not implemented');
-      },
-      rootDir,
-    });
+  test.each([
+    ['posix', '/project', 'src/nested', '/project/src/nested'],
+    ['posix', '/project', '../store/lib', '/store/lib'],
+    ['win32', 'C:\\project', 'src\\nested', 'C:\\project\\src\\nested'],
+    // A directory on another drive
+    ['win32', 'C:\\project', '..\\..\\D:\\store\\lib', 'D:\\store\\lib'],
+  ])(
+    'is also used for a scoped recrawl (%s, root %s), of subpath %s at %s',
+    async (platform, root, subpath, absolutePath) => {
+      jest.resetModules();
+      jest.doMock('node:path', () => {
+        const actualPath = jest.requireActual<{
+          posix: unknown,
+          win32: unknown,
+        }>('node:path');
+        return platform === 'win32' ? actualPath.win32 : actualPath.posix;
+      });
+      const {Watcher: PlatformWatcher} = require('../Watcher');
+      const crawl = jest.fn<[CrawlerOptions], Promise<CrawlResult>>(
+        stubCrawler([]),
+      );
 
-    await createWatcher(true, crawl).recrawl(
-      path.join('src', 'nested'),
-      fileSystem,
-    );
+      const options = watcherOptions(true, crawl);
+      await new PlatformWatcher({
+        ...options,
+        rootDir: root,
+        roots: [root],
+      }).recrawl(subpath, options.previousState.fileSystem);
 
-    expect(crawl).toHaveBeenCalledTimes(1);
-    expect(crawl.mock.calls[0][0]).toMatchObject({
-      roots: [path.join(rootDir, 'src', 'nested')],
-      subpath: path.join('src', 'nested'),
-    });
-  });
+      expect(crawl).toHaveBeenCalledTimes(1);
+      expect(crawl.mock.calls[0][0]).toMatchObject({
+        roots: [absolutePath],
+        subpath,
+      });
+    },
+  );
 
   test('failures are fatal, with no fallback to the node crawler', async () => {
     // Falling back would silently crawl the real filesystem, which is exactly
