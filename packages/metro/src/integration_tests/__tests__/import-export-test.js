@@ -58,3 +58,26 @@ test('builds a simple bundle', async () => {
   await expect(object.asyncImportCJS).resolves.toMatchSnapshot();
   await expect(object.asyncImportESM).resolves.toMatchSnapshot();
 });
+
+test.each([[false], [true]])(
+  'runs async imports with inlined dependency IDs (dev: %s)',
+  async dev => {
+    const baseConfig = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+    });
+    const config = Metro.mergeConfig(baseConfig, {
+      serializer: {unstable_inlineDependencyMap: true},
+      transformer: {unstable_dependencyMapReservedName: '__metroDependencyMap'},
+    });
+
+    const result = await Metro.runBuild(config, {
+      dev,
+      entry: 'import-export/index.js',
+    });
+    expect(result.code).not.toContain('__metroDependencyMap[');
+
+    const object = execBundle(result.code);
+    await expect(object.asyncImportCJS).resolves.toHaveProperty('default');
+    await expect(object.asyncImportESM).resolves.toHaveProperty('default');
+  },
+);

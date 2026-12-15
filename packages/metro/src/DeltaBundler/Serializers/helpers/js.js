@@ -252,16 +252,16 @@ export function getModuleParams(
 // `inlineModuleIdReferences`). Because synchronous `<dependencyMap>[i]`
 // references are replaced with literal IDs, the dependency-map array argument is
 // redundant and dropped. Async requires still read `<dependencyMap>.paths`, so a
-// `{paths}` object is passed in the dependency-map argument slot when needed. In
-// dev, an empty array keeps that slot occupied so the verbose-name argument
-// stays in position.
+// module with async dependencies is passed `{paths}` in the dependency-map
+// argument slot, even if `paths` is empty. Otherwise, in dev, `null` keeps that
+// slot occupied so the verbose-name argument stays in position.
 function wrapModuleWithInlinedDependencyIds(
   module: Module<>,
   code: string,
   dependencyMapReservedName: string,
   options: Options,
 ): string {
-  const {moduleId, dependencyMapArray, paths, hasPaths} = getModuleDependencies(
+  const {moduleId, dependencyMapArray, paths} = getModuleDependencies(
     module,
     options,
   );
@@ -272,8 +272,12 @@ function wrapModuleWithInlinedDependencyIds(
     dependencyMapArray.map(id => (id == null ? 'null' : id)),
   );
 
+  const hasAsyncDependencies = Array.from(module.dependencies.values()).some(
+    dependency => dependency.data.data.asyncType != null,
+  );
+
   const params: Array<unknown> = [moduleId];
-  if (hasPaths) {
+  if (hasAsyncDependencies) {
     params.push({paths});
   } else if (options.dev) {
     params.push(null);
