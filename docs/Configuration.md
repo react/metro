@@ -134,7 +134,7 @@ In a monorepo with files from multiple packages, you'll generally want `projectR
 
 Type: `Array<string>`
 
-Directories outside [`projectRoot`](#projectroot) that can contain source files for the project, e.g. other packages in a monorepo. Defaults to `[]`.
+Directories outside [`projectRoot`](#projectroot) that can contain source files for the project, e.g. other packages in a monorepo. Relative paths are resolved from the current working directory. Defaults to `[]`.
 
 :::info
 

@@ -438,10 +438,13 @@ async function loadConfig(
   // Override the configuration with cli parameters
   const configWithArgs = overrideConfigWithArguments(configuration, argv);
 
-  // Set the watchfolders to include the projectRoot, as Metro assumes that is
-  // the case
+  // Set the watchfolders to include the projectRoot and to be absolute, as Metro
+  // assumes that is the case
   return mergeConfig(configWithArgs, {
-    watchFolders: [configWithArgs.projectRoot, ...configWithArgs.watchFolders],
+    watchFolders: [
+      configWithArgs.projectRoot,
+      ...configWithArgs.watchFolders.map(folder => path.resolve(folder)),
+    ],
   });
 }
 
