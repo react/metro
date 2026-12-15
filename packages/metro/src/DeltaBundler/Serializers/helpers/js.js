@@ -99,6 +99,9 @@ export function wrapModule(module: Module<>, options: Options): string {
  *
  *   __d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function (...) {...}));
  *   __d($SHBuiltin.moduleFactory(42                 , function (...) {...}));
+ *
+ * Minified code puts the whole module on one line, so without the padding the
+ * entire module's mappings would be wrong.
  */
 function inlineModuleIdPlaceholder(
   code: string,
