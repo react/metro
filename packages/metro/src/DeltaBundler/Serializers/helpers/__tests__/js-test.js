@@ -467,6 +467,50 @@ describe('wrapModule() with inlined module ids', () => {
     );
   });
 
+  test.each([
+    [false, '{}'],
+    [true, '{},"foo.js"'],
+  ])(
+    'passes an empty object for async dependencies without paths (dev: %s)',
+    (dev, expectedArgs) => {
+      const dep = nullthrows(myModule.dependencies.get('bar'));
+      myModule.dependencies.set('bar', {
+        ...dep,
+        data: {...dep.data, data: {...dep.data.data, asyncType: 'async'}},
+      });
+      expect(
+        wrapModule(myModule, {
+          ...baseInlineOptions,
+          dev,
+          createModuleId: createModuleIdFactory(),
+        }),
+      ).toBe(
+        `__d(function(g,r,i,a,m,e,${NAME}){r(${'1'.padEnd(
+          ref(0).length,
+        )});r(${'2'.padEnd(ref(1).length)})},0,${expectedArgs});`,
+      );
+    },
+  );
+
+  test('passes an empty object when the only async dependency is unresolved', () => {
+    const {data} = nullthrows(myModule.dependencies.get('bar'));
+    myModule.dependencies.set('bar', {
+      data: {...data, data: {...data.data, asyncType: 'async'}},
+    });
+    expect(
+      wrapModule(myModule, {
+        ...baseInlineOptions,
+        includeAsyncPaths: true,
+        sourceUrl: 'http://localhost/Main.bundle',
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(
+      `__d(function(g,r,i,a,m,e,${NAME}){r(${'null'.padEnd(
+        ref(0).length,
+      )});r(${'1'.padEnd(ref(1).length)})},0,{});`,
+    );
+  });
+
   test('does not inline when the flag is off, even with a reserved name', () => {
     expect(
       wrapModule(myModule, {
