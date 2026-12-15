@@ -203,6 +203,9 @@ export default function importExportPlugin({
       // Resolve as the import declaration, while source maps point to this use.
       // $FlowFixMe[prop-missing] Read by collectDependencies
       value.METRO_INLINE_REQUIRES_INIT_LOC = loc;
+      // The declaration isn't optional, even if this use is in a try block.
+      // $FlowFixMe[prop-missing] Read by collectDependencies
+      value.METRO_DEFERRED_IMPORT = true;
 
       const parent = nullthrows(reference.parentPath);
       if (parent.isExportSpecifier() || parent.isExportDefaultDeclaration()) {
