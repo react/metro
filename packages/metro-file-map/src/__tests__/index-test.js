@@ -2913,6 +2913,45 @@ describe('FileMap', () => {
       );
 
       fm_it(
+        'recrawl event changes the file system and plugins together',
+        async ({fileMap, hasteMap}) => {
+          const {fileSystem} = await fileMap.build();
+          const fruitsRoot = p('/project/fruits');
+          const banana = path.join(fruitsRoot, 'Banana.js');
+          const link = path.join(fruitsRoot, 'Link.js');
+          mockNodeCrawler.mockImplementationOnce(async ({rootDir}) => ({
+            changedFiles: new Map([
+              [path.relative(rootDir, link), [100, 0, 0, null, 1, null]],
+            ]),
+            removedFiles: new Set([path.relative(rootDir, banana)]),
+          }));
+          // The file system and a plugin while the recrawl's files are processed
+          let duringProcessing;
+          // $FlowFixMe[incompatible-type] readlink is a Jest mock
+          fs.promises.readlink.mockImplementationOnce(async () => {
+            duringProcessing = [
+              fileSystem.exists(banana),
+              hasteMap.getModule('Banana'),
+            ];
+            return 'Pear.js';
+          });
+
+          mockEmitters[fruitsRoot].emitFileEvent({
+            event: 'recrawl',
+            relativePath: '',
+          });
+          await waitForItToChange(fileMap);
+
+          expect(duringProcessing).toEqual([true, banana]);
+          expect([
+            fileSystem.exists(banana),
+            hasteMap.getModule('Banana'),
+          ]).toEqual([false, null]);
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
         'recrawl event detects both added and removed files',
         async ({fileMap, hasteMap}) => {
           const {fileSystem} = await fileMap.build();
