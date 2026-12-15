@@ -696,6 +696,14 @@ Type: `boolean`
 
 Enables `require.context()`, which imports all the files in a directory that match a pattern. Defaults to `false`.
 
+#### `unstable_moduleIRAnalyzers` <div class="label experimental">Experimental</div>
+
+Type: `{[name: string]: string}`
+
+Modules (paths or package names) that analyze each JS module after it is wrapped in its `__d()` call, keyed by name. Each exports `analyze(file)`, where `file` is `{ast, dependencies, sourceCode, globalPrefix}`: the wrapped AST, the module's dependencies, its original source and the `globalPrefix`. `analyze` returns JSON-serializable data, which Metro stores under its name in the module output's `data.unstable_moduleIRAnalysis` and caches with the transform result.
+
+An analyzer runs in the transform worker on the AST the worker already has, so it doesn't parse the output again. It must not change the AST, and its result must depend only on `file`. Each analyzer file's contents are part of the transform cache key, but the files it imports are not: change [`cacheVersion`](#cacheversion) when they change. Analyzers don't run on scripts, JSON files or assets, or when module wrapping is disabled. Defaults to none.
+
 #### `unstable_shareTransformResults` <div class="label experimental">Experimental</div>
 
 Type: `boolean`
