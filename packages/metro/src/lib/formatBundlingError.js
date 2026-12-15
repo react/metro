@@ -14,7 +14,7 @@ import GraphNotFoundError from '../IncrementalBundler/GraphNotFoundError';
 import ResourceNotFoundError from '../IncrementalBundler/ResourceNotFoundError';
 import RevisionNotFoundError from '../IncrementalBundler/RevisionNotFoundError';
 import {UnableToResolveError} from '../node-haste/DependencyGraph/ModuleResolution';
-import {codeFrameColumns} from '@babel/code-frame';
+import formatCodeFrame from './formatCodeFrame';
 import ErrorStackParser from 'error-stack-parser';
 import {AmbiguousModuleResolutionError} from 'metro-core';
 import fs from 'node:fs';
@@ -95,12 +95,11 @@ export default function formatBundlingError(
 
     let codeFrame = '';
     try {
-      codeFrame = codeFrameColumns(
+      codeFrame = formatCodeFrame(
         // If the error was thrown in a node.js builtin module, this call will fail and mask the real error.
         fs.readFileSync(fileName, 'utf8'),
-        {
-          start: {column, line},
-        },
+        // Stack trace columns are 1-based.
+        {start: {column: column != null ? column - 1 : null, line}},
         {forceColor: true},
       );
     } catch {}

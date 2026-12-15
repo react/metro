@@ -877,14 +877,6 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('applyFileDelta_start');
     const {changedFiles, removedFiles} = delta;
     this.#startupPerfLogger?.point('applyFileDelta_preprocess_start');
-    // Remove files first so that we don't mistake moved modules
-    // modules as duplicates.
-    this.#startupPerfLogger?.point('applyFileDelta_remove_start');
-    const changeAggregator = new FileSystemChangeAggregator();
-    for (const relativeFilePath of removedFiles) {
-      fileSystem.remove(relativeFilePath, changeAggregator);
-    }
-    this.#startupPerfLogger?.point('applyFileDelta_remove_end');
 
     const readLinkPromises: Array<Promise<void>> = [];
     const readLinkErrors: Array<{
@@ -930,6 +922,17 @@ export default class FileMap extends EventEmitter {
       Promise.all(readLinkPromises),
     ]);
     this.#startupPerfLogger?.point('applyFileDelta_process_end');
+
+    // Change the file system and plugins with no await in between, so that no
+    // snapshot (e.g. an auto-save) pairs the new state of one with the old
+    // state of the other. Remove files first so that we don't mistake moved
+    // modules as duplicates.
+    this.#startupPerfLogger?.point('applyFileDelta_remove_start');
+    const changeAggregator = new FileSystemChangeAggregator();
+    for (const relativeFilePath of removedFiles) {
+      fileSystem.remove(relativeFilePath, changeAggregator);
+    }
+    this.#startupPerfLogger?.point('applyFileDelta_remove_end');
 
     // It's possible that a file could be deleted (or become unreadable)
     // between being seen by the crawler and our attempt to process it, or be
