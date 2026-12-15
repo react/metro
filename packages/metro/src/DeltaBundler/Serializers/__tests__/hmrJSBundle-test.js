@@ -252,6 +252,58 @@ test('module URLs resolve back to the exact file and platform', () => {
   }
 });
 
+test('modules and async dependencies outside the server root use unstable_getUrlPathname', () => {
+  const outsideModule: Module<> = {
+    ...fooModule,
+    path: '/shared/lazy.js',
+    dependencies: new Map([
+      [
+        './chunk',
+        {
+          absolutePath: '/shared/chunk.js',
+          data: {
+            data: {
+              asyncType: 'async',
+              isESMImport: false,
+              locs: [],
+              key: './chunk',
+            },
+            name: './chunk',
+          },
+        },
+      ],
+    ]),
+  };
+  const {added} = hmrJSBundle(
+    {
+      added: new Map([['/shared/lazy.js', outsideModule]]),
+      modified: new Map(),
+      deleted: new Set(),
+      reset: false,
+    },
+    {
+      entryPoints: new Set(['/shared/lazy.js']),
+      dependencies: new Map([['/shared/lazy.js', outsideModule]]),
+      transformOptions,
+    },
+    {
+      ...options,
+      includeAsyncPaths: true,
+      unstable_getUrlPathname: filePath =>
+        filePath.replace('/shared/', '/[metro-watchFolders]/1/'),
+    },
+  );
+  expect(added[0].sourceURL).toBe(
+    'http://localhost/[metro-watchFolders]/1/lazy.js.bundle//&platform=web',
+  );
+  expect(added[0].sourceMappingURL).toBe(
+    'http://localhost/[metro-watchFolders]/1/lazy.js.map?platform=web',
+  );
+  expect(added[0].module[1]).toContain(
+    '"paths":{"0":"/[metro-watchFolders]/1/chunk.js.bundle?platform=web&modulesOnly=true&runModule=false"}',
+  );
+});
+
 test('async paths in updated modules carry the platform of the bundle', () => {
   const lazyModule: Module<> = {
     ...fooModule,

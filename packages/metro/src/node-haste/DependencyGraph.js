@@ -11,6 +11,7 @@
 
 import type {
   BundlerResolution,
+  LookupObservations,
   ResolutionObservations,
   TransformResultDependency,
 } from '../DeltaBundler/types';
@@ -223,7 +224,7 @@ export default class DependencyGraph extends EventEmitter {
 
   _getClosestPackage(
     absoluteModulePath: string,
-    observations?: ?ResolutionObservations,
+    observations?: ?LookupObservations,
   ): ?{packageJsonPath: string, packageRelativePath: string} {
     const result = this._fileSystem.hierarchicalLookup(
       absoluteModulePath,
@@ -236,10 +237,7 @@ export default class DependencyGraph extends EventEmitter {
     );
     if (result != null && observations != null) {
       // The package's manifest is read, so its contents are observed too.
-      const manifest = this._fileSystem.lookup(result.absolutePath);
-      if (manifest.exists) {
-        observations.content.add(manifest.canonicalPath);
-      }
+      observations.content.add(result.canonicalPath);
     }
     return result
       ? {
@@ -340,12 +338,13 @@ export default class DependencyGraph extends EventEmitter {
         originModulePath,
         targetKey,
         platformKey,
-        () =>
+        observations =>
           this.#resolveUncached(
             originModulePath,
             dependency,
             platform,
             resolverOptions,
+            observations,
           ),
       );
     }
@@ -388,6 +387,7 @@ export default class DependencyGraph extends EventEmitter {
     dependency: TransformResultDependency,
     platform: string | null,
     resolverOptions: ResolverInputOptions,
+    observations?: ?{...ResolutionObservations},
   ): BundlerResolution {
     try {
       return this._moduleResolver.resolveDependency(
@@ -396,6 +396,7 @@ export default class DependencyGraph extends EventEmitter {
         true,
         platform,
         resolverOptions,
+        observations,
       );
     } catch (error) {
       if (error instanceof DuplicateHasteCandidatesError) {

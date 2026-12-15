@@ -11,6 +11,7 @@
 'use strict';
 
 const bundlingSpeed = require('./benchmarks/bundling_speed');
+const hermesBytecodeSize = require('./benchmarks/hermes_bytecode_size');
 const lazyBundling = require('./benchmarks/lazy_bundling');
 const run = require('./run');
 const fs = require('node:fs');
@@ -19,6 +20,7 @@ const {parseArgs} = require('node:util');
 
 const BENCHMARKS = {
   bundling_speed: bundlingSpeed,
+  hermes_bytecode_size: hermesBytecodeSize,
   lazy_bundling: lazyBundling,
 };
 

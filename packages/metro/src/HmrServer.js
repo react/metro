@@ -28,6 +28,7 @@ import debounceAsyncQueue from './lib/debounceAsyncQueue';
 import formatBundlingError from './lib/formatBundlingError';
 import getGraphId from './lib/getGraphId';
 import parseBundleOptionsFromBundleRequestUrl from './lib/parseBundleOptionsFromBundleRequestUrl';
+import rewriteAndNormalizeRequestUrl from './lib/rewriteAndNormalizeRequestUrl';
 import RootUrlMap from './lib/RootUrlMap';
 import splitBundleOptions from './lib/splitBundleOptions';
 import * as transformHelpers from './lib/transformHelpers';
@@ -114,8 +115,10 @@ export default class HmrServer<TClient extends Client> {
     sendFn: (data: string) => void,
   ): Promise<void> {
     debug('Registering entry point: %s', originalRequestUrl);
-    const requestUrl =
-      this._config.server.rewriteRequestUrl(originalRequestUrl);
+    const requestUrl = rewriteAndNormalizeRequestUrl(
+      originalRequestUrl,
+      this._config.server.rewriteRequestUrl,
+    );
     debug('Rewritten as: %s', requestUrl);
 
     const {bundleType: _bundleType, ...options} =
@@ -437,6 +440,8 @@ export default class HmrServer<TClient extends Client> {
         includeAsyncPaths: group.graphOptions.lazy,
         projectRoot: this._config.projectRoot,
         serverRoot: this._rootUrlMap.serverRootDir,
+        unstable_getUrlPathname: absolutePath =>
+          this._rootUrlMap.urlPathnameOfFilePath(absolutePath),
       });
 
       logger?.point('serialize_end');

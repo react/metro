@@ -24,11 +24,11 @@ import {
   getModuleSourcePath,
   isVirtualModulePath,
 } from '../../../lib/modulePath';
-import {normalizePathSeparatorsToPosix} from '../../../lib/pathUtils';
+import {MODULE_ID_PLACEHOLDER} from '../../../lib/reservedString';
+import getFileUrlPathname from './getFileUrlPathname';
 import invariant from 'invariant';
 import * as jscSafeUrl from 'jsc-safe-url';
 import {addParamsToDefineCall} from 'metro-transform-plugins';
-import path from 'node:path';
 
 export type Options = Readonly<{
   createModuleId: (absolutePath: string) => number | string,
@@ -58,6 +58,10 @@ export type Options = Readonly<{
     dependency: ResolvedDependency,
     options: Options,
   ) => ?ReadonlyJsonData,
+  // Returns the encoded URL pathname of a file outside `serverRoot`. Without
+  // it, the default async dependency path of such a file starts with `/../`,
+  // which the server can't resolve.
+  unstable_getUrlPathname?: (absolutePath: string) => string,
   ...
 }>;
 
@@ -68,20 +72,60 @@ export function wrapModule(module: Module<>, options: Options): string {
     return output.data.code;
   }
 
+  const code = inlineModuleIdPlaceholder(
+    output.data.code,
+    options.createModuleId(module.path),
+  );
+
   if (
     options.unstable_inlineDependencyMap === true &&
     options.dependencyMapReservedName != null
   ) {
     return wrapModuleWithInlinedDependencyIds(
       module,
-      output.data.code,
+      code,
       options.dependencyMapReservedName,
       options,
     );
   }
 
   const params = getModuleParams(module, options);
-  return addParamsToDefineCall(output.data.code, ...params);
+  return addParamsToDefineCall(code, ...params);
+}
+
+/**
+ * Replaces the module ID placeholder, which the transformer emits in
+ * `$SHBuiltin.moduleFactory(<placeholder>, factory)` under
+ * `unstable_staticHermesOptimizedRequire`, with the module's ID, right-padded
+ * to the placeholder's length so that the code after it keeps its columns and
+ * the module's source map stays valid. For module ID 42:
+ *
+ *   __d($SHBuiltin.moduleFactory(_$$_METRO_MODULE_ID, function (...) {...}));
+ *   __d($SHBuiltin.moduleFactory(42                 , function (...) {...}));
+ *
+ * Minified code puts the whole module on one line, so without the padding the
+ * entire module's mappings would be wrong.
+ */
+function inlineModuleIdPlaceholder(
+  code: string,
+  moduleId: number | string,
+): string {
+  const index = code.indexOf(MODULE_ID_PLACEHOLDER);
+  if (index === -1) {
+    return code;
+  }
+  const idStr = JSON.stringify(moduleId);
+  if (idStr.length > MODULE_ID_PLACEHOLDER.length) {
+    // Stop the build rather than silently emit an incorrect source map.
+    throw new Error(
+      `Module ID ${idStr} is longer than ${MODULE_ID_PLACEHOLDER}, so it can't be inlined.`,
+    );
+  }
+  return (
+    code.slice(0, index) +
+    idStr.padEnd(MODULE_ID_PLACEHOLDER.length) +
+    code.slice(index + MODULE_ID_PLACEHOLDER.length)
+  );
 }
 
 function getModuleVerboseName(module: Module<>, options: Options): string {
@@ -118,17 +162,8 @@ function getDefaultAsyncDependencyPath(
     searchParams.set(VIRTUAL_MODULE_URL_PARAM, 'true');
   }
 
-  const bundlePath = path.relative(
-    options.serverRoot,
-    getModuleSourcePath(dependency.absolutePath),
-  );
   return (
-    '/' +
-    // TODO: This is not the proper Metro URL encoding of a file path
-    // Keep the file extension: the server strips only the `.bundle` suffix, so
-    // the chunk resolves to this exact file and not to a sibling found through
-    // `sourceExts` (e.g. `index.js` instead of `index.cjs`).
-    normalizePathSeparatorsToPosix(bundlePath) +
+    getFileUrlPathname(getModuleSourcePath(dependency.absolutePath), options) +
     '.bundle?' +
     searchParams.toString()
   );
