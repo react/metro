@@ -11,6 +11,7 @@
 
 import type {CrawlerOptions, CrawlResult, FileData} from '../../flow-types';
 
+import hasIncludedExtension from '../../lib/hasIncludedExtension';
 import {RootPathUtils} from '../../lib/RootPathUtils';
 import fs from 'node:fs';
 import * as path from 'node:path';
@@ -75,8 +76,7 @@ function find(options: CrawlerOptions): Promise<FileData> {
               continue;
             }
 
-            const ext = path.extname(name).substr(1);
-            if (!isSymbolicLink && !exts.has(ext)) {
+            if (!isSymbolicLink && !hasIncludedExtension(exts, name)) {
               continue;
             }
 
