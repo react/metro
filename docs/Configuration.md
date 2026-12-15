@@ -564,7 +564,7 @@ Type: `boolean`
 
 Tracks the files, directories, `package.json` files and Haste names that each resolution looks up, so that when one of them is added, removed or changed, Metro resolves the dependencies of the modules affected again, e.g. the importer of `./foo` once `foo.ios.js` is created. Otherwise, a change to how a module's dependencies resolve, without a change to the module itself, is picked up only when the module next changes, or when a `package.json` or symlink change revisits every module. Defaults to `false`.
 
-Anything a custom [`resolveRequest`](#resolverequest) reads other than through its `context` isn't tracked.
+Anything a custom [`resolveRequest`](#resolverequest) reads other than through its `context`, such as a `package.json` read from disk, isn't tracked, and a change to it alone doesn't cause dependencies to be resolved again.
 
 ---
 

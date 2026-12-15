@@ -886,6 +886,26 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
       expect(traverseDependencies).toHaveBeenCalledTimes(1);
     });
 
+    test('revisits only the modules that a package.json change invalidates', async () => {
+      getInvalidatedModules.mockReturnValueOnce([p('/foo')]);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({modifiedFiles: ['node_modules/foo/package.json']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([p('/foo')]);
+    });
+
+    test('revisits every module after a package.json change if what it invalidates is unknown', async () => {
+      getInvalidatedModules.mockReturnValueOnce(null);
+      traverseDependencies.mockResolvedValueOnce(noChange);
+      emitChange({modifiedFiles: ['node_modules/foo/package.json']});
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+
+      expect(traverseDependencies.mock.calls[0][0]).toEqual(
+        ['/bundle', '/foo', '/bar', '/baz', '/qux'].map(p),
+      );
+    });
+
     test('revisits a virtual module invalidated by its virtual path', async () => {
       const {deriveVirtualModulePath} = require('../../lib/modulePath');
       const virtualModulePath = deriveVirtualModulePath(p('/virtual'));

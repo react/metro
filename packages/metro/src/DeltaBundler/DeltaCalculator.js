@@ -216,12 +216,20 @@ export default class DeltaCalculator<T> extends EventEmitter {
     return this._graph;
   }
 
+  // A symlink or `package.json` change may change how any dependency resolves,
+  // so it revisits every module, except that `invalidatedModules`, if known,
+  // already names those that a `package.json` change affects.
   #shouldReset(
     canonicalPath: string,
     metadata: {readonly isSymlink: boolean, ...},
+    invalidatedModules: ?Iterable<string>,
   ): boolean {
     if (metadata.isSymlink) {
       return true;
+    }
+
+    if (invalidatedModules != null) {
+      return false;
     }
 
     if (
@@ -276,7 +284,7 @@ export default class DeltaCalculator<T> extends EventEmitter {
 
     for (const [canonicalPath, metadata] of changes.addedFiles) {
       debug('Handling add: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata)) {
+      if (this.#shouldReset(canonicalPath, metadata, invalidatedModules)) {
         this._requiresReset = true;
       }
       this.#markAdded(path.join(rootDir, canonicalPath));
@@ -284,7 +292,7 @@ export default class DeltaCalculator<T> extends EventEmitter {
 
     for (const [canonicalPath, metadata] of changes.modifiedFiles) {
       debug('Handling change: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata)) {
+      if (this.#shouldReset(canonicalPath, metadata, invalidatedModules)) {
         this._requiresReset = true;
       }
       this.#markModified(path.join(rootDir, canonicalPath));
@@ -292,7 +300,7 @@ export default class DeltaCalculator<T> extends EventEmitter {
 
     for (const [canonicalPath, metadata] of changes.removedFiles) {
       debug('Handling delete: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata)) {
+      if (this.#shouldReset(canonicalPath, metadata, invalidatedModules)) {
         this._requiresReset = true;
       }
       this.#markDeleted(path.resolve(rootDir, canonicalPath));
