@@ -119,6 +119,7 @@ export type JsTransformerConfig = Readonly<{
   unstable_memoizeInlineRequires?: boolean | undefined;
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
   unstable_supportsInlineModules?: boolean | undefined;
+  unstable_moduleIRAnalyzers?: Readonly<{[name: string]: string}> | undefined;
 }>;
 
 export function loadConfig(argvInput?: YargArguments, defaultConfigOverrides?: InputConfigT): Promise<ConfigT>;

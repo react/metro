@@ -729,6 +729,101 @@ test('allows disabling the normalizePseudoGlobals pass when minifying', async ()
   `);
 });
 
+describe('unstable_moduleIRAnalyzers', () => {
+  beforeEach(() => {
+    jest.mock(
+      'call-analyzer',
+      () => ({
+        analyze: file => {
+          const calls = [];
+          require('metro/private/ModuleGraph/worker/visitDependencyUses').default(
+            file,
+            {
+              visitCall: (path, dep) => calls.push(dep.name),
+              visitOther: () => {},
+              visitNonAnalyzableRequire: () => {},
+            },
+          );
+          return calls;
+        },
+      }),
+      {virtual: true},
+    );
+    jest.mock(
+      'size-analyzer',
+      () => ({analyze: file => file.sourceCode.length}),
+      {
+        virtual: true,
+      },
+    );
+  });
+
+  const config = {
+    ...baseConfig,
+    unstable_moduleIRAnalyzers: {
+      calls: 'call-analyzer',
+      size: 'size-analyzer',
+    },
+  };
+
+  test.each([
+    ['dev', baseTransformOptions],
+    ['minified', {...baseTransformOptions, dev: false, minify: true}],
+  ])('stores each analyzer result for a module (%s)', async (_, options) => {
+    const source = "require('foo')(); require('bar').baz();";
+    const result = await Transformer.transform(
+      config,
+      '/root',
+      'local/file.js',
+      Buffer.from(source, 'utf8'),
+      options,
+    );
+    expect(result.output[0].data.unstable_moduleIRAnalysis).toEqual({
+      calls: ['foo'],
+      size: source.length,
+    });
+  });
+
+  test('does not run on scripts', async () => {
+    const result = await Transformer.transform(
+      config,
+      '/root',
+      'local/file.js',
+      Buffer.from("require('foo')();", 'utf8'),
+      {...baseTransformOptions, type: 'script'},
+    );
+    expect(result.output[0].data).not.toHaveProperty(
+      'unstable_moduleIRAnalysis',
+    );
+  });
+
+  test('does not run on JSON files', async () => {
+    const result = await Transformer.transform(
+      config,
+      '/root',
+      'local/file.json',
+      Buffer.from('{"a": 1}', 'utf8'),
+      baseTransformOptions,
+    );
+    expect(result.output[0].data).not.toHaveProperty(
+      'unstable_moduleIRAnalysis',
+    );
+  });
+
+  test('adds nothing to the output without analyzers', async () => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      'local/file.js',
+      Buffer.from("require('foo')();", 'utf8'),
+      baseTransformOptions,
+    );
+    expect(result.output[0].data).not.toHaveProperty(
+      'unstable_moduleIRAnalysis',
+    );
+  });
+});
+
 test('allows emitting compact code when not minifying', async () => {
   const result = await Transformer.transform(
     {...baseConfig, unstable_compactOutput: true},
