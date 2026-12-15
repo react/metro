@@ -280,4 +280,8 @@ export type SerializerOptions = Readonly<{
     dependency: ResolvedDependency,
     options: unknown,
   ) => ?ReadonlyJsonData,
+  // Returns the encoded URL pathname of a file outside `serverRoot`. A path
+  // relative to `serverRoot` can't address one, because URL parsing removes
+  // leading `..` segments.
+  unstable_getUrlPathname?: (absolutePath: string) => string,
 }>;

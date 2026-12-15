@@ -12,6 +12,7 @@ import type {DynamicRoot} from './dynamicRoots';
 import type {ConfigT} from 'metro-config';
 
 import {DYNAMIC_ROOT_ID_LENGTH} from './dynamicRoots';
+import {encodePathForUrl} from './pathUtils';
 import path from 'node:path';
 
 // Matches /[metro-watchFolders]/<id>/... and /[metro-project]/...
@@ -147,11 +148,7 @@ export default class RootUrlMap {
       if (filePath.startsWith(rootDirPrefix)) {
         return (
           pathnamePrefix +
-          filePath
-            .slice(rootDirPrefix.length)
-            .split(path.sep)
-            .map(segment => encodeURIComponent(segment))
-            .join('/')
+          encodePathForUrl(filePath.slice(rootDirPrefix.length))
         );
       }
     }
@@ -160,18 +157,11 @@ export default class RootUrlMap {
       if (filePath.startsWith(rootDirPrefix)) {
         return (
           `/[metro-watchFolders]/${id}/` +
-          filePath
-            .slice(rootDirPrefix.length)
-            .split(path.sep)
-            .map(segment => encodeURIComponent(segment))
-            .join('/')
+          encodePathForUrl(filePath.slice(rootDirPrefix.length))
         );
       }
     }
-    const pathPosix = filePath
-      .split(path.sep)
-      .map(segment => encodeURIComponent(segment))
-      .join('/');
+    const pathPosix = encodePathForUrl(filePath);
     return pathPosix.startsWith('/') ? pathPosix : '/' + pathPosix;
   }
 }

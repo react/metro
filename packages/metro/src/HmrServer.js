@@ -440,6 +440,8 @@ export default class HmrServer<TClient extends Client> {
         includeAsyncPaths: group.graphOptions.lazy,
         projectRoot: this._config.projectRoot,
         serverRoot: this._rootUrlMap.serverRootDir,
+        unstable_getUrlPathname: absolutePath =>
+          this._rootUrlMap.urlPathnameOfFilePath(absolutePath),
       });
 
       logger?.point('serialize_end');

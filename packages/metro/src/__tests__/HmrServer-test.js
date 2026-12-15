@@ -715,6 +715,30 @@ describe('HmrServer', () => {
     expect(changeEventSource.listenerCount('change')).toBe(0);
   });
 
+  test('should send URLs that the server can resolve for modules outside the server root', async () => {
+    const sendMessage = jest.fn();
+    const path = p('/external/node_modules/hi.js');
+    updateGraphMock.mockResolvedValue({
+      revision: {id: 'rev0', graph: mockedGraph},
+      delta: {
+        added: new Map(),
+        modified: new Map([[path, {...hiModule, path}]]),
+        deleted: new Set(),
+      },
+    });
+
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
+
+    const messages = sendMessage.mock.calls.map(call => JSON.parse(call[0]));
+    const urlPrefix = 'http://localhost/[metro-watchFolders]/0/hi.js';
+    expect(messages[1].body.modified).toMatchObject([
+      {
+        sourceMappingURL: expect.stringContaining(`${urlPrefix}.map?`),
+        sourceURL: expect.stringContaining(`${urlPrefix}.bundle//&`),
+      },
+    ]);
+  });
+
   test('should send an initial update when a client connects', async () => {
     const sendMessage = jest.fn();
 

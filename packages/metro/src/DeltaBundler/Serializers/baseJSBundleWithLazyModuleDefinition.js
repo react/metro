@@ -66,6 +66,7 @@ export default function baseJSBundleWithLazyModuleDefinition(
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
+    unstable_getUrlPathname: options.unstable_getUrlPathname,
   };
 
   const mapOptions = {
