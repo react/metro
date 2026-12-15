@@ -183,22 +183,26 @@ function getModuleDependencies(
   dependencyMapArray: Array<number | string | null>,
   paths: {[moduleID: number | string]: ReadonlyJsonData},
   hasPaths: boolean,
+  hasAsyncDependencies: boolean,
 } {
   const moduleId = options.createModuleId(module.path);
 
   const paths: {[moduleID: number | string]: ReadonlyJsonData} = {};
   let hasPaths = false;
+  let hasAsyncDependencies = false;
   const getAsyncDependencyPath =
     options.unstable_getAsyncDependencyPath ?? getDefaultAsyncDependencyPath;
   const dependencyMapArray = Array.from(module.dependencies.values()).map(
     dependency => {
+      const isAsync = dependency.data.data.asyncType != null;
+      hasAsyncDependencies ||= isAsync;
       if (!isResolvedDependency(dependency)) {
         // An unresolved dependency, which should cause a runtime error
         // when required.
         return null;
       }
       const id = options.createModuleId(dependency.absolutePath);
-      if (options.includeAsyncPaths && dependency.data.data.asyncType != null) {
+      if (options.includeAsyncPaths && isAsync) {
         hasPaths = true;
         const asyncDependencyPath = getAsyncDependencyPath(dependency, options);
         if (asyncDependencyPath != null) {
@@ -209,7 +213,13 @@ function getModuleDependencies(
     },
   );
 
-  return {moduleId, dependencyMapArray, paths, hasPaths};
+  return {
+    moduleId,
+    dependencyMapArray,
+    paths,
+    hasPaths,
+    hasAsyncDependencies,
+  };
 }
 
 export function getModuleParams(
@@ -251,20 +261,19 @@ export function getModuleParams(
 // Wraps a module after inlining resolved module IDs into its body (via
 // `inlineModuleIdReferences`). Because synchronous `<dependencyMap>[i]`
 // references are replaced with literal IDs, the dependency-map array argument is
-// redundant and dropped. Async requires still read `<dependencyMap>.paths`, so a
-// `{paths}` object is passed in the dependency-map argument slot when needed. In
-// dev, an empty array keeps that slot occupied so the verbose-name argument
-// stays in position.
+// redundant and dropped. Async requires still read `<dependencyMap>.paths`, so
+// a module with async dependencies, resolved or not, is always passed an object
+// in the dependency-map argument slot: `{paths}`, or `{}` when there are no
+// paths. Otherwise, in dev, `null` keeps that slot occupied so the verbose-name
+// argument stays in position.
 function wrapModuleWithInlinedDependencyIds(
   module: Module<>,
   code: string,
   dependencyMapReservedName: string,
   options: Options,
 ): string {
-  const {moduleId, dependencyMapArray, paths, hasPaths} = getModuleDependencies(
-    module,
-    options,
-  );
+  const {moduleId, dependencyMapArray, paths, hasPaths, hasAsyncDependencies} =
+    getModuleDependencies(module, options);
 
   const inlinedCode = inlineModuleIdReferences(
     code,
@@ -275,6 +284,8 @@ function wrapModuleWithInlinedDependencyIds(
   const params: Array<unknown> = [moduleId];
   if (hasPaths) {
     params.push({paths});
+  } else if (hasAsyncDependencies) {
+    params.push({});
   } else if (options.dev) {
     params.push(null);
   }
