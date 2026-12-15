@@ -21,6 +21,7 @@ import type {
 } from '../flow-types';
 import type {Stats} from 'node:fs';
 
+import hasIncludedExtension from '../lib/hasIncludedExtension';
 import path from 'node:path';
 
 /**
@@ -48,9 +49,6 @@ export type WatcherOptions = Readonly<{
  * Whether a watcher should report a change at the given relative path. Only
  * regular files are checked against `included`, and every file is included
  * when it is null.
- *
- * A file matches an extension when its basename ends with `.` followed by
- * that extension, so `.env` matches `env` and `foo.d.ts` matches `d.ts`.
  */
 export function isIncluded(
   type: ?('f' | 'l' | 'd'),
@@ -66,22 +64,6 @@ export function isIncluded(
     included.basenames.has(basename) ||
     included.basenamePrefixes.some(prefix => basename.startsWith(prefix))
   );
-}
-
-function hasIncludedExtension(
-  extensions: ReadonlySet<string>,
-  basename: string,
-): boolean {
-  for (
-    let i = basename.indexOf('.');
-    i !== -1;
-    i = basename.indexOf('.', i + 1)
-  ) {
-    if (extensions.has(basename.slice(i + 1))) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
