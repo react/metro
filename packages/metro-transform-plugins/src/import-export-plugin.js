@@ -349,7 +349,11 @@ export default function importExportPlugin({
           specifiers.forEach(s => {
             const remote = s.exported;
 
-            if (remote.type === 'StringLiteral') {
+            if (
+              remote.type === 'StringLiteral' ||
+              // $FlowFixMe[invalid-compare] Babel's types omit string names here
+              (s.type === 'ExportSpecifier' && s.local.type === 'StringLiteral')
+            ) {
               // https://babeljs.io/docs/en/babel-plugin-syntax-module-string-names
               throw path.buildCodeFrameError<$FlowFixMe>(
                 'Module string names are not supported',

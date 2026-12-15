@@ -823,6 +823,14 @@ test('export defer', () => {
   `;
 
   compare([markDeferred, importExportPlugin], code, expected, opts);
+
+  expect(() =>
+    transformToAst(
+      [markDeferred, importExportPlugin],
+      "export {'string name' as b} from 'foo';",
+      opts,
+    ),
+  ).toThrow('Module string names are not supported');
 });
 
 function showTransformedDeps(code: string) {
