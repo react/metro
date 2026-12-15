@@ -125,7 +125,13 @@ export default class FileStore<T> {
         }
         // Edge case: On Windows, a directory cannot be renamed while another
         // process holds a file in it open.
-        fs.rmSync(dir, {force: true, recursive: true, maxRetries: 3});
+        try {
+          fs.rmSync(dir, {force: true, recursive: true, maxRetries: 3});
+        } catch (rmError) {
+          if (rmError.code !== 'ENOTEMPTY') {
+            throw rmError;
+          }
+        }
         continue;
       }
       this.#removeTrash(trash);

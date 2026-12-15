@@ -281,19 +281,70 @@ describe('FileStore', () => {
 
       expect(() => fileStore.clear()).not.toThrow();
       expect(await fileStore.get(key)).toBeNull();
+    });
+
+    test('removes directories left behind by an earlier clear', () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      fs.mkdirSync('/root/fa.123.0a1b2c3d.trash', {recursive: true});
+      fs.writeFileSync('/root/fa.123.0a1b2c3d.trash/late', '{}');
 
       fileStore.clear();
+
       expect(fs.readdirSync('/root')).toEqual([]);
     });
 
     test('skips a directory that another process removed first', async () => {
       const fileStore = new FileStore<unknown>({root: '/root'});
       await fileStore.set(key, {foo: 42});
-      jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
-        throw new FsError('ENOENT', 'rename');
+      const renameSync = fs.renameSync;
+      jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (from === '/root/fa') {
+          fs.rmSync(from, {recursive: true});
+          throw new FsError('ENOENT', 'rename');
+        }
+        return renameSync(from, to);
       });
 
       expect(() => fileStore.clear()).not.toThrow();
+      expect(fs.readdirSync('/root')).toEqual([]);
+    });
+
+    test('succeeds when a directory that cannot be renamed is written to while it is removed', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      await fileStore.set(key, {foo: 42});
+      jest.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new FsError('EPERM', 'rename');
+      });
+      const rmSync = fs.rmSync;
+      jest.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+        rmSync(target, options);
+        if (target === '/root/fa') {
+          fs.mkdirSync(target);
+          fs.writeFileSync(path.join(target, 'late'), '{}');
+          throw new FsError('ENOTEMPTY', 'rmdir');
+        }
+      });
+
+      expect(() => fileStore.clear()).not.toThrow();
+      expect(await fileStore.get(key)).toBeNull();
+    });
+
+    test('rethrows other errors from removing a directory in place', async () => {
+      const fileStore = new FileStore<unknown>({root: '/root'});
+      await fileStore.set(key, {foo: 42});
+      const rmError = new FsError('EIO', 'rmdir');
+      jest.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new FsError('EPERM', 'rename');
+      });
+      const rmSync = fs.rmSync;
+      jest.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+        if (target === '/root/fa') {
+          throw rmError;
+        }
+        rmSync(target, options);
+      });
+
+      expect(() => fileStore.clear()).toThrow(rmError);
     });
 
     test.each([['EACCES'], ['EBUSY'], ['EPERM']])(
