@@ -28,6 +28,7 @@ export default function processModules(
     dependencyMapReservedName,
     unstable_inlineDependencyMap,
     unstable_getAsyncDependencyPath,
+    unstable_getUrlPathname,
   }: Readonly<{
     filter?: (module: Module<>) => boolean,
     createModuleId: (absolutePath: string) => number,
@@ -40,6 +41,7 @@ export default function processModules(
     dependencyMapReservedName?: ?string,
     unstable_inlineDependencyMap?: boolean,
     unstable_getAsyncDependencyPath?: WrapModuleOptions['unstable_getAsyncDependencyPath'],
+    unstable_getUrlPathname?: WrapModuleOptions['unstable_getUrlPathname'],
   }>,
 ): ReadonlyArray<[Module<>, string]> {
   return [...modules]
@@ -58,6 +60,7 @@ export default function processModules(
         dependencyMapReservedName,
         unstable_inlineDependencyMap,
         unstable_getAsyncDependencyPath,
+        unstable_getUrlPathname,
       }),
     ]);
 }

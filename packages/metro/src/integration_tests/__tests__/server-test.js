@@ -342,6 +342,79 @@ describe('Metro development server serves bundles via HTTP', () => {
   });
 });
 
+describe('Metro development server with modules outside the server root', () => {
+  const fixtureRoot = path.join(
+    __dirname,
+    '../basic_bundle/async-outside-project',
+  );
+  let httpServer: RunServerResult['httpServer'];
+  let serverClosedPromise;
+
+  beforeEach(async () => {
+    const baseConfig = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+    });
+    const projectRoot = path.join(fixtureRoot, 'app');
+    const config = {
+      ...baseConfig,
+      projectRoot,
+      watchFolders: [projectRoot, fixtureRoot, ...baseConfig.watchFolders],
+    };
+    let onCloseResolve;
+    serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
+    ({httpServer} = await Metro.runServer(config, {
+      onClose: () => onCloseResolve(),
+    }));
+  });
+
+  afterEach(async () => {
+    httpServer.close();
+    await serverClosedPromise;
+  });
+
+  test('serves lazy bundles from the paths in the bundles that import them', async () => {
+    const pathnames = [];
+    const context: {[key: string]: unknown} = {};
+    const downloadAndExec = async (
+      pathAndQuery: string,
+    ): Promise<{readonly [key: string]: $FlowFixMe}> => {
+      const url = new URL(
+        // $FlowFixMe[incompatible-use] - the server is listening on a TCP port
+        `http://localhost:${httpServer.address().port}${pathAndQuery}`,
+      );
+      pathnames.push(url.pathname);
+      const response = await fetchAndClose(url.href);
+      const body = await response.text();
+      expect({
+        status: response.status,
+        body: response.ok ? null : body,
+      }).toEqual({status: 200, body: null});
+      // $FlowFixMe[incompatible-type] - the bundle evaluates to its entry's exports
+      return execBundle(body, context);
+    };
+    context.__DOWNLOAD_AND_EXEC_FOR_TESTS__ = downloadAndExec;
+
+    const entry = await downloadAndExec(
+      '/index.bundle?platform=ios&dev=true&lazy=true',
+    );
+    await expect(entry.inside).resolves.toHaveProperty(
+      'default',
+      'app/@scope/100%#1.js',
+    );
+    const chunk = await entry.outside;
+    await expect(chunk.nested).resolves.toHaveProperty(
+      'default',
+      'shared/@scope/100%#1.js',
+    );
+    expect(pathnames).toEqual([
+      '/index.bundle',
+      '/%40scope/100%25%231.js.bundle',
+      '/[metro-watchFolders]/1/shared/chunk.js.bundle',
+      '/[metro-watchFolders]/1/shared/%40scope/100%25%231.js.bundle',
+    ]);
+  });
+});
+
 describe('Metro development server with a custom serializer', () => {
   const QUERY = '?platform=ios&dev=true&minify=false';
   let httpServer;

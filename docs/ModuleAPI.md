@@ -59,6 +59,8 @@ In React Native projects that use `@react-native/babel-preset`, `import` and `ex
 
    For example, if the initial bundle URL is `/index.bundle?platform=ios&dev=true&lazy=true`, then `import('./src/Settings')`, resolving to `src/Settings.js`, calls `global.__loadBundleAsync('/src/Settings.js.bundle?platform=ios&dev=true&lazy=true&modulesOnly=true&runModule=false')` before evaluating the module.
 
+   The path is percent-encoded, and relative to the server root, which is [`projectRoot`](./Configuration.md#projectroot) by default. A module outside it, such as a hoisted package in a monorepo, has a path like `/[metro-watchFolders]/1/node_modules/foo/index.js.bundle`, where `1` is the index of the [watch folder](./Configuration.md#watchfolders) that contains it.
+
 :::
 
 ## `require.resolveWeak()`

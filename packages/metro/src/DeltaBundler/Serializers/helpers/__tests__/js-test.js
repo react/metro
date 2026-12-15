@@ -287,6 +287,39 @@ describe('wrapModule()', () => {
     ).toBe('ios');
   });
 
+  test.each([
+    ['/bar.js', '/url-of//bar.js.bundle'],
+    ['/root-sibling/bar.js', '/url-of//root-sibling/bar.js.bundle'],
+    ['/root/bar.js', '/bar.js.bundle'],
+    ['/root/..bar.js', '/..bar.js.bundle'],
+    ['/root/@scope/a b#1?/100%.js', '/%40scope/a%20b%231%3F/100%25.js.bundle'],
+  ])(
+    'async dependency path of %s with unstable_getUrlPathname is %s',
+    (absolutePath, expectedPathname) => {
+      const dep = nullthrows(myModule.dependencies.get('bar'));
+      myModule.dependencies.set('bar', {
+        ...dep,
+        absolutePath: p(absolutePath),
+        data: {...dep.data, data: {...dep.data.data, asyncType: 'async'}},
+      });
+      const wrapped = wrapModule(myModule, {
+        createModuleId: createModuleIdFactory(),
+        dev: false,
+        includeAsyncPaths: true,
+        projectRoot: p('/root'),
+        serverRoot: p('/root'),
+        sourceUrl: 'http://localhost/Main.bundle',
+        unstable_getUrlPathname: filePath => {
+          expect(filePath).toBe(p(absolutePath));
+          return '/url-of/' + absolutePath;
+        },
+      });
+      expect(wrapped).toContain(
+        `"paths":{"1":"${expectedPathname}?modulesOnly=true&runModule=false"}`,
+      );
+    },
+  );
+
   test('async bundle paths override modulesOnly and runModule', () => {
     const dep = nullthrows(myModule.dependencies.get('bar'));
     myModule.dependencies.set('bar', {

@@ -268,6 +268,8 @@ export default class Server {
         this._config.transformer.unstable_dependencyMapReservedName,
       unstable_inlineDependencyMap:
         this._config.serializer.unstable_inlineDependencyMap,
+      unstable_getUrlPathname: absolutePath =>
+        this._rootUrlMap.urlPathnameOfFilePath(absolutePath),
     };
   }
 
@@ -435,6 +437,8 @@ export default class Server {
         this._config.transformer.unstable_dependencyMapReservedName,
       unstable_inlineDependencyMap:
         this._config.serializer.unstable_inlineDependencyMap,
+      unstable_getUrlPathname: absolutePath =>
+        this._rootUrlMap.urlPathnameOfFilePath(absolutePath),
     });
   }
 
@@ -1194,6 +1198,8 @@ export default class Server {
             this._config.transformer.unstable_dependencyMapReservedName,
           unstable_inlineDependencyMap:
             this._config.serializer.unstable_inlineDependencyMap,
+          unstable_getUrlPathname: absolutePath =>
+            this._rootUrlMap.urlPathnameOfFilePath(absolutePath),
         },
       );
       bundlePerfLogger.point('serializingBundle_end');
