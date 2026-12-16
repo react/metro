@@ -11,12 +11,15 @@
 
 import type {Dependency} from 'metro/private/ModuleGraph/worker/collectDependencies';
 
+import {transformFromAstSync} from '@babel/core';
 import formatCodeFrame from 'metro/private/lib/formatCodeFrame';
 import collectDependencies from 'metro/private/ModuleGraph/worker/collectDependencies';
+import nullthrows from 'nullthrows';
 
 const {compare, transformToAst} = require('../__mocks__/test-helpers');
 const importExportPlugin = require('../import-export-plugin');
 const generate = require('@babel/generator').default;
+const t = require('@babel/types');
 const vm = require('node:vm');
 
 const opts = {
@@ -670,6 +673,163 @@ test('supports `import {default as LocalName}`', () => {
     > 5 |     } from 'react-native';
         | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ dep #0 (react-native)"
   `);
+});
+
+describe('import defer', () => {
+  test('evaluates the module at each use of the namespace', () => {
+    const code = `
+      import defer * as ns from 'foo';
+      import * as eager from 'bar';
+      function read() {
+        return ns.x;
+      }
+      use(ns, eager);
+    `;
+
+    const expected = `
+      var eager = _$$_IMPORT_ALL('bar');
+      function read() {
+        return _$$_IMPORT_ALL('foo').x;
+      }
+      use(_$$_IMPORT_ALL('foo'), eager);
+    `;
+
+    compare([importExportPlugin], code, expected, opts);
+
+    expect(showTransformedDeps(code)).toMatchInlineSnapshot(`
+      "
+      > 3 |       import * as eager from 'bar';
+          |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ dep #0 (bar)
+      > 2 |       import defer * as ns from 'foo';
+          |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ dep #1 (foo)
+      > 2 |       import defer * as ns from 'foo';
+          |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ dep #1 (foo)"
+    `);
+  });
+
+  test('exports the namespace as a getter, taking precedence over export *', () => {
+    const code = `
+      export {ns, ns as 'string name'};
+      export default ns;
+      import defer * as ns from 'foo';
+      export * from 'bar';
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      var _bar = require('bar');
+      for (var _key in _bar) {
+        if (_key === "default" || _key === "__esModule") continue;
+        exports[_key] = _bar[_key];
+      }
+      Object.defineProperty(exports, "ns", {
+        enumerable: true,
+        get: function () { return _$$_IMPORT_ALL('foo'); }
+      });
+      Object.defineProperty(exports, "string name", {
+        enumerable: true,
+        get: function () { return _$$_IMPORT_ALL('foo'); }
+      });
+      Object.defineProperty(exports, "default", {
+        enumerable: true,
+        get: function () { return _$$_IMPORT_ALL('foo'); }
+      });
+    `;
+
+    compare([importExportPlugin], code, expected, opts);
+  });
+
+  test('replaces references inserted by an earlier transform', () => {
+    const ast = transformToAst(
+      [],
+      "import defer * as ns from 'foo'; use();",
+      opts,
+    );
+    t.traverseFast(ast, node => {
+      if (node.type === 'CallExpression') {
+        node.arguments.push(t.identifier('ns'));
+      }
+    });
+    const result = transformFromAstSync(ast, '', {
+      ast: true,
+      babelrc: false,
+      cloneInputAst: false,
+      configFile: false,
+      plugins: [[importExportPlugin, opts]],
+    });
+
+    expect(generate(nullthrows(result.ast)).code).toBe(
+      "use(_$$_IMPORT_ALL('foo'));",
+    );
+  });
+
+  test('rejects assignment to the namespace', () => {
+    expect(() =>
+      transformToAst(
+        [importExportPlugin],
+        "import defer * as ns from 'foo'; ns = null;",
+        opts,
+      ),
+    ).toThrow('Cannot assign to the imported namespace "ns"');
+  });
+});
+
+test('export defer', () => {
+  // Mark the declarations as Babel >= 8.1 does, until a parser that supports
+  // this syntax is available here.
+  const markDeferred = () => ({
+    visitor: {
+      Program(path: $FlowFixMe) {
+        path.node.body.forEach(node => {
+          if (node.type === 'ExportNamedDeclaration') {
+            node.phase = 'defer';
+          }
+        });
+      },
+    },
+  });
+
+  const code = `
+    export {default as A} from 'foo';
+    export {b, c as default} from 'bar';
+    export * as ns from 'baz';
+    export * from 'qux';
+  `;
+
+  const expected = `
+    Object.defineProperty(exports, '__esModule', {value: true});
+    var _qux = require('qux');
+    for (var _key in _qux) {
+      if (_key === "default" || _key === "__esModule") continue;
+      exports[_key] = _qux[_key];
+    }
+    Object.defineProperty(exports, "A", {
+      enumerable: true,
+      get: function () { return _$$_IMPORT_DEFAULT('foo'); }
+    });
+    Object.defineProperty(exports, "b", {
+      enumerable: true,
+      get: function () { return require('bar').b; }
+    });
+    Object.defineProperty(exports, "default", {
+      enumerable: true,
+      get: function () { return require('bar').c; }
+    });
+    Object.defineProperty(exports, "ns", {
+      enumerable: true,
+      get: function () { return _$$_IMPORT_ALL('baz'); }
+    });
+  `;
+
+  compare([markDeferred, importExportPlugin], code, expected, opts);
+
+  expect(() =>
+    transformToAst(
+      [markDeferred, importExportPlugin],
+      "export {'string name' as b} from 'foo';",
+      opts,
+    ),
+  ).toThrow('Module string names are not supported');
 });
 
 function showTransformedDeps(code: string) {

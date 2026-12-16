@@ -24,6 +24,7 @@ import type {
   SourceLocation,
   SourceLocation as BabelNodeSourceLocation,
   Statement,
+  StringLiteral,
 } from '@babel/types';
 // Type only dependency. This is not a runtime dependency
 // eslint-disable-next-line import/no-extraneous-dependencies
@@ -49,6 +50,7 @@ type State = {
     ...
   }>,
   imports: Array<{node: Statement}>,
+  deferredExports: Array<Statement>,
   importDefault: Node,
   importAll: Node,
   opts: Options,
@@ -99,6 +101,18 @@ const exportAllTemplate = template.statements(`
  */
 const exportTemplate = template.statement(`
   exports.REMOTE = LOCAL;
+`);
+
+/**
+ * Exports an expression that is evaluated when the export is read.
+ */
+const exportDeferredTemplate = template.statement(`
+  Object.defineProperty(exports, REMOTE, {
+    enumerable: true,
+    get: function () {
+      return VALUE;
+    },
+  });
 `);
 
 /**
@@ -164,6 +178,82 @@ export default function importExportPlugin({
   ...
 }): PluginObj<State> {
   const {isDeclaration, isVariableDeclaration} = t;
+
+  /**
+   * Evaluates 'm' where it's placed, giving its export `name`, or its namespace
+   * if `name` is null.
+   */
+  function createDeferredImport(
+    source: StringLiteral,
+    name: ?string,
+    loc: ?SourceLocation,
+    state: State,
+  ): Expression {
+    const {importAll, importDefault, resolve} = state.opts;
+    const callee =
+      name == null ? importAll : name === 'default' ? importDefault : 'require';
+    const call = t.callExpression(t.identifier(callee), [
+      resolvePath(t.cloneNode(source, true, true), resolve),
+    ]);
+    // Resolve as the declaration, while source maps point to this use.
+    // $FlowFixMe[prop-missing] Read by collectDependencies
+    call.METRO_INLINE_REQUIRES_INIT_LOC = loc;
+    // The declaration isn't optional, even if this use is in a try block.
+    // $FlowFixMe[prop-missing] Read by collectDependencies
+    call.METRO_DEFERRED_IMPORT = true;
+    return callee === 'require'
+      ? t.memberExpression(call, t.identifier(nullthrows(name)))
+      : call;
+  }
+
+  function exportDeferred(
+    remote: string,
+    value: Expression,
+    loc: ?SourceLocation,
+    state: State,
+  ): void {
+    state.deferredExports.push(
+      withLocation(
+        exportDeferredTemplate({REMOTE: t.stringLiteral(remote), VALUE: value}),
+        loc,
+      ),
+    );
+  }
+
+  /**
+   * Lowers `import defer * as ns from 'm'` so that using `ns` evaluates 'm': each
+   * reference becomes `importAll('m')`, and each export of `ns` a getter.
+   */
+  function lowerDeferredImport(
+    path: NodePath<ImportDeclaration>,
+    state: State,
+  ): void {
+    const {source, specifiers, loc} = path.node;
+    const local = specifiers[0].local.name;
+    const binding = nullthrows(path.scope.getBinding(local));
+
+    if (binding.constantViolations.length > 0) {
+      throw binding.constantViolations[0].buildCodeFrameError<$FlowFixMe>(
+        `Cannot assign to the imported namespace "${local}"`,
+      );
+    }
+
+    binding.referencePaths.forEach(reference => {
+      const value = createDeferredImport(source, null, loc, state);
+      const parent = nullthrows(reference.parentPath);
+      if (parent.isExportSpecifier() || parent.isExportDefaultDeclaration()) {
+        const {exported} = parent.node;
+        const remote =
+          exported?.type === 'StringLiteral' ? exported.value : exported?.name;
+        exportDeferred(remote ?? 'default', value, parent.node.loc, state);
+        parent.remove();
+      } else {
+        reference.replaceWith(value);
+      }
+    });
+
+    path.remove();
+  }
 
   return {
     visitor: {
@@ -259,11 +349,24 @@ export default function importExportPlugin({
           specifiers.forEach(s => {
             const remote = s.exported;
 
-            if (remote.type === 'StringLiteral') {
+            if (
+              remote.type === 'StringLiteral' ||
+              // $FlowFixMe[invalid-compare] Babel's types omit string names here
+              (s.type === 'ExportSpecifier' && s.local.type === 'StringLiteral')
+            ) {
               // https://babeljs.io/docs/en/babel-plugin-syntax-module-string-names
               throw path.buildCodeFrameError<$FlowFixMe>(
                 'Module string names are not supported',
               );
+            }
+
+            // $FlowFixMe[prop-missing] Set by parsers that support `export defer`
+            if (path.node.phase === 'defer') {
+              const source = nullthrows(path.node.source);
+              const name = s.type === 'ExportSpecifier' ? s.local.name : null;
+              const value = createDeferredImport(source, name, loc, state);
+              exportDeferred(remote.name, value, loc, state);
+              return;
             }
 
             if (s.type === 'ExportNamespaceSpecifier') {
@@ -511,6 +614,7 @@ export default function importExportPlugin({
           state.exportNamed = [];
 
           state.imports = [];
+          state.deferredExports = [];
           state.importAll = t.identifier(state.opts.importAll);
           state.importDefault = t.identifier(state.opts.importDefault);
 
@@ -521,6 +625,21 @@ export default function importExportPlugin({
           ['module', 'global', 'exports', 'require'].forEach(name =>
             path.scope.rename(name),
           );
+
+          const deferredImports = path
+            .get('body')
+            .filter(statement =>
+              statement.isImportDeclaration({phase: 'defer'}),
+            );
+          if (deferredImports.length > 0) {
+            // The scope may be cached from an earlier transform of the same AST,
+            // without the references that transform inserted, e.g. from JSX.
+            path.scope.crawl();
+            deferredImports.forEach(statement =>
+              // $FlowFixMe[incompatible-type] Only import declarations remain
+              lowerDeferredImport(statement, state),
+            );
+          }
         },
 
         exit(path: NodePath<Program>, state: State): void {
@@ -546,6 +665,8 @@ export default function importExportPlugin({
             },
           );
 
+          body.push(...state.deferredExports);
+
           state.exportDefault.forEach(
             (e: {local: string, loc: ?SourceLocation, ...}) => {
               body.push(
@@ -563,7 +684,8 @@ export default function importExportPlugin({
           if (
             state.exportDefault.length ||
             state.exportAll.length ||
-            state.exportNamed.length
+            state.exportNamed.length ||
+            state.deferredExports.length
           ) {
             body.unshift(esModuleExportTemplate());
             if (state.opts.out) {

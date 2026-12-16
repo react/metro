@@ -562,7 +562,10 @@ function processRequireCall(
       name,
       asyncType: null,
       isESMImport,
-      optional: isOptionalDependency(name, path, state),
+      optional:
+        // $FlowFixMe[prop-missing] METRO_DEFERRED_IMPORT is Metro-specific and not typed
+        path.node.METRO_DEFERRED_IMPORT !== true &&
+        isOptionalDependency(name, path, state),
     },
     path,
   );
