@@ -44,6 +44,9 @@ declare module 'fb-watchman' {
     subscription: string,
     is_fresh_instance: boolean,
     files: ReadonlyArray<WatchmanFileChange>,
+    // Set on a unilateral event when the watch ends, e.g. when its root is
+    // deleted.
+    canceled?: boolean,
     'state-enter'?: ?string,
     'state-leave'?: ?string,
     clock?: Readonly<{
@@ -171,6 +174,9 @@ declare module 'fb-watchman' {
 
   declare type WatchmanQuery = {
     defer?: ReadonlyArray<string>,
+    // Subscriptions only: on a fresh instance, report no files rather than
+    // every file.
+    empty_on_fresh_instance?: boolean,
     expression?: WatchmanExpression,
     fields: ReadonlyArray<string>,
     glob?: ReadonlyArray<string>,
@@ -182,9 +188,11 @@ declare module 'fb-watchman' {
     relative_root?: string,
     since?: WatchmanQuerySince,
     suffix?: string | ReadonlyArray<string>,
+    sync_timeout?: number,
   };
 
   declare class Client {
+    readonly socket: ?Readonly<{destroy(): unknown, ...}>;
     capabilityCheck(
       config: Readonly<{
         optional?: ReadonlyArray<string>,
@@ -218,7 +226,9 @@ declare module 'fb-watchman' {
       callback: (error: ?Error, response: WatchmanQueryResponse) => void,
     ): void;
     command(
-      config: ['clock', string],
+      config:
+        | ['clock', string]
+        | ['clock', string, Readonly<{sync_timeout?: number}>],
       callback: (error: ?Error, response: WatchmanClockResponse) => void,
     ): void;
     command(

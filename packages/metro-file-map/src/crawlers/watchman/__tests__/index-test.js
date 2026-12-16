@@ -23,6 +23,11 @@ class MockClient extends EventEmitter {
 }
 const mockClient = new MockClient();
 
+// The watch roots don't exist.
+jest.mock('../../../lib/canWatchmanSync', () => ({
+  __esModule: true,
+  default: () => true,
+}));
 jest.mock('fb-watchman', () => ({
   Client: jest.fn().mockImplementation(() => mockClient),
 }));

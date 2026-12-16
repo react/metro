@@ -171,6 +171,7 @@ export type FileMapRoot = Readonly<{
   absolutePath: string;
   rootRelativePath: string;
   dynamic: boolean;
+  status: 'live' | 'pending';
 }>;
 
 interface FileSystem_2 {
@@ -337,6 +338,12 @@ export class NoopCacheManager implements CacheManager {
   end(): Promise<void>;
   read(): Promise<null | undefined | CacheData>;
   write(): Promise<void>;
+}
+
+export class WatchError extends Error {
+  constructor(root: string, cause: Error);
+  readonly code: null | undefined | string;
+  readonly root: string;
 }
 
 export type WatcherStatus =

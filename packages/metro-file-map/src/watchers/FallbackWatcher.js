@@ -21,6 +21,7 @@ import type {
 import type {WatcherOptions} from './common';
 import type {Dirent, FSWatcher} from 'node:fs';
 
+import getResourceLimitAdvice from '../lib/getResourceLimitAdvice';
 import {AbstractWatcher} from './AbstractWatcher';
 import * as common from './common';
 import fs from 'node:fs';
@@ -83,6 +84,12 @@ export default class FallbackWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
+    if (!(await this.recordRootIdentity())) {
+      return;
+    }
+    // inotify and Windows handles follow a directory that is moved, e.g.
+    // with an ancestor, and report nothing about the move.
+    this.pollRoot();
     this.#watchdir(this.root);
     if (this.#crawlFed) {
       return;
@@ -238,16 +245,19 @@ export default class FallbackWatcher extends AbstractWatcher {
           // basename instead, so this branch is Windows-only.
           if (filename != null && path.isAbsolute(filename)) {
             this.#reconcileWatchedDirectory(dir, watcher).catch(error =>
-              this.emitError(error),
+              this.#recover(dir === this.root ? dir : path.dirname(dir), error),
             );
             return;
+          }
+          // inotify reports the deletion or move of the watched directory
+          // itself under its own basename.
+          if (dir === this.root && filename === path.basename(dir)) {
+            void this.checkRoot();
           }
           this.#normalizeChange(dir, event, filename);
         },
       );
     } catch (error) {
-      // A directory we cannot watch is still worth crawling, so report the
-      // error and carry on rather than losing the subtree under it.
       this.#checkedEmitError(error);
       return false;
     }
@@ -260,7 +270,9 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (this.#watched[dir] === watcher) {
         delete this.#watched[dir];
       }
-      this.#checkedEmitError(error);
+      // A deleted directory is reported by its parent, or for the root, by
+      // the root's own checks, so needs no recovery.
+      this.#recover(dir, error, {watchFailed: true});
     });
 
     return true;
@@ -305,6 +317,7 @@ export default class FallbackWatcher extends AbstractWatcher {
     }
     if (dir === this.root) {
       await this.#stopWatching(dir);
+      this.emitRootLost();
       return;
     }
     await this.#stopWatchingTree(dir);
@@ -329,12 +342,38 @@ export default class FallbackWatcher extends AbstractWatcher {
    */
   #normalizeChange(dir: string, event: string, file: string) {
     if (!file) {
-      this.#processUnnamedChange(dir).catch(error => this.emitError(error));
+      this.#processUnnamedChange(dir).catch(error => this.#recover(dir, error));
     } else {
       this.#processChange(dir, event, path.normalize(file)).catch(error =>
-        this.emitError(error),
+        this.#recover(dir, error),
       );
     }
+  }
+
+  /**
+   * Watch a directory again, and have the file map recrawl it, after an error
+   * that leaves what has changed under it uncertain. Watch limits are reported
+   * as errors instead.
+   */
+  #recover(
+    dir: string,
+    error: Error,
+    {watchFailed = false}: Readonly<{watchFailed?: boolean}> = {},
+  ): void {
+    if (isIgnorableFileError(error)) {
+      return;
+    }
+    // Watching again can't help if a limit on watches or open files is reached.
+    if (getResourceLimitAdvice(error) != null) {
+      this.emitError(error);
+      return;
+    }
+    void this.recover(
+      path.relative(this.root, dir),
+      error,
+      () => this.#processUnnamedChange(dir),
+      {watchFailed},
+    );
   }
 
   /**
@@ -356,7 +395,11 @@ export default class FallbackWatcher extends AbstractWatcher {
   /**
    * Process changes.
    */
-  async #processChange(dir: string, event: string, file: string) {
+  async #processChange(
+    dir: string,
+    event: string,
+    file: string,
+  ): Promise<void> {
     const fullPath = path.join(dir, file);
     const relativePath = path.join(path.relative(this.root, dir), file);
     const latest = {
@@ -411,12 +454,11 @@ export default class FallbackWatcher extends AbstractWatcher {
         }
       }
     } catch (error) {
-      if (!isIgnorableFileError(error)) {
-        this.emitError(error);
-        return;
-      }
       if (this.#latestChanges.get(fullPath) !== latest) {
         return;
+      }
+      if (!isIgnorableFileError(error)) {
+        throw error;
       }
       if (
         dir !== this.root &&
@@ -446,13 +488,19 @@ export default class FallbackWatcher extends AbstractWatcher {
       }
     }
     if (crawlDirectory) {
+      // What's under a directory that can't be read in full is unknown, so it
+      // is recovered.
+      const onError = (error: Error) => this.#recover(fullPath, error);
       await recReaddir(
-        path.resolve(this.root, relativePath),
-        dir => (this.#watchdir(dir) ? this.#touch(dir, 'd') : null),
-        file => (this.#register(file, 'f') ? this.#touch(file, 'f') : null),
+        fullPath,
+        dir => (this.#watchdir(dir) ? this.#touch(dir, 'd', onError) : null),
+        file =>
+          this.#register(file, 'f') ? this.#touch(file, 'f', onError) : null,
         symlink =>
-          this.#register(symlink, 'l') ? this.#touch(symlink, 'l') : null,
-        this.#checkedEmitError,
+          this.#register(symlink, 'l')
+            ? this.#touch(symlink, 'l', onError)
+            : null,
+        onError,
         this.ignored,
       );
       // What was reported here before has been replaced by a directory, or
@@ -470,12 +518,13 @@ export default class FallbackWatcher extends AbstractWatcher {
   async #touch(
     fullPath: string,
     type: ChangeEventMetadata['type'],
+    onError: (error: Error) => void,
   ): Promise<void> {
     let stats;
     try {
       stats = await fsPromises.lstat(fullPath);
     } catch (error) {
-      this.#checkedEmitError(error);
+      onError(error);
       return;
     }
     const change: WatcherBackendChangeEventWithoutRoot = {
@@ -525,6 +574,8 @@ function isIgnorableFileError(error: Error | {code: string}) {
     error.code === 'ENOENT' ||
     // A directory replaced by a file, which its parent's watch reports.
     error.code === 'ENOTDIR' ||
+    // A directory we may not read, which the crawler skips too.
+    error.code === 'EACCES' ||
     // Workaround Windows EPERM on watched folder deletion, and when
     // reading locked files (pending further writes or pending deletion).
     // In such cases, we'll receive a subsequent event when the file is

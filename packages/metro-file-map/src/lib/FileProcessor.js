@@ -12,6 +12,7 @@
 import type {
   FileMapPluginWorker,
   FileMetadata,
+  MaybeCodedError,
   PerfLogger,
   V8Serializable,
   WorkerMessage,
@@ -43,10 +44,6 @@ type ProcessFileRequest = Readonly<{
 interface AsyncWorker {
   readonly processFile: (message: WorkerMessage) => Promise<WorkerMetadata>;
   readonly end: () => Promise<void>;
-}
-
-interface MaybeCodedError extends Error {
-  code?: string;
 }
 
 const NODE_MODULES_SEP = 'node_modules' + sep;

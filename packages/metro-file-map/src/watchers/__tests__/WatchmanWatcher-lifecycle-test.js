@@ -32,6 +32,7 @@ class MockProcess extends EventEmitter {
   stderr: EventEmitter = new EventEmitter();
 }
 class MockSocket extends EventEmitter {
+  destroy: JestMockFn<[], void> = jest.fn();
   end: JestMockFn<[], void> = jest.fn();
   write: JestMockFn<[Buffer], void> = jest.fn();
 }
@@ -95,6 +96,20 @@ describe('Watchman client shutdown', () => {
     expect(childProcess.spawn).toHaveBeenCalledTimes(1);
   });
 
+  test('closes the connection without waiting for a command under way', async () => {
+    const watcher = createWatcher();
+    const starting = expect(watcher.startWatching()).rejects.toThrow(
+      'The client was ended',
+    );
+    proc.stdout.emit('data', JSON.stringify({sockname: '/mock-watchman.sock'}));
+    proc.emit('close', 0, null);
+    socket.emit('connect');
+    expect(socket.write).toHaveBeenCalledTimes(1);
+    await watcher.stopWatching();
+    await starting;
+    expect(socket.destroy).toHaveBeenCalled();
+  });
+
   test('ignores discovery errors delivered after shutdown', async () => {
     const watcher = createWatcher();
     const starting = expect(watcher.startWatching()).rejects.toThrow(
@@ -128,8 +143,9 @@ describe('Watchman client shutdown', () => {
     const replacement = new MockProcess();
     // $FlowFixMe[incompatible-type] Only the client-used process API is needed.
     jest.spyOn(childProcess, 'spawn').mockReturnValue(replacement);
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
     socket.emit('end');
+    // The first reconnection attempt is scheduled straight away.
+    jest.advanceTimersByTime(0);
     expect(childProcess.spawn).toHaveBeenCalledTimes(2);
     await expect(watcher.stopWatching()).resolves.toBeUndefined();
     expect(onError).not.toHaveBeenCalled();

@@ -15,7 +15,7 @@ import type {
 import type {FSWatcher} from 'node:fs';
 
 import {AbstractWatcher} from './AbstractWatcher';
-import {getWatchRoot, isIncluded, typeFromStat} from './common';
+import {LOST_EVENT, getWatchRoot, isIncluded, typeFromStat} from './common';
 import debugModule from 'debug';
 import {promises as fsPromises, watch} from 'node:fs';
 import {platform} from 'node:os';
@@ -49,6 +49,8 @@ const RECRAWL_EVENT = 'recrawl';
  */
 export default class NativeWatcher extends AbstractWatcher {
   #fsWatcher: ?FSWatcher;
+  // The real path that #fsWatcher watches, or null if it has failed.
+  #watchedPath: ?string;
 
   /**
    * Promise chain to emit events in the order they were received.
@@ -66,6 +68,13 @@ export default class NativeWatcher extends AbstractWatcher {
     return false;
   }
 
+  // FSEvents watches a path, whichever directory is there. All of a process's
+  // watches share one stream, which closing or opening any of them restarts,
+  // and changes made to the others' directories meanwhile are never reported.
+  static isRestartable(): boolean {
+    return true;
+  }
+
   constructor(
     dir: string,
     opts: Readonly<{
@@ -81,7 +90,22 @@ export default class NativeWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
-    this.#fsWatcher = watch(
+    if (!(await this.recordRootIdentity())) {
+      return;
+    }
+    const realRoot = await fsPromises.realpath(this.root);
+    if (this.#watchedPath !== realRoot) {
+      this.#fsWatcher?.close();
+      this.#watch();
+      this.#watchedPath = realRoot;
+    }
+    debug('Watching %s', this.root);
+    // FSEvents reports nothing to a watch whose ancestor directory is deleted.
+    this.pollRoot();
+  }
+
+  #watch(): void {
+    const fsWatcher = watch(
       getWatchRoot(this.root),
       {
         // Don't hold the process open if we forget to close()
@@ -93,30 +117,40 @@ export default class NativeWatcher extends AbstractWatcher {
       (event, relativePath) => {
         // Start handling immediately so that stats are gathered concurrently
         // and as close as possible to the event, but emit in arrival order.
-        const settled = this.#handleEvent(event, relativePath).then(
-          change => ({change, error: null}),
-          (error: Error) => ({change: null, error}),
-        );
-        const emitted = this.#emitQueue.then(() =>
-          settled.then(({change, error}) => {
-            if (error != null) {
-              throw error;
-            }
-            if (change != null) {
-              this.emitFileEvent(change);
-            }
-          }),
-        );
-        // Report failures outside the queue, so that a throwing emitError
-        // (e.g. with no error listener) can't suppress later events.
-        this.#emitQueue = emitted.catch(() => {});
-        emitted.catch(error => {
-          this.emitError(error);
+        const handled = this.#handleEvent(event, relativePath);
+        void this.#enqueue(async () => {
+          const change = await handled;
+          if (change != null) {
+            this.emitFileEvent(change);
+          }
         });
       },
     );
+    // On macOS, this is FSEventStreamStart failing (EMFILE, reported to every
+    // handle) or ENOMEM, either of which can pass. Node has closed the handle,
+    // so report the root lost, to have it watched again and recrawled.
+    fsWatcher.on('error', error => {
+      this.#watchedPath = null;
+      void this.recover('', error, () => this.emitRootLost(), {
+        watchFailed: true,
+      });
+    });
+    this.#fsWatcher = fsWatcher;
+  }
 
-    debug('Watching %s', this.root);
+  /**
+   * Emit something after any events already being handled. Resolves once it has
+   * been, or has failed.
+   */
+  #enqueue(emit: () => Promise<void> | void): Promise<void> {
+    const emitted = this.#emitQueue.then(emit);
+    // Report failures outside the queue, so that a throwing emitError
+    // (e.g. with no error listener) can't suppress later events.
+    this.#emitQueue = emitted.catch(() => {});
+    emitted.catch(error => {
+      this.emitError(error);
+    });
+    return this.#emitQueue;
   }
 
   /**
@@ -137,6 +171,15 @@ export default class NativeWatcher extends AbstractWatcher {
     event: string,
     relativePath: string,
   ): Promise<?WatcherBackendChangeEventWithoutRoot> {
+    // FSEvents reports a change to the watched directory itself, including its
+    // deletion, or a directory moved into its place, under the directory's own
+    // basename, and nothing for the files beneath it.
+    if (
+      relativePath === path.basename(this.root) &&
+      (await this.isRootLost())
+    ) {
+      return {event: LOST_EVENT, relativePath: ''};
+    }
     const absolutePath = path.resolve(this.root, relativePath);
     if (this.doIgnore(relativePath)) {
       debug(
@@ -193,11 +236,31 @@ export default class NativeWatcher extends AbstractWatcher {
         },
       };
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        throw error;
+      // Gone, a directory above it was replaced by a file, or it's in a
+      // directory we may not read, which the crawler skips too.
+      if (
+        error?.code === 'ENOENT' ||
+        error?.code === 'ENOTDIR' ||
+        error?.code === 'EACCES'
+      ) {
+        return {event: DELETE_EVENT, relativePath};
       }
-
-      return {event: DELETE_EVENT, relativePath};
+      // What's at this path is unknown, so have its directory recrawled.
+      const parent = path.dirname(relativePath);
+      const parentPath = parent === '.' ? '' : parent;
+      void this.recover(
+        parentPath,
+        error,
+        () =>
+          this.#enqueue(() =>
+            this.emitFileEvent({
+              event: RECRAWL_EVENT,
+              relativePath: parentPath,
+            }),
+          ),
+        {watchFailed: false},
+      );
+      return null;
     }
   }
 }
