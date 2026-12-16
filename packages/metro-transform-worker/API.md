@@ -4,6 +4,8 @@
 
 ```ts
 
+import type {File as File_2} from '@babel/types';
+
 export type CustomTransformOptions = {
   [key: string]: unknown;
 };
@@ -20,6 +22,7 @@ export type JsOutput = Readonly<{
     functionMap: null | undefined | FBSourceFunctionMap;
     isESModule?: boolean | undefined;
     unstable_assetUrlPath?: string | undefined;
+    unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}> | undefined;
   }>;
   type: JSFileType;
 }>;
@@ -48,6 +51,7 @@ export type JsTransformerConfig = Readonly<{
   unstable_memoizeInlineRequires?: boolean | undefined;
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
   unstable_supportsInlineModules?: boolean | undefined;
+  unstable_moduleIRAnalyzers?: Readonly<{[name: string]: string}> | undefined;
 }>;
 
 export type JsTransformOptions = Readonly<{
@@ -81,6 +85,8 @@ export type MinifierResult = {
   readonly map?: BasicSourceMap | undefined;
   readonly decodedMap?: null | undefined | BabelDecodedMap;
 };
+
+export type ModuleIRAnalyzer = Readonly<{analyze: (file: IRFile) => unknown}>;
 
 export const transform: (config: JsTransformerConfig, projectRoot: string, projectRelativePath: string, data: Buffer, options: JsTransformOptions, assetUrlPath?: string) => Promise<TransformResponse>;
 

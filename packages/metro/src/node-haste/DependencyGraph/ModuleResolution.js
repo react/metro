@@ -14,6 +14,7 @@ import type {
   ResolutionObservations,
   TransformResultDependency,
 } from '../../DeltaBundler/types';
+import type {CodeFrameLocation} from '../../lib/formatCodeFrame';
 import type {Reporter} from '../../lib/reporting';
 import type {ResolverInputOptions} from '../../shared/types';
 import type {
@@ -25,8 +26,8 @@ import type {
 } from 'metro-resolver';
 import type {PackageForModule, PackageJson} from 'metro-resolver/private/types';
 
+import formatCodeFrame from '../../lib/formatCodeFrame';
 import {deriveVirtualModulePath} from '../../lib/modulePath';
-import {codeFrameColumns} from '@babel/code-frame';
 import invariant from 'invariant';
 import * as Resolver from 'metro-resolver';
 import crypto from 'node:crypto';
@@ -76,13 +77,12 @@ type Options = Readonly<{
     [platform: string]: ReadonlyArray<string>,
   }>,
   unstable_enablePackageExports: boolean,
-  unstable_incrementalResolution: boolean,
   unstable_resolveExportsFromPackageRoot: boolean,
 }>;
 
 // Same shape for every record, to keep lookups monomorphic.
-function createObservations(): {...ResolutionObservations} {
-  return {existence: new Set(), content: new Set(), haste: null};
+export function createObservations(): {...ResolutionObservations} {
+  return {lookups: [], haste: null};
 }
 
 // Most resolutions never consult Haste, so the set is created on demand.
@@ -102,17 +102,43 @@ export class ModuleResolver {
   _options: Options;
   // A module representing the project root, used as the origin when resolving `emptyModulePath`.
   _projectRootFakeModulePath: string;
-  // An empty module, the result of resolving `emptyModulePath` from the project root.
-  _cachedEmptyModule: ?BundlerResolution;
+  // An empty module, the result of resolving `emptyModulePath` from the project
+  // root, with what resolving it observed.
+  _cachedEmptyModule: ?{
+    resolution: BundlerResolution,
+    observations: ResolutionObservations,
+  };
   _isResolvingEmptyModule: boolean = false;
+  // The capabilities of a resolution that records nothing, created once.
+  _unobserved: Readonly<{
+    fileSystemLookup: FileSystemLookup,
+    getPackage: (packageJsonPath: string) => ?PackageJson,
+    getPackageForModule: (absolutePath: string) => ?PackageForModule,
+    resolveAsset: ResolveAsset,
+  }>;
 
   constructor(options: Options) {
     this._options = options;
-    const {projectRoot} = this._options;
+    const {
+      fileSystemLookup,
+      getPackage,
+      getPackageForModule,
+      projectRoot,
+      resolveAsset,
+    } = this._options;
     this._projectRootFakeModulePath = path.join(projectRoot, '_');
+    this._unobserved = {
+      fileSystemLookup: filePath => fileSystemLookup(filePath),
+      getPackage: packageJsonPath => getPackage(packageJsonPath),
+      getPackageForModule: absolutePath => getPackageForModule(absolutePath),
+      resolveAsset: (dirPath, assetName, extension) =>
+        resolveAsset(dirPath, assetName, extension),
+    };
   }
 
-  _getEmptyModule(): BundlerResolution {
+  _getEmptyModule(
+    observations: ?{...ResolutionObservations},
+  ): BundlerResolution {
     let emptyModule = this._cachedEmptyModule;
     if (!emptyModule) {
       const {emptyModulePath} = this._options;
@@ -124,28 +150,42 @@ export class ModuleResolver {
         );
       }
       this._isResolvingEmptyModule = true;
+      const recorded = createObservations();
       try {
-        emptyModule = this.resolveDependency(
-          this._projectRootFakeModulePath,
-          {
-            data: {
-              asyncType: null,
-              isESMImport: false,
-              key: emptyModulePath,
-              locs: [],
+        emptyModule = {
+          resolution: this.resolveDependency(
+            this._projectRootFakeModulePath,
+            {
+              data: {
+                asyncType: null,
+                isESMImport: false,
+                key: emptyModulePath,
+                locs: [],
+              },
+              name: emptyModulePath,
             },
-            name: emptyModulePath,
-          },
-          false,
-          null,
-          /* resolverOptions */ {dev: false},
-        );
+            false,
+            null,
+            /* resolverOptions */ {dev: false},
+            recorded,
+          ),
+          observations: recorded,
+        };
       } finally {
         this._isResolvingEmptyModule = false;
       }
       this._cachedEmptyModule = emptyModule;
     }
-    return emptyModule;
+    // The empty module's resolution is cached, so add what it observed.
+    // `metro-resolver` doesn't consult Haste for it, but a custom resolver may.
+    if (observations != null) {
+      const emptyObservations = emptyModule.observations;
+      observations.lookups.push(...emptyObservations.lookups);
+      for (const name of emptyObservations.haste ?? []) {
+        addHasteName(observations, name);
+      }
+    }
+    return emptyModule.resolution;
   }
 
   resolveDependency(
@@ -154,11 +194,8 @@ export class ModuleResolver {
     allowHaste: boolean,
     platform: string | null,
     resolverOptions: ResolverInputOptions,
+    observations?: ?{...ResolutionObservations},
   ): BundlerResolution {
-    const observations = this._options.unstable_incrementalResolution
-      ? createObservations()
-      : null;
-
     try {
       const result = this._resolve(
         originModulePath,
@@ -278,17 +315,20 @@ export class ModuleResolver {
         dev: resolverOptions.dev,
         disableHierarchicalLookup,
         extraNodeModules,
+        // Capabilities are wrapped, so that more arguments from a custom
+        // resolver (e.g. through `Array.prototype.map`) aren't taken for
+        // observations.
         fileSystemLookup:
           observations == null
-            ? fileSystemLookup
+            ? this._unobserved.fileSystemLookup
             : filePath => fileSystemLookup(filePath, observations),
         getPackage:
           observations == null
-            ? getPackage
+            ? this._unobserved.getPackage
             : packageJsonPath => getPackage(packageJsonPath, observations),
         getPackageForModule:
           observations == null
-            ? getPackageForModule
+            ? this._unobserved.getPackageForModule
             : absolutePath => getPackageForModule(absolutePath, observations),
         isESMImport: dependency.data.isESMImport,
         mainFields,
@@ -297,7 +337,7 @@ export class ModuleResolver {
         preferNativePlatform,
         resolveAsset:
           observations == null
-            ? resolveAsset
+            ? this._unobserved.resolveAsset
             : (dirPath, assetName, extension) =>
                 resolveAsset(dirPath, assetName, extension, observations),
         // Recorded by name, found or not: lookups fall back across platforms
@@ -333,46 +373,15 @@ export class ModuleResolver {
   ): BundlerResolution {
     switch (resolution.type) {
       case 'sourceFile':
-        return observations == null
-          ? resolution
-          : {
-              filePath: resolution.filePath,
-              type: 'sourceFile',
-              unstable_observations: observations,
-            };
+        return resolution;
       case 'assetFiles':
         // FIXME: we should forward ALL the paths/metadata,
         // not just an arbitrary item!
         const arbitrary = getArrayLowestItem(resolution.filePaths);
         invariant(arbitrary != null, 'invalid asset resolution');
-        return observations == null
-          ? {filePath: arbitrary, type: 'sourceFile'}
-          : {
-              filePath: arbitrary,
-              type: 'sourceFile',
-              unstable_observations: observations,
-            };
+        return {filePath: arbitrary, type: 'sourceFile'};
       case 'empty':
-        const emptyModule = this._getEmptyModule();
-        if (observations == null) {
-          return emptyModule;
-        }
-        // The empty module's resolution is cached, so merge in what it observed.
-        // `metro-resolver` doesn't consult Haste for it, but a custom resolver
-        // may.
-        const emptyObservations = emptyModule.unstable_observations;
-        if (emptyObservations != null) {
-          for (const canonicalPath of emptyObservations.existence) {
-            observations.existence.add(canonicalPath);
-          }
-          for (const canonicalPath of emptyObservations.content) {
-            observations.content.add(canonicalPath);
-          }
-          for (const name of emptyObservations.haste ?? []) {
-            addHasteName(observations, name);
-          }
-        }
-        return {...emptyModule, unstable_observations: observations};
+        return this._getEmptyModule(observations);
       case 'virtualModule':
         if (!this._options.unstable_allowVirtualModules) {
           throw new Error(
@@ -393,15 +402,12 @@ export class ModuleResolver {
           typeof resolution.source === 'string'
             ? Buffer.from(resolution.source, 'utf8')
             : resolution.source;
-        const virtualModule = {
+        return {
           type: 'virtualModule' as const,
           filePath: deriveVirtualModulePath(virtualPath),
           source,
           sha1: crypto.createHash('sha1').update(source).digest('hex'),
         };
-        return observations == null
-          ? virtualModule
-          : {...virtualModule, unstable_observations: observations};
       default:
         resolution.type as empty;
         throw new Error('invalid type');
@@ -506,7 +512,7 @@ export class UnableToResolveError extends Error {
         )
       : // TODO: Ultimately we shouldn't ever have to guess the location.
         guessDependencyLocation(file, this.targetModuleName);
-    return codeFrameColumns(
+    return formatCodeFrame(
       fs.readFileSync(this.originModulePath, 'utf8'),
       location,
       {forceColor: process.env.NODE_ENV !== 'test'},
@@ -515,15 +521,12 @@ export class UnableToResolveError extends Error {
 }
 
 // Given a source location for an import declaration or `require()` call (etc),
-// return a location for use with @babel/code-frame in the resolution error.
+// return a location for the code frame in the resolution error.
 function refineDependencyLocation(
   loc: BabelSourceLocation,
   fileContents: string,
   targetSpecifier: string,
-): {
-  start: {column: number, line: number},
-  end?: {column: number, line: number},
-} {
+): CodeFrameLocation {
   const lines = fileContents.split('\n');
   // If we can find the module name in range of the given loc, surrounded by
   // matching quotes, that's likely our specifier. Point to the first column of
@@ -554,7 +557,7 @@ function refineDependencyLocation(
       if (isQuote(maybeQuoteBefore) && maybeQuoteBefore === maybeQuoteAfter) {
         return {
           start: {
-            column: minColumn + offset + 1,
+            column: minColumn + offset,
             line: line + 1,
           },
         };
@@ -565,11 +568,11 @@ function refineDependencyLocation(
   if (loc.start.line === loc.end.line) {
     return {
       end: {
-        column: loc.end.column + 1,
+        column: loc.end.column,
         line: loc.end.line,
       },
       start: {
-        column: loc.start.column + 1,
+        column: loc.start.column,
         line: loc.start.line,
       },
     };
@@ -578,7 +581,7 @@ function refineDependencyLocation(
   // much unnecessary context.
   return {
     start: {
-      column: loc.start.column + 1,
+      column: loc.start.column,
       line: loc.start.line,
     },
   };
@@ -590,7 +593,7 @@ function guessDependencyLocation(
 ) {
   const lines = fileContents.split('\n');
   let lineNumber = 0;
-  let column = -1;
+  let column: ?number = null;
   for (let line = 0; line < lines.length; line++) {
     const columnLocation = lines[line].lastIndexOf(targetSpecifier);
     if (columnLocation >= 0) {
@@ -600,7 +603,7 @@ function guessDependencyLocation(
     }
   }
   return {
-    start: {column: column + 1, line: lineNumber + 1},
+    start: {column, line: lineNumber + 1},
   };
 }
 

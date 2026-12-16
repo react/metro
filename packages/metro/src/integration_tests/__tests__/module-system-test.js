@@ -4,18 +4,21 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
 
 'use strict';
 
+import type {CustomResolver} from 'metro-resolver';
+
 const Metro = require('../../..');
 
 jest.useRealTimers();
 jest.setTimeout(60 * 1000);
 
-const build = async (resolver: {...}) => {
+const build = async (resolver: {resolveRequest: CustomResolver}) => {
   const baseConfig = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });
@@ -25,7 +28,7 @@ const build = async (resolver: {...}) => {
   );
 };
 
-const delegate = (context, moduleName, platform) =>
+const delegate: CustomResolver = (context, moduleName, platform) =>
   context.resolveRequest(context, moduleName, platform);
 
 test('resolves the module system through the resolver', async () => {

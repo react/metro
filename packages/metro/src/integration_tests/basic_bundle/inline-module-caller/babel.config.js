@@ -18,6 +18,7 @@ module.exports = api => {
     caller => caller?.supportsInlineModules === true,
   );
   return {
+    parserOpts: {flow: 'all'},
     plugins: [
       require.resolve('flow-parser/babel-plugin'),
       require.resolve('@babel/plugin-transform-flow-strip-types'),

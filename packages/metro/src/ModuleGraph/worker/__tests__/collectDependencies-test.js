@@ -22,11 +22,11 @@ import type {NodePath} from '@babel/traverse';
 import type {File as BabelNodeFile} from '@babel/types';
 import type {MetroBabelFileMetadata} from 'metro-babel-transformer';
 
+import formatCodeFrame from '../../../lib/formatCodeFrame';
 import collectDependencies from '../collectDependencies';
 
 const {importLocationsPlugin, locToKey} = require('../importLocationsPlugin');
 const {codeFromAst, comparableCode} = require('./test-helpers');
-const {codeFrameColumns} = require('@babel/code-frame');
 const {transformFromAstSync} = require('@babel/core');
 const babylon = require('@babel/parser');
 const t = require('@babel/types');
@@ -1460,6 +1460,81 @@ describe('optional dependencies', () => {
         }),
       ]);
     });
+
+    test.each([
+      [
+        'export default',
+        'Metro ESM',
+        "import d from 'd'; d.init();\nexport default d;",
+      ],
+      [
+        'an alias of a default import',
+        'Metro ESM',
+        "import d from 'd'; d.init();\nconst alias = d;\nalias.foo;",
+      ],
+      [
+        'an alias of a named import',
+        'Metro ESM',
+        "import {d} from 'd'; d.init();\nconst alias = d;\nalias.foo;",
+      ],
+      [
+        'an alias of a namespace member',
+        'Metro ESM',
+        "import * as d from 'd'; d.init();\nconst alias = d.other;\nalias.foo;",
+      ],
+      [
+        'an alias of a named import',
+        'Babel CommonJS',
+        "import {d} from 'd'; d.init();\nconst alias = d;\nalias.foo;",
+      ],
+    ])(
+      'keeps an inlined import as one ESM dependency when it is re-inlined through %s (%s transform)',
+      (_, esmTransform, code) => {
+        const importDefault = 'importDefault';
+        const importAll = 'importAll';
+        const inlineableCalls = [importDefault, importAll];
+
+        const {ast, metadata} = transformFromAstSync<MetroBabelFileMetadata>(
+          astFromCode(code),
+          code,
+          {
+            ast: true,
+            babelrc: false,
+            configFile: false,
+            plugins: [
+              importLocationsPlugin,
+              esmTransform === 'Metro ESM'
+                ? [
+                    require('metro-transform-plugins').importExportPlugin,
+                    {importDefault, importAll},
+                  ]
+                : require('@babel/plugin-transform-modules-commonjs'),
+              [
+                require('metro-transform-plugins').inlineRequiresPlugin,
+                {inlineableCalls},
+              ],
+            ],
+          },
+        );
+        const importDeclarations =
+          metadata.metro?.unstable_importDeclarationLocs;
+        expect(importDeclarations).toBeTruthy();
+
+        const {dependencies} = collectDependencies(nullthrows(ast), {
+          ...opts,
+          inlineableCalls,
+          unstable_isESMImportAtSource: loc =>
+            !!importDeclarations?.has(locToKey(loc)),
+        });
+        expect(dependencies.filter(dep => dep.name === 'd')).toEqual([
+          {
+            name: 'd',
+            data: objectContaining({isESMImport: true}),
+          },
+        ]);
+      },
+    );
+
     test('distinguishes ESM imports in single-line files from generated CJS babel runtime helpers', () => {
       const code = `export { default } from './test'`;
 
@@ -1753,27 +1828,13 @@ function formatDependencyLocs(
   );
 }
 
-function adjustPosForCodeFrame(pos: {
-  readonly column: number,
-  readonly line: number,
-}) {
-  return pos ? {...pos, column: pos.column + 1} : pos;
-}
-
-function adjustLocForCodeFrame(loc: BabelSourceLocation) {
-  return {
-    start: adjustPosForCodeFrame(loc.start),
-    end: adjustPosForCodeFrame(loc.end),
-  };
-}
-
 function formatLoc(
   loc: BabelSourceLocation,
   depIndex: number,
   dep: Dependency,
   code: any,
 ) {
-  return codeFrameColumns(code, adjustLocForCodeFrame(loc), {
+  return formatCodeFrame(code, loc, {
     message: `dep #${depIndex} (${dep.name})`,
     linesAbove: 0,
     linesBelow: 0,

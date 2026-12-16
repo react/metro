@@ -11,12 +11,11 @@
 
 import type {Dependency} from 'metro/private/ModuleGraph/worker/collectDependencies';
 
+import formatCodeFrame from 'metro/private/lib/formatCodeFrame';
 import collectDependencies from 'metro/private/ModuleGraph/worker/collectDependencies';
 
 const {compare, transformToAst} = require('../__mocks__/test-helpers');
 const importExportPlugin = require('../import-export-plugin');
-// $FlowFixMe[untyped-import] @babel/code-frame
-const {codeFrameColumns} = require('@babel/code-frame');
 const generate = require('@babel/generator').default;
 const vm = require('node:vm');
 
@@ -708,26 +707,13 @@ function formatDependencyLocs(
   );
 }
 
-function adjustPosForCodeFrame(
-  pos: ?(BabelSourceLocation['start'] | BabelSourceLocation['end']),
-) {
-  return pos ? {...pos, column: pos.column + 1} : pos;
-}
-
-function adjustLocForCodeFrame(loc: BabelSourceLocation) {
-  return {
-    start: adjustPosForCodeFrame(loc.start),
-    end: adjustPosForCodeFrame(loc.end),
-  };
-}
-
 function formatLoc(
   loc: BabelSourceLocation,
   depIndex: number,
   dep: Dependency,
   code: string,
 ) {
-  return codeFrameColumns(code, adjustLocForCodeFrame(loc), {
+  return formatCodeFrame(code, loc, {
     message: `dep #${depIndex} (${dep.name})`,
     linesAbove: 0,
     linesBelow: 0,

@@ -43,6 +43,7 @@ const SUB_PREFIX = 'metro-file-map';
  */
 export default class WatchmanWatcher extends AbstractWatcher {
   #client: Client;
+  #closed: boolean = false;
   readonly subscriptionName: string;
   #watchProjectInfo: ?Readonly<{
     relativePath: string,
@@ -79,13 +80,18 @@ export default class WatchmanWatcher extends AbstractWatcher {
    */
   #init(onReady: () => void, onError: (error: Error) => void) {
     if (this.#client) {
-      this.#client.removeAllListeners();
+      stopClient(this.#client);
     }
 
     const self = this;
     this.#client = new watchman.Client();
+    let ready = false;
     this.#client.on('error', error => {
-      this.emitError(error);
+      if (ready) {
+        this.emitError(error);
+      } else {
+        onError(error);
+      }
     });
     this.#client.on('subscription', changeEvent =>
       this.#handleChangeEvent(changeEvent),
@@ -96,7 +102,11 @@ export default class WatchmanWatcher extends AbstractWatcher {
       );
       self.#init(
         () => {},
-        error => self.emitError(error),
+        error => {
+          if (!self.#closed) {
+            self.emitError(error);
+          }
+        },
       );
     });
 
@@ -183,6 +193,7 @@ export default class WatchmanWatcher extends AbstractWatcher {
         this.#deferringStates = new Set(resp['asserted-states']);
       }
 
+      ready = true;
       onReady();
     };
 
@@ -324,10 +335,10 @@ export default class WatchmanWatcher extends AbstractWatcher {
    * Closes the watcher.
    */
   async stopWatching(): Promise<void> {
+    this.#closed = true;
     await super.stopWatching();
     if (this.#client) {
-      this.#client.removeAllListeners();
-      this.#client.end();
+      stopClient(this.#client);
     }
     this.#deferringStates = null;
   }
@@ -345,6 +356,15 @@ export default class WatchmanWatcher extends AbstractWatcher {
       .map(s => `'${s}'`)
       .join(', ')} and '${states[states.length - 1]}' states.`;
   }
+}
+
+// fb-watchman can finish socket discovery after end(). Retain only handlers
+// which close that late connection, without retaining the watcher or listeners.
+function stopClient(client: Client): void {
+  client.removeAllListeners();
+  client.on('connect', () => client.end());
+  client.on('error', () => client.end());
+  client.end();
 }
 
 /**

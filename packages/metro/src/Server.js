@@ -56,6 +56,7 @@ import ResourceNotFoundError from './IncrementalBundler/ResourceNotFoundError';
 import {calculateBundleProgressRatio} from './lib/bundleProgressUtils';
 import bundleToString from './lib/bundleToString';
 import formatBundlingError from './lib/formatBundlingError';
+import formatCodeFrame from './lib/formatCodeFrame';
 import getGraphId from './lib/getGraphId';
 import {
   VIRTUAL_MODULE_URL_PARAM,
@@ -66,6 +67,7 @@ import {
 import parseBundleOptionsFromBundleRequestUrl from './lib/parseBundleOptionsFromBundleRequestUrl';
 import parseJsonBody from './lib/parseJsonBody';
 import {RESERVED_STRING} from './lib/reservedString';
+import rewriteAndNormalizeRequestUrl from './lib/rewriteAndNormalizeRequestUrl';
 import RootUrlMap from './lib/RootUrlMap';
 import splitBundleOptions from './lib/splitBundleOptions';
 import * as transformHelpers from './lib/transformHelpers';
@@ -74,9 +76,7 @@ import parsePlatformFilePath from './node-haste/lib/parsePlatformFilePath';
 import MultipartResponse from './Server/MultipartResponse';
 import symbolicate from './Server/symbolicate';
 import {SourcePathsMode} from './shared/types';
-import {codeFrameColumns} from '@babel/code-frame';
 import debugModule from 'debug';
-import * as jscSafeUrl from 'jsc-safe-url';
 import {Logger} from 'metro-core';
 import mime from 'mime-types';
 import fs from 'node:fs';
@@ -645,8 +645,9 @@ export default class Server {
   }
 
   _rewriteAndNormalizeUrl(requestUrl: string): string {
-    return jscSafeUrl.toNormalUrl(
-      this._config.server.rewriteRequestUrl(jscSafeUrl.toNormalUrl(requestUrl)),
+    return rewriteAndNormalizeRequestUrl(
+      requestUrl,
+      this._config.server.rewriteRequestUrl,
     );
   }
 
@@ -1478,13 +1479,9 @@ export default class Server {
         }
         try {
           return {
-            content: codeFrameColumns(
+            content: formatCodeFrame(
               fs.readFileSync(fileAbsolute, 'utf8'),
-              {
-                // Metro returns 0 based columns but codeFrameColumns expects 1-based columns
-                // $FlowFixMe[unsafe-addition]
-                start: {column: column + 1, line: lineNumber},
-              },
+              {start: {column: column ?? 0, line: lineNumber}},
               {forceColor: true},
             ),
             location: {

@@ -18,3 +18,8 @@
  * value.
  */
 export const RESERVED_STRING = '_$$_METRO_';
+
+/**
+ * Generated in place of a module's ID, which the serializer fills in.
+ */
+export const MODULE_ID_PLACEHOLDER = `${RESERVED_STRING}MODULE_ID`;

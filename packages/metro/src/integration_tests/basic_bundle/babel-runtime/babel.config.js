@@ -18,6 +18,7 @@ module.exports = api => {
   const moduleName = api.caller(caller => caller?.babelRuntimeModuleName);
   const version = api.caller(caller => caller?.enableBabelRuntime);
   return {
+    parserOpts: {flow: 'all'},
     plugins: [
       require.resolve('flow-parser/babel-plugin'),
       require.resolve('@babel/plugin-transform-flow-strip-types'),

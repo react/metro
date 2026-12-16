@@ -4,14 +4,19 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @flow
  * @format
  * @oncall react_native
  */
 
 'use strict';
 
+import type {RunServerOptions, RunServerResult} from '../../..';
+import type {ConfigT, InputConfigT, Middleware} from 'metro-config';
+
 const Metro = require('../../..');
 const MetroServer = require('../../Server').default;
+const nullthrows = require('nullthrows');
 
 jest.useRealTimers();
 jest.setTimeout(60 * 1000);
@@ -26,17 +31,16 @@ const fetchAndClose = (path: string) =>
 const BUNDLE_PATH = '/TestBundle.bundle?platform=ios&dev=true&minify=false';
 
 describe('runServer custom middleware', () => {
-  let httpServer;
+  let httpServer: ?RunServerResult['httpServer'];
   let serverClosedPromise;
 
-  const loadConfig = (server: {...} = {}) =>
+  const loadConfig = (server: InputConfigT['server'] = {}) =>
     Metro.loadConfig({config: require.resolve('../metro.config.js')}, {server});
 
-  async function startServer(config: {...}, options: {...} = {}) {
+  async function startServer(config: ConfigT, options: RunServerOptions = {}) {
     let onCloseResolve;
     serverClosedPromise = new Promise(resolve => (onCloseResolve = resolve));
     ({httpServer} = await Metro.runServer(config, {
-      reporter: {update() {}},
       onClose: () => {
         onCloseResolve();
       },
@@ -48,7 +52,7 @@ describe('runServer custom middleware', () => {
   // unread body is paused.
   const request = async (pathname: string) => {
     const response = await fetchAndClose(
-      'http://localhost:' + httpServer.address().port + pathname,
+      'http://localhost:' + nullthrows(httpServer).address().port + pathname,
     );
     return {status: response.status, text: await response.text()};
   };
@@ -62,10 +66,10 @@ describe('runServer custom middleware', () => {
   });
 
   test('mounts config middleware inside framework middleware', async () => {
-    const calls = [];
+    const calls: Array<string> = [];
     const record =
-      (name: string) =>
-      (req, res, next): void => {
+      (name: string): Middleware =>
+      (req, res, next) => {
         calls.push(name);
         next();
       };
@@ -97,7 +101,7 @@ describe('runServer custom middleware', () => {
   });
 
   test('mounts deprecated unstable_extraMiddleware before unstable_priorityMiddleware', async () => {
-    const calls = [];
+    const calls: Array<string> = [];
     await startServer(await loadConfig(), {
       unstable_extraMiddleware: [
         (req, res, next) => {
@@ -123,7 +127,7 @@ describe('runServer custom middleware', () => {
         [
           '/custom',
           (req, res) => {
-            res.end(`${req.url} ${req.originalUrl}`);
+            res.end(`${req.url} ${String(req.originalUrl)}`);
           },
         ],
       ],
@@ -135,7 +139,7 @@ describe('runServer custom middleware', () => {
   });
 
   test('calls config, then runServer unstable_onServerCreated, before listening', async () => {
-    const events = [];
+    const events: Array<string | [string, boolean]> = [];
     await startServer(
       await loadConfig({
         unstable_onServerCreated: metroServer => {
