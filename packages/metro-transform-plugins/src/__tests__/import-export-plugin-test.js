@@ -774,6 +774,64 @@ describe('import defer', () => {
   });
 });
 
+test('export defer', () => {
+  // Mark the declarations as Babel >= 8.1 does, until a parser that supports
+  // this syntax is available here.
+  const markDeferred = () => ({
+    visitor: {
+      Program(path: $FlowFixMe) {
+        path.node.body.forEach(node => {
+          if (node.type === 'ExportNamedDeclaration') {
+            node.phase = 'defer';
+          }
+        });
+      },
+    },
+  });
+
+  const code = `
+    export {default as A} from 'foo';
+    export {b, c as default} from 'bar';
+    export * as ns from 'baz';
+    export * from 'qux';
+  `;
+
+  const expected = `
+    Object.defineProperty(exports, '__esModule', {value: true});
+    var _qux = require('qux');
+    for (var _key in _qux) {
+      if (_key === "default" || _key === "__esModule") continue;
+      exports[_key] = _qux[_key];
+    }
+    Object.defineProperty(exports, "A", {
+      enumerable: true,
+      get: function () { return _$$_IMPORT_DEFAULT('foo'); }
+    });
+    Object.defineProperty(exports, "b", {
+      enumerable: true,
+      get: function () { return require('bar').b; }
+    });
+    Object.defineProperty(exports, "default", {
+      enumerable: true,
+      get: function () { return require('bar').c; }
+    });
+    Object.defineProperty(exports, "ns", {
+      enumerable: true,
+      get: function () { return _$$_IMPORT_ALL('baz'); }
+    });
+  `;
+
+  compare([markDeferred, importExportPlugin], code, expected, opts);
+
+  expect(() =>
+    transformToAst(
+      [markDeferred, importExportPlugin],
+      "export {'string name' as b} from 'foo';",
+      opts,
+    ),
+  ).toThrow('Module string names are not supported');
+});
+
 function showTransformedDeps(code: string) {
   const {dependencies} = collectDependencies(
     transformToAst([importExportPlugin], code, opts),
