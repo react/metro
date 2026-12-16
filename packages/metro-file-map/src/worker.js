@@ -72,9 +72,22 @@ class Worker {
       this.#plugins[pluginIdx].processFile(data, workerUtils),
     );
 
-    // If a SHA-1 is requested on update, compute it.
     if (computeSha1) {
-      sha1 = sha1hex(getContent());
+      try {
+        sha1 = sha1hex(getContent());
+      } catch (error /*: unknown */) {
+        // Unlike plugin reads, eager hashing alone must not affect which
+        // files are in the map. Retry when the hash is needed.
+        if (
+          data.allowSha1PermissionError !== true ||
+          error == null ||
+          typeof error !== 'object' ||
+          !('code' in error) ||
+          error.code !== 'EACCES'
+        ) {
+          throw error;
+        }
+      }
     }
 
     return content && data.maybeReturnContent

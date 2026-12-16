@@ -33,6 +33,8 @@ type ProcessFileRequest = Readonly<{
    * Populate metadata[H.SHA1] with the SHA1 of the file's contents.
    */
   computeSha1: boolean,
+  /** Leave the hash unset on EACCES when hashing eagerly. */
+  allowSha1PermissionError?: boolean,
   /**
    * Only if processing has already required reading the file's contents, return
    * the contents as a Buffer - null otherwise. Not supported for batches.
@@ -221,6 +223,9 @@ export class FileProcessor {
 
     return {
       computeSha1,
+      allowSha1PermissionError: computeSha1
+        ? req.allowSha1PermissionError
+        : undefined,
       filePath: this.#rootPathUtils.normalToAbsolute(normalPath),
       maybeReturnContent,
       pluginsToRun,
