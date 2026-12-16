@@ -10,8 +10,11 @@
  */
 
 import type {Options} from '../normalizePseudoGlobals';
+import type {NodePath} from '@babel/traverse';
+import type {File as BabelNodeFile, FunctionExpression} from '@babel/types';
 
 import normalizePseudoglobals from '../normalizePseudoGlobals';
+import traverse from '@babel/traverse';
 
 const {transformFromAstSync, transformSync} = require('@babel/core');
 const nullthrows = require('nullthrows');
@@ -125,4 +128,55 @@ test('throws if a reserved name collides with a short name', () => {
   ).toThrowErrorMatchingInlineSnapshot(
     `"Could not reserve the identifier r because it is the short name for require"`,
   );
+});
+
+// normalizePseudoGlobals copies the visitor of Babel's renamer, so check its
+// renames against Babel's own `scope.rename`.
+test.each([
+  ['module.exports = <View require={require} />;'],
+  ['module.exports = {require, exports};'],
+  ['[module, exports] = [exports, module];'],
+  ['for ([require] of exports); for ({a: module} of exports);'],
+  ['function f(a = require) { var require; return a; }'],
+  ['class A { [require]() { var require; } }'],
+  ['function g() { switch (module) { case 1: let module; } }'],
+  ['lbl: { exports(); break lbl; } function r() {} m = module;'],
+])('renames as Babel does in %s', body => {
+  const source = `__d(function (global, require, module, exports) { ${body} });`;
+  const parse = () =>
+    nullthrows(
+      transformSync(source, {
+        ast: true,
+        babelrc: false,
+        browserslistConfigFile: false,
+        code: false,
+        configFile: false,
+        parserOpts: {plugins: ['jsx']},
+        sourceType: 'module',
+      }).ast,
+    );
+  const generate = (ast: BabelNodeFile) =>
+    transformFromAstSync(ast, source, {
+      babelrc: false,
+      browserslistConfigFile: false,
+      configFile: false,
+      parserOpts: {plugins: ['jsx']},
+    }).code;
+
+  const ast = parse();
+  const newNames = normalizePseudoglobals(ast);
+
+  const expected = parse();
+  traverse(expected, {
+    FunctionExpression(path: NodePath<FunctionExpression>) {
+      path.node.params.forEach((param, i) => {
+        if (param.type === 'Identifier') {
+          path.scope.rename(param.name, newNames[i]);
+        }
+      });
+      path.stop();
+    },
+  });
+
+  expect(generate(ast)).toBe(generate(expected));
 });
