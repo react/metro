@@ -17,6 +17,7 @@ import type {
   ChangedFileMetadata,
   ChangeEvent,
   ChangeEventMetadata,
+  CrawlResult,
   FileData,
   FileMetadata,
   FileSystem,
@@ -1998,6 +1999,35 @@ describe('FileMap', () => {
       ]);
     });
 
+    test('end() while the cache is written leaves no interval running', async () => {
+      const fileMap = new FileMap({
+        ...defaultConfig,
+        healthCheck: {...defaultConfig.healthCheck, enabled: true},
+        plugins: [],
+        useWatchman: false,
+        watch: true,
+      });
+      mockNodeCrawler.mockImplementationOnce(async () => ({
+        changedFiles: new Map(),
+        removedFiles: new Set(),
+      }));
+      mockCacheManager.write.mockImplementationOnce(() => fileMap.end());
+      const setIntervalSpy = jest.spyOn(global, 'setInterval');
+      const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+      try {
+        await fileMap.build();
+        const cleared = clearIntervalSpy.mock.calls.map(([id]) => id);
+        const running = setIntervalSpy.mock.results
+          .map(({value}) => value)
+          .filter(id => !cleared.includes(id));
+        running.forEach(id => clearInterval(id));
+        expect(running).toHaveLength(0);
+      } finally {
+        setIntervalSpy.mockRestore();
+        clearIntervalSpy.mockRestore();
+      }
+    });
+
     test('end() while the cache is read stops the watch started meanwhile', async () => {
       let finishRead: () => void = () => {};
       mockCacheManager.read.mockImplementationOnce(
@@ -3006,6 +3036,98 @@ describe('FileMap', () => {
 
           // Verify no change event was emitted (since no changes)
           expect(changeListener).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'recrawl event is compared with a file system that has earlier changes',
+        async ({fileMap}) => {
+          await fileMap.build();
+          const fruitsRoot = p('/project/fruits');
+          const newFile = path.join(fruitsRoot, 'Tomato.js');
+          mockFs[newFile] = `// Tomato!`;
+          const recrawled = new Promise<boolean>(resolve => {
+            mockNodeCrawler.mockImplementationOnce(
+              async (options: $FlowFixMe) => {
+                resolve(options.previousState.fileSystem.exists(newFile));
+                return {changedFiles: new Map(), removedFiles: new Set()};
+              },
+            );
+          });
+
+          const e = mockEmitters[fruitsRoot];
+          e.emitFileEvent({
+            event: 'touch',
+            relativePath: 'Tomato.js',
+            metadata: MOCK_CHANGE_FILE,
+          });
+          e.emitFileEvent({event: 'recrawl', relativePath: ''});
+
+          expect(await recrawled).toBe(true);
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'emits nothing for a recrawl still waiting when the file map ends',
+        async ({fileMap}) => {
+          await fileMap.build();
+          const fruitsRoot = p('/project/fruits');
+          mockFs[path.join(fruitsRoot, 'Tomato.js')] = `// Tomato!`;
+          const changeListener = jest.fn();
+          fileMap.on('change', changeListener);
+
+          const e = mockEmitters[fruitsRoot];
+          e.emitFileEvent({
+            event: 'touch',
+            relativePath: 'Tomato.js',
+            metadata: MOCK_CHANGE_FILE,
+          });
+          e.emitFileEvent({event: 'recrawl', relativePath: ''});
+          await fileMap.end();
+          await new Promise(resolve => setTimeout(resolve, 100));
+
+          expect(changeListener).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'a recrawl under way when the file map ends changes nothing',
+        async ({fileMap}) => {
+          const {fileSystem} = await fileMap.build();
+          const newFile = p('/project/fruits/tropical/Mango.js');
+          mockFs[newFile] = `// Mango!`;
+          const crawl = Promise.withResolvers<CrawlResult>();
+          const crawlStarted = Promise.withResolvers<void>();
+          mockNodeCrawler.mockImplementationOnce(() => {
+            crawlStarted.resolve();
+            return crawl.promise;
+          });
+          const changeListener = jest.fn();
+          fileMap.on('change', changeListener);
+
+          mockEmitters[p('/project/fruits')].emitFileEvent({
+            event: 'recrawl',
+            relativePath: 'tropical',
+          });
+          await crawlStarted.promise;
+          await fileMap.end();
+          crawl.resolve({
+            changedFiles: new Map([
+              [
+                path.join('fruits', 'tropical', 'Mango.js'),
+                [100, 50, 0, null, 0, null],
+              ],
+            ]),
+            removedFiles: new Set(),
+          });
+          await new Promise(resolve => setTimeout(resolve, 100));
+
+          expect(fileSystem.exists(newFile)).toBe(false);
+          expect(changeListener).not.toHaveBeenCalled();
+          expect(console.error).not.toHaveBeenCalled();
         },
         {config: {useWatchman: false}},
       );
