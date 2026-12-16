@@ -42,6 +42,7 @@ export default function baseJSBundle(
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
+    unstable_getUrlPathname: options.unstable_getUrlPathname,
   };
 
   // Do not prepend polyfills or the require runtime when only modules are requested
