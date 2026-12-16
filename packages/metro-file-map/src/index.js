@@ -48,6 +48,7 @@ import checkWatchmanCapabilities from './lib/checkWatchmanCapabilities';
 import {FileProcessor} from './lib/FileProcessor';
 import {FileSystemChangeAggregator} from './lib/FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
+import relativePathWithin from './lib/relativePathWithin';
 import {RootPathUtils} from './lib/RootPathUtils';
 import TreeFS from './lib/TreeFS';
 import {Watcher} from './Watcher';
@@ -657,8 +658,8 @@ export default class FileMap extends EventEmitter {
     }
     // A root within an existing one has nothing of its own to crawl or watch,
     // and is ready when that root is.
-    const parent = this.#roots.find(r =>
-      absoluteRoot.startsWith(path.resolve(r.absolutePath) + path.sep),
+    const parent = this.#roots.find(
+      r => relativePathWithin(r.absolutePath, absoluteRoot) != null,
     );
     const ready: Promise<unknown> =
       parent != null
@@ -669,6 +670,13 @@ export default class FileMap extends EventEmitter {
       error => {
         this.#dynamicRoots.delete(absoluteRoot);
         this.#updateRoots();
+        // Already mapped if it was a 'change' listener that threw.
+        if (this.#mappedDynamicRoots.delete(absoluteRoot)) {
+          fileSystem.setRoots([
+            ...this.#options.roots,
+            ...this.#mappedDynamicRoots,
+          ]);
+        }
         throw error;
       },
     );
