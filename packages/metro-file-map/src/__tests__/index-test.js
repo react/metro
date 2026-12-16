@@ -3131,6 +3131,40 @@ describe('FileMap', () => {
         },
         {config: {useWatchman: false}},
       );
+
+      fm_it(
+        'emits nothing for a recrawl being applied when the file map ends',
+        async ({fileMap, hasteMap}) => {
+          await fileMap.build();
+          mockNodeCrawler.mockImplementationOnce(async () => ({
+            changedFiles: new Map([
+              [
+                path.join('fruits', 'tropical', 'Mango.js'),
+                [100, 50, 0, null, 0, null],
+              ],
+            ]),
+            removedFiles: new Set(),
+          }));
+          mockFs[p('/project/fruits/tropical/Mango.js')] = `// Mango!`;
+          const changeListener = jest.fn();
+          fileMap.on('change', changeListener);
+          const ended = new Promise<void>(resolve => {
+            jest.spyOn(hasteMap, 'onChanged').mockImplementationOnce(() => {
+              resolve(fileMap.end());
+            });
+          });
+
+          mockEmitters[p('/project/fruits')].emitFileEvent({
+            event: 'recrawl',
+            relativePath: 'tropical',
+          });
+          await ended;
+          await new Promise(resolve => setTimeout(resolve, 100));
+
+          expect(changeListener).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
     });
   });
 });
