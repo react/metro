@@ -64,6 +64,9 @@ type ModuleDefinition = {
   importedAll: any,
   importedDefault: any,
   isInitialized: boolean,
+  // True while the factory runs, when the exports may be incomplete and must
+  // not be cached in `importedAll` or `importedDefault`.
+  isInitializing: boolean,
   path?: string,
   publicModule: Module,
   verboseName?: string,
@@ -161,6 +164,7 @@ function define(
     importedAll: EMPTY,
     importedDefault: EMPTY,
     isInitialized: false,
+    isInitializing: false,
     publicModule: {exports: {}},
   };
 
@@ -275,7 +279,10 @@ function metroImportDefault(
   const initializedModule: ModuleDefinition = modules.get(
     moduleIdReallyIsNumber,
   );
-  return (initializedModule.importedDefault = importedDefault);
+  if (!initializedModule.isInitializing) {
+    initializedModule.importedDefault = importedDefault;
+  }
+  return importedDefault;
 }
 metroRequire.importDefault = metroImportDefault;
 
@@ -332,7 +339,10 @@ function metroImportAll(
   const initializedModule: ModuleDefinition = modules.get(
     moduleIdReallyIsNumber,
   );
-  return (initializedModule.importedAll = importedAll);
+  if (!initializedModule.isInitializing) {
+    initializedModule.importedAll = importedAll;
+  }
+  return importedAll;
 }
 metroRequire.importAll = metroImportAll;
 
@@ -473,6 +483,7 @@ function loadModuleImplementation(
   // factory to keep any require cycles inside the factory from causing an
   // infinite require loop.
   module.isInitialized = true;
+  module.isInitializing = true;
 
   const {factory, dependencyMap} = module;
   if (__DEV__) {
@@ -547,6 +558,7 @@ function loadModuleImplementation(
     module.publicModule.exports = undefined;
     throw e;
   } finally {
+    module.isInitializing = false;
     if (__DEV__) {
       if (initializingModuleIds.pop() !== moduleId) {
         throw new Error(

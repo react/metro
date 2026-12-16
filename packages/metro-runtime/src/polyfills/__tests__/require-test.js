@@ -847,6 +847,73 @@ describe('require', () => {
 
       expect(moduleSystem.__r(0)).toEqual({foo: 'foo', bar: 'foo-cyclic'});
     });
+
+    test('does not cache default and namespace imports until the module has loaded', () => {
+      createModuleSystem(moduleSystem, false, '');
+      const seen = [];
+
+      createModule(
+        moduleSystem,
+        0,
+        'foo.js',
+        (global, require, importDefault, importAll, module) => {
+          const readFoo = require(1);
+          module.exports = 'foo';
+          readFoo();
+        },
+      );
+
+      createModule(
+        moduleSystem,
+        1,
+        'bar.js',
+        (global, require, importDefault, importAll, module) => {
+          module.exports = () => {
+            seen.push([importDefault(0), importAll(0).default]);
+          };
+          module.exports();
+        },
+      );
+
+      moduleSystem.__r(0);
+
+      const {importDefault, importAll} = moduleSystem.__r;
+      expect(seen).toEqual([
+        [{}, {}],
+        ['foo', 'foo'],
+      ]);
+      expect(importDefault(0)).toBe('foo');
+      expect(importAll(0).default).toBe('foo');
+      expect(importAll(0)).toBe(importAll(0));
+    });
+
+    test('does not cache a missing default export of an ES6 module', () => {
+      createModuleSystem(moduleSystem, false, '');
+
+      createModule(
+        moduleSystem,
+        0,
+        'foo.js',
+        (global, require, importDefault, importAll, module, exports) => {
+          exports.__esModule = true;
+          require(1);
+          exports.default = 'foo';
+        },
+      );
+
+      createModule(
+        moduleSystem,
+        1,
+        'bar.js',
+        (global, require, importDefault) => {
+          expect(importDefault(0)).toBe(undefined);
+        },
+      );
+
+      expect.assertions(2);
+      moduleSystem.__r(0);
+      expect(moduleSystem.__r.importDefault(0)).toBe('foo');
+    });
   });
 
   describe('ES6 module support with Babel interoperability', () => {
