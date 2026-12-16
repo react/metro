@@ -992,6 +992,118 @@ describe('require', () => {
     });
   });
 
+  describe.each([false, true])('guarded importAll (dev: %s)', dev => {
+    let reportFatalError;
+
+    beforeEach(() => {
+      createModuleSystem(moduleSystem, dev, '');
+      reportFatalError = jest.fn();
+      moduleSystem.ErrorUtils = {reportFatalError};
+    });
+
+    test('throws for an undefined module, and succeeds once it is defined', () => {
+      const unrelatedDefiner = jest.fn();
+      moduleSystem.__registerSegment(1, unrelatedDefiner, [99]);
+
+      expect(() => moduleSystem.__r.importAll(42)).toThrow(
+        'Requiring unknown module "42".',
+      );
+      expect(reportFatalError).not.toHaveBeenCalled();
+      expect(unrelatedDefiner).not.toHaveBeenCalled();
+
+      createModule(
+        moduleSystem,
+        42,
+        'foo.js',
+        (global, require, importDefault, importAll, module) => {
+          module.exports = 1;
+        },
+      );
+      expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test('throws for an unresolved optional dependency', () => {
+      expect(() => moduleSystem.__r.importAll(null)).toThrow(
+        'Cannot find module',
+      );
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test('loads a module from its segment', () => {
+      const definer = jest.fn(moduleId =>
+        createModule(
+          moduleSystem,
+          moduleId,
+          'foo.js',
+          (global, require, importDefault, importAll, module) => {
+            module.exports = 1;
+          },
+        ),
+      );
+      moduleSystem.__registerSegment(1, definer, [42]);
+
+      expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
+      expect(definer).toHaveBeenCalledTimes(1);
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test('loads a module from nativeRequire', () => {
+      moduleSystem.nativeRequire = jest.fn(localId =>
+        createModule(
+          moduleSystem,
+          localId,
+          'foo.js',
+          (global, require, importDefault, importAll, module) => {
+            module.exports = 1;
+          },
+        ),
+      );
+
+      expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
+      expect(moduleSystem.nativeRequire).toHaveBeenCalledTimes(1);
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test.each([['factory'], ['segment definer']])(
+      'reports an error thrown by a %s once',
+      source => {
+        const error = new Error('load failed');
+        const throwError = () => {
+          throw error;
+        };
+        reportFatalError.mockImplementation(e => {
+          throw e;
+        });
+        if (source === 'factory') {
+          createModule(moduleSystem, 42, 'foo.js', throwError);
+        } else {
+          moduleSystem.__registerSegment(1, throwError, [42]);
+        }
+
+        expect(() => moduleSystem.__r.importAll(42)).toThrow(error);
+        expect(reportFatalError.mock.calls).toEqual([[error]]);
+      },
+    );
+
+    test('reports an undefined dependency of a defined module once', () => {
+      createModule(
+        moduleSystem,
+        42,
+        'foo.js',
+        (global, require, importDefault, importAll) => {
+          importAll(99);
+        },
+      );
+
+      moduleSystem.__r.importAll(42);
+      expect(reportFatalError).toHaveBeenCalledTimes(1);
+      expect(reportFatalError.mock.calls[0][0].message).toContain(
+        'Requiring unknown module "99".',
+      );
+    });
+  });
+
   describe('packModuleId and unpackModuleId', () => {
     test('packModuleId and unpackModuleId are inverse operations', () => {
       createModuleSystem(moduleSystem, false, '');
