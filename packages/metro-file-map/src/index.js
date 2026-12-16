@@ -706,6 +706,10 @@ export default class FileMap extends EventEmitter {
     await watcher.watchRoot(absoluteRoot);
 
     const crawled = this.#changeQueue.then(async () => {
+      const abortSignal = this.#crawlerAbortController.signal;
+      // end() may have been called while this waited, or during the crawl or
+      // while applying it.
+      abortSignal.throwIfAborted();
       // Apply pending watcher events first, so that the crawl is compared with
       // the current file system.
       this.#flushPendingChanges?.();
@@ -713,8 +717,6 @@ export default class FileMap extends EventEmitter {
         this.#pathUtils.absoluteToNormal(absoluteRoot),
         fileSystem,
       );
-      // end() may have been called during the crawl or while applying it.
-      const abortSignal = this.#crawlerAbortController.signal;
       abortSignal.throwIfAborted();
       const {changeAggregator, pluginChanges} = await this.#applyFileDelta(
         fileSystem,
@@ -1028,6 +1030,7 @@ export default class FileMap extends EventEmitter {
       return;
     }
 
+    const abortSignal = this.#crawlerAbortController.signal;
     const additionalBasenameSet = new Set(this.#options.additionalBasenames);
     const isIncludedFile = (filePath: string) =>
       this.#options.extensions.some(ext => filePath.endsWith(ext)) ||
@@ -1224,6 +1227,9 @@ export default class FileMap extends EventEmitter {
               type: 'delete',
             });
           } else if (change.event === 'recrawl') {
+            // end() may have been called while this waited, or during the crawl
+            // or while applying it.
+            abortSignal.throwIfAborted();
             // Recrawl event: flush pending changes and re-crawl the directory
             emitChange();
 
@@ -1239,14 +1245,7 @@ export default class FileMap extends EventEmitter {
             const watcher = this.#watcher;
             invariant(watcher != null, 'Watcher must be initialized');
             const crawlResult = await watcher.recrawl(subpath, fileSystem);
-
-            // Skip if no changes
-            if (
-              crawlResult.changedFiles.size === 0 &&
-              crawlResult.removedFiles.size === 0
-            ) {
-              return null;
-            }
+            abortSignal.throwIfAborted();
 
             // Reuse the same batch processing logic as build()
             const {
@@ -1257,6 +1256,7 @@ export default class FileMap extends EventEmitter {
               this.#plugins,
               crawlResult,
             );
+            abortSignal.throwIfAborted();
 
             // Update clock if provided
             this.#updateClock(clocks, change.clock);
@@ -1285,6 +1285,9 @@ export default class FileMap extends EventEmitter {
           return null;
         })
         .catch((error: Error) => {
+          if (abortSignal.aborted) {
+            return;
+          }
           this.#console.error(
             // $FlowFixMe[incompatible-type]
             `metro-file-map: watch error:\n  ${error.stack}\n`,
@@ -1292,19 +1295,19 @@ export default class FileMap extends EventEmitter {
         });
     };
 
-    this.#flushPendingChanges = emitChange;
-    this.#changeInterval = setInterval(emitChange, CHANGE_INTERVAL);
-
     invariant(
       this.#watcher != null,
       'Expected #watcher to have been initialised by build()',
     );
-    try {
-      await this.#watcher.watch(onChange, clocks);
-    } catch (error) {
-      this.#stopChangePolling();
-      throw error;
+    await this.#watcher.watch(onChange, clocks);
+
+    // end() may have been called during the build. It can't clear an interval
+    // set after it.
+    if (abortSignal.aborted) {
+      return;
     }
+    this.#flushPendingChanges = emitChange;
+    this.#changeInterval = setInterval(emitChange, CHANGE_INTERVAL);
 
     if (this.#options.healthCheck.enabled) {
       const performHealthCheck = () => {

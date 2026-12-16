@@ -239,7 +239,7 @@ describe.each([sourceMapString, sourceMapStringNonBlocking])(
       });
     });
 
-    test('should emit x_google_ignoreList based on shouldAddToIgnoreList', async () => {
+    test('should emit ignoreList and x_google_ignoreList based on shouldAddToIgnoreList', async () => {
       expect(
         JSON.parse(
           await sourceMapStringImpl([polyfill, fooModule, barModule], {
@@ -260,6 +260,7 @@ describe.each([sourceMapString, sourceMapStringNonBlocking])(
               sourcesContent: ['source pre'],
               names: [],
               mappings: '',
+              ignoreList: [0],
               x_google_ignoreList: [0],
             },
           },
@@ -272,6 +273,7 @@ describe.each([sourceMapString, sourceMapStringNonBlocking])(
               names: [],
               mappings: '',
               x_facebook_sources: [[{names: ['<global>'], mappings: 'AAA'}]],
+              ignoreList: [0],
               x_google_ignoreList: [0],
             },
           },
@@ -283,6 +285,7 @@ describe.each([sourceMapString, sourceMapStringNonBlocking])(
               sourcesContent: ['source bar'],
               names: [],
               mappings: '',
+              ignoreList: [0],
               x_google_ignoreList: [0],
             },
           },
@@ -360,7 +363,7 @@ describe.each([sourceMapString, sourceMapStringNonBlocking])(
       expect(parsed.sections[0].map.sourcesContent).toBeUndefined();
     });
 
-    test('marks ignored modules with per-section x_google_ignoreList', async () => {
+    test('marks ignored modules with per-section ignoreList and x_google_ignoreList', async () => {
       const parsed = JSON.parse(
         await sourceMapStringImpl([vlqModule], {
           ...options,
@@ -368,6 +371,7 @@ describe.each([sourceMapString, sourceMapStringNonBlocking])(
         }),
       );
       expect(parsed.sections).toHaveLength(1);
+      expect(parsed.sections[0].map.ignoreList).toEqual([0]);
       expect(parsed.sections[0].map.x_google_ignoreList).toEqual([0]);
     });
   },
