@@ -82,6 +82,8 @@ export class ChangeQueue {
   readonly #additionalBasenames: ReadonlySet<string>;
   readonly #additionalFiles: ReadonlySet<string>;
   #changeID: number = 0;
+  // Relative watch roots, as in `clocks`.
+  readonly #droppedClocks: Set<string> = new Set();
   // Watcher events waiting on the change interval.
   #nextEmit: ?{
     events: Array<InternalEnqueuedEvent>,
@@ -121,12 +123,12 @@ export class ChangeQueue {
     const relativeFilePath = this.#pathUtils.absoluteToNormal(absoluteFilePath);
     const eventTimestamp = performance.timeOrigin + performance.now();
 
+    if (change.event === 'recrawl' && change.clock != null) {
+      this.#dropClock(change.clock);
+    }
     const applied =
       change.event === 'recrawl'
-        ? this.applyDelta(
-            () => this.#options.recrawl(relativeFilePath),
-            () => this.#updateClock(change.clock),
-          )
+        ? this.applyDelta(() => this.#options.recrawl(relativeFilePath))
         : this.#runInOrder(() =>
             this.#processWatcherEvent(change, relativeFilePath, eventTimestamp),
           );
@@ -139,12 +141,12 @@ export class ChangeQueue {
 
   /**
    * Apply a delta, computed by `getDelta` against a file system that all
-   * earlier changes have been applied to. `onApplied` is called before any
-   * change is reported.
+   * earlier changes have been applied to. `onApplied`, if given, is called
+   * before any change is reported.
    */
   applyDelta(
     getDelta: () => Promise<CrawlResult>,
-    onApplied: () => void,
+    onApplied?: () => void,
   ): Promise<void> {
     return this.#runInOrder(async () => {
       const {abortSignal, applyFileDelta} = this.#options;
@@ -156,7 +158,7 @@ export class ChangeQueue {
       abortSignal.throwIfAborted();
       const {changeAggregator, pluginChanges} = await applyFileDelta(delta);
       abortSignal.throwIfAborted();
-      onApplied();
+      onApplied?.();
       if (changeAggregator.getSize() > 0) {
         this.#emitChange(changeAggregator, pluginChanges);
       }
@@ -368,11 +370,24 @@ export class ChangeQueue {
     if (newClock == null) {
       return;
     }
-    const [absoluteWatchRoot, clockSpec] = newClock;
-    const relativeFsRoot = this.#pathUtils.absoluteToNormal(absoluteWatchRoot);
-    this.#options.clocks.set(
-      normalizePathSeparatorsToPosix(relativeFsRoot),
-      clockSpec,
+    const watchRoot = this.#getRelativeWatchRoot(newClock);
+    if (!this.#droppedClocks.has(watchRoot)) {
+      this.#options.clocks.set(watchRoot, newClock[1]);
+    }
+  }
+
+  // Once Watchman can't say what changed since the last clock, a later one only
+  // covers what the file system holds when every root under the watch root has
+  // been recrawled. Have the next start list every file instead.
+  #dropClock(clock: ChangeEventClock): void {
+    const watchRoot = this.#getRelativeWatchRoot(clock);
+    this.#droppedClocks.add(watchRoot);
+    this.#options.clocks.delete(watchRoot);
+  }
+
+  #getRelativeWatchRoot([absoluteWatchRoot]: ChangeEventClock): string {
+    return normalizePathSeparatorsToPosix(
+      this.#pathUtils.absoluteToNormal(absoluteWatchRoot),
     );
   }
 }
