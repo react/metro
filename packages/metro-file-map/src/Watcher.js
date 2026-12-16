@@ -14,6 +14,7 @@ import type {
   Crawler,
   CrawlerOptions,
   CrawlResult,
+  MaybeCodedError,
   Path,
   PerfLogger,
   WatcherBackend,
@@ -90,6 +91,27 @@ export type WatcherOptions = {
 
 let nextInstanceId = 0;
 
+/**
+ * A root could not be watched, or crawled again. Changes under it may be missed
+ * from then on.
+ */
+export class WatchError extends Error {
+  readonly code: ?string;
+  readonly root: string;
+
+  constructor(root: string, cause: Error) {
+    const {code}: MaybeCodedError = cause;
+    super(
+      `metro-file-map: Failed to track changes under ${root}, so some may be ` +
+        `missed: ${cause.message}`,
+      {cause},
+    );
+    this.name = 'WatchError';
+    this.code = code;
+    this.root = root;
+  }
+}
+
 export type HealthCheckResult =
   | {type: 'error', timeout: number, error: Error, watcher: ?string}
   | {type: 'success', timeout: number, timeElapsed: number, watcher: ?string}
@@ -107,7 +129,7 @@ export class Watcher extends EventEmitter {
   // relied on.
   #confirmWatches: boolean = false;
   readonly #instanceId: number;
-  // Backends that have reported their root lost, until they are restarted.
+  // Backends that lost their root, until they are restarted, or that failed.
   readonly #inactiveBackends: WeakSet<WatcherBackend> = new WeakSet();
   #nextHealthCheckId: number = 0;
   #onChange: ?(change: WatcherBackendChangeEvent) => void;
@@ -403,15 +425,17 @@ export class Watcher extends EventEmitter {
       };
       const watcher: WatcherBackend = new WatcherImpl(root, watcherOptions);
 
+      watcher.onError(error => {
+        this.#onBackendError(watcher, error);
+      });
       watcher.onFileEvent(change => {
         if (change.event === LOST_EVENT) {
           debug('Lost the watch of %s', root);
-          this.#inactiveBackends.add(watcher);
-          this.#backends = this.#backends.filter(b => b !== watcher);
           if (WatcherImpl.isRestartable()) {
+            this.#deactivateBackend(watcher);
             this.#restartableBackends.set(watcher.root, watcher);
           } else {
-            void watcher.stopWatching();
+            this.#stopBackend(watcher);
           }
         }
         const basename = path.basename(change.relativePath);
@@ -556,7 +580,7 @@ export class Watcher extends EventEmitter {
       await backend.stopWatching();
       return;
     }
-    // The root may have been lost while the backend was starting.
+    // It may have lost its root or failed while it was starting.
     if (this.#inactiveBackends.has(backend)) {
       return;
     }
@@ -574,6 +598,30 @@ export class Watcher extends EventEmitter {
     const stopping = this.#backends.filter(b => b.root === absoluteRoot);
     this.#backends = this.#backends.filter(b => b.root !== absoluteRoot);
     await Promise.all(stopping.map(backend => backend.stopWatching()));
+  }
+
+  /**
+   * A backend failed in a way it could not recover from: stop it, and report
+   * the failure as an 'error' event.
+   */
+  #onBackendError(backend: WatcherBackend, error: Error): void {
+    if (this.#closed) {
+      debug('Ignoring an error from a closed watcher: %s', error.message);
+      return;
+    }
+    this.#stopBackend(backend);
+    this.emit('error', new WatchError(backend.root, error));
+  }
+
+  #deactivateBackend(backend: WatcherBackend): void {
+    this.#inactiveBackends.add(backend);
+    this.#backends = this.#backends.filter(b => b !== backend);
+  }
+
+  #stopBackend(backend: WatcherBackend): void {
+    this.#deactivateBackend(backend);
+    this.#restartableBackends.delete(backend.root);
+    void backend.stopWatching();
   }
 
   #handleHealthCheckObservation(basename: string) {

@@ -21,7 +21,7 @@ import type {
 import type {WatcherOptions} from '../Watcher';
 
 import TreeFS from '../lib/TreeFS';
-import {Watcher} from '../Watcher';
+import {Watcher, WatchError} from '../Watcher';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -50,6 +50,7 @@ type MockBackend = {
   crawlFed: boolean,
   crawledDirectories: Array<string>,
   emit: (event: WatcherBackendChangeEvent) => void,
+  emitError: (error: Error) => void,
 };
 const mockStartedBackends: Array<MockBackend> = [];
 const mockStoppedRoots: Array<string> = [];
@@ -60,8 +61,11 @@ let mockStartError: ?Error = null;
 let mockStartErrorRoots: ?ReadonlyArray<string> = null;
 // A root whose start waits for `promise`.
 let mockSlowStart: ?{root: string, promise: Promise<void>} = null;
+let mockBackendsCreated = 0;
 // Roots whose backends report them lost as they start.
 let mockLostRoots: ReadonlyArray<string> = [];
+// Roots whose backends report an error as they start.
+let mockFailingRoots: ReadonlyArray<string> = [];
 function mockBackendClass(kind: MockBackend['kind']) {
   return class {
     readonly root: string;
@@ -70,6 +74,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
     #crawlFed: boolean;
     #crawledDirectories: Array<string> = [];
     #listener: ?(event: WatcherBackendChangeEvent) => void;
+    #errorListener: ?(error: Error) => void;
     static isSupported(): boolean {
       return kind !== 'native' || mockNativeSupported;
     }
@@ -83,6 +88,7 @@ function mockBackendClass(kind: MockBackend['kind']) {
       root: string,
       opts: {clocks?: ?Map<string, string>, crawlFed?: boolean, ...},
     ) {
+      mockBackendsCreated++;
       this.root = path.resolve(root);
       this.#root = root;
       this.#clocks = opts.clocks;
@@ -99,6 +105,9 @@ function mockBackendClass(kind: MockBackend['kind']) {
     }
     onFileEvent(listener: (event: WatcherBackendChangeEvent) => void) {
       this.#listener = listener;
+    }
+    onError(listener: (error: Error) => void) {
+      this.#errorListener = listener;
     }
     async startWatching(): Promise<void> {
       if (
@@ -119,9 +128,13 @@ function mockBackendClass(kind: MockBackend['kind']) {
         crawlFed: this.#crawlFed,
         crawledDirectories: this.#crawledDirectories,
         emit: event => this.#listener?.(event),
+        emitError: error => this.#errorListener?.(error),
       });
       if (mockLostRoots.includes(this.#root)) {
         this.#listener?.({event: 'lost', relativePath: '', root: this.root});
+      }
+      if (mockFailingRoots.includes(this.#root)) {
+        this.#errorListener?.(new Error('EIO: i/o error'));
       }
     }
     async stopWatching() {
@@ -223,6 +236,7 @@ beforeEach(() => {
   mockStartErrorRoots = null;
   mockSlowStart = null;
   mockLostRoots = [];
+  mockFailingRoots = [];
   mockWatchmanCrawl.mockReset();
   mockNodeCrawl.mockReset();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -417,6 +431,104 @@ describe('Watcher backend choice in watch mode', () => {
     // No Watchman backend is started - the node crawl has no clock for it.
     expect(mockStartedBackends.map(b => b.kind)).toEqual(['native']);
   });
+});
+
+describe('Watcher with a backend that fails', () => {
+  function errnoError(code: string): Error {
+    const error = new Error(`${code}: something failed`);
+    // $FlowFixMe[prop-missing] - Node's system errors carry a code.
+    error.code = code;
+    return error;
+  }
+
+  test('reports the error as a WatchError for its root, and stops the backend', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    const errors: Array<WatchError> = [];
+    watcher.on('error', error => errors.push(error));
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+
+    const cause = errnoError('EIO');
+    mockStartedBackends[0].emitError(cause);
+
+    expect(errors).toHaveLength(1);
+    const [error] = errors;
+    expect(error).toBeInstanceOf(WatchError);
+    expect(error.root).toBe(path.resolve(rootDir));
+    expect(error.code).toBe('EIO');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toContain(rootDir);
+    expect(mockStoppedRoots).toEqual([rootDir]);
+  });
+
+  test('does not start the failed backend again on watch()', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    watcher.on('error', () => {});
+    await watcher.crawl(emptyState());
+    mockStartedBackends[0].emitError(errnoError('ENOSPC'));
+    await watcher.watch(() => {});
+
+    expect(mockStartedBackends).toHaveLength(1);
+  });
+
+  test.each([['given at construction'], ['added by watchRoot()']])(
+    'stops a backend that fails as it starts only once, for a root %s',
+    async rootKind => {
+      mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+      const otherRoot = path.join(path.sep, 'other');
+      const isInitial = rootKind === 'given at construction';
+      const watcher = new Watcher({
+        ...watcherOptions(false, null, true),
+        roots: isInitial ? [rootDir, otherRoot] : [rootDir],
+      });
+      const errors: Array<WatchError> = [];
+      watcher.on('error', error => errors.push(error));
+      mockFailingRoots = [otherRoot];
+      await watcher.crawl(emptyState());
+      await watcher.watch(() => {});
+      if (!isInitial) {
+        await watcher.watchRoot(otherRoot);
+      }
+
+      expect(errors.map(error => error.root)).toEqual([
+        path.resolve(otherRoot),
+      ]);
+      await watcher.close();
+      expect(mockStoppedRoots.filter(root => root === otherRoot)).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  test('ignores errors once closed', async () => {
+    mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+    const watcher = createWatcher(false, null, true);
+    const onError = jest.fn();
+    watcher.on('error', onError);
+    await watcher.crawl(emptyState());
+    await watcher.watch(() => {});
+    await watcher.close();
+
+    mockStartedBackends[0].emitError(errnoError('EIO'));
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+test('Watcher.watchRoot() starts a new backend if the one that lost the root then failed', async () => {
+  mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+  const watcher = createWatcher(false, null, true);
+  watcher.on('error', () => {});
+  await watcher.crawl(emptyState());
+  await watcher.watch(() => {});
+  const [backend] = mockStartedBackends;
+  backend.emit({event: 'lost', relativePath: '', root: path.resolve(rootDir)});
+  backend.emitError(new Error('EIO'));
+  mockBackendsCreated = 0;
+  await watcher.watchRoot(rootDir);
+  expect(mockBackendsCreated).toBe(1);
 });
 
 describe('Watcher with a backend that fails to start', () => {

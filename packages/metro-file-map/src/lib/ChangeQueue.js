@@ -63,7 +63,7 @@ type ChangeQueueOptions = Readonly<{
   fileSystem: MutableFileSystem,
   onChange: (event: ChangeEvent) => void,
   // Called when a watcher event can't be applied.
-  onError: (error: Error) => void,
+  onError: (error: Error, change: WatcherBackendChangeEvent) => void,
   perfLoggerFactory: ?PerfLoggerFactory,
   // Fill in the metadata of an added or modified file.
   processFile: (normalPath: string, metadata: FileMetadata) => Promise<void>,
@@ -134,7 +134,7 @@ export class ChangeQueue {
           );
     applied.catch((error: Error) => {
       if (!this.#options.abortSignal.aborted) {
-        this.#options.onError(error);
+        this.#options.onError(error, change);
       }
     });
   }
