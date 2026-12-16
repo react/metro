@@ -145,13 +145,16 @@ decoded.push({column, name: names[nameIndex] /* 'b' */, line});
 
 ## `x_google_ignoreList`
 
-Metro's source maps include the [`x_google_ignoreList`](https://developer.chrome.com/articles/x-google-ignore-list/) field by default, listing sources that debuggers should treat as third-party code, e.g. by hiding them from stack traces and skipping them when stepping. Use the [`serializer.isThirdPartyModule`](./Configuration.md#isthirdpartymodule) option to control which modules are ignore-listed.
+The [`x_google_ignoreList`](https://developer.chrome.com/articles/x-google-ignore-list/) field is the older name for the standard [`ignoreList`](https://tc39.es/ecma426/#sec-source-map-format) field. Metro's source maps include both by default, with the same contents, listing sources that debuggers should treat as third-party code, e.g. by hiding them from stack traces and skipping them when stepping. Use the [`serializer.isThirdPartyModule`](./Configuration.md#isthirdpartymodule) option to control which modules are ignore-listed.
 
-The field lists indices into `sources`. By default, files under `node_modules` are ignore-listed:
+Both fields list indices into `sources`. By default, files under `node_modules` are ignore-listed:
 
 ```json
 {
   "sources": ["index.js", "node_modules/react/index.js"],
+  "ignoreList": [1],
   "x_google_ignoreList": [1]
 }
 ```
+
+When reading a source map that has both fields, Metro uses `ignoreList`.

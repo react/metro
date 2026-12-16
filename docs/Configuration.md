@@ -824,7 +824,7 @@ Discards modules for which it returns `false` from the output. Defaults to keepi
 
 Type: `(module: {path: string, ...}) => boolean`
 
-Determines which modules go in the source map's [`x_google_ignoreList`](https://developer.chrome.com/articles/x-google-ignore-list/), for ["Just My Code"](https://developer.chrome.com/blog/devtools-modern-web-debugging/#just-my-code) debugging in Chrome DevTools and compatible debuggers. Metro also adds bundler-generated modules to the list.
+Determines which modules go in the source map's [`ignoreList` and `x_google_ignoreList`](./SourceMapFormat.md#x_google_ignorelist), for ["Just My Code"](https://developer.chrome.com/blog/devtools-modern-web-debugging/#just-my-code) debugging in Chrome DevTools and compatible debuggers. Metro also adds bundler-generated modules to the list.
 
 Defaults to `true` for modules with a `node_modules` path component. React Native's default also returns `true` for its own internal modules.
 

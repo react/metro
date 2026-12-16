@@ -113,6 +113,7 @@ describe('full map generation', () => {
       sources: ['apples', 'lemons'],
       sourcesContent: ['pears', 'oranges'],
       names: ['plums', 'tangerines'],
+      ignoreList: [1],
       x_google_ignoreList: [1],
     });
   });
@@ -135,7 +136,7 @@ describe('full map generation', () => {
   });
 });
 
-describe('x_google_ignoreList', () => {
+describe('ignoreList and x_google_ignoreList', () => {
   test('add files to ignore list', () => {
     const file1 = 'just/a/file';
     const file2 = 'another/file';
@@ -150,6 +151,7 @@ describe('x_google_ignoreList', () => {
     expect(generator.toMap()).toEqual(
       objectContaining({
         sources: [file1, file2, file3],
+        ignoreList: [0, 2],
         x_google_ignoreList: [0, 2],
       }),
     );
@@ -166,6 +168,8 @@ describe('x_google_ignoreList', () => {
     generator.startFile(file2, source2, undefined, {addToIgnoreList: false});
     generator.startFile(file3, source2, undefined, {addToIgnoreList: false});
 
-    expect(generator.toMap()).not.toHaveProperty('x_google_ignoreList');
+    const map = generator.toMap();
+    expect(map).not.toHaveProperty('ignoreList');
+    expect(map).not.toHaveProperty('x_google_ignoreList');
   });
 });
