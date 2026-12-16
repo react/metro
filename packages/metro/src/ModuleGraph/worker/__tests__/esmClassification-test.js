@@ -15,7 +15,8 @@ import {
 } from '../esmClassification';
 import {parse} from '@babel/parser';
 
-const ast = (code: string) => parse(code, {sourceType: 'script'});
+const ast = (code: string) =>
+  parse(code, {allowReturnOutsideFunction: true, sourceType: 'script'});
 
 const defines = (code: string) => definesESModuleInterop(ast(code));
 const canDefine = (code: string) => canDefineESModuleInterop(ast(code));
@@ -97,6 +98,14 @@ describe('definesESModuleInterop', () => {
       'exports.__esModule = true; Object.assign(exports, {get __esModule() { return false; }});',
       'getter',
     ],
+    [
+      'if (global.skip) { return; } exports.__esModule = true;',
+      'an early return',
+    ],
+    [
+      'switch (global.skip) { case 1: try { f(); } catch { return; } } exports.__esModule = true;',
+      'a nested early return',
+    ],
   ])('rejects a marker that may not survive: %s (%s)', code => {
     expect(defines(code)).toBe(false);
   });
@@ -121,6 +130,10 @@ describe('definesESModuleInterop', () => {
     [
       'exports.__esModule = true; function isESM({__esModule: e}) { return e; }',
       'a destructured read',
+    ],
+    [
+      'if (global.x) { function f() { return 1; } } exports.__esModule = true;',
+      'a return from a function',
     ],
   ])('accepts reads of the marker and local bindings: %s (%s)', code => {
     expect(defines(code)).toBe(true);

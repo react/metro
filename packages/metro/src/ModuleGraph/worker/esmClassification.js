@@ -399,6 +399,32 @@ function isFollowedByMarker(
   );
 }
 
+// Whether a statement can return from the module itself, which parsers accept
+// with `allowReturnOutsideFunction`. Only nested statements are searched, as a
+// `return` within an expression belongs to a function.
+function canReturn(node: BabelNode): boolean {
+  if (node.type === 'ReturnStatement') {
+    return true;
+  }
+  if (
+    types.isFunction(node) ||
+    !(
+      types.isStatement(node) ||
+      types.isSwitchCase(node) ||
+      types.isCatchClause(node)
+    )
+  ) {
+    return false;
+  }
+  return (VISITOR_KEYS[node.type] ?? []).some(key => {
+    // $FlowFixMe[invalid-computed-prop] Visitor keys name fields of this node type.
+    const child: ?BabelNode | ReadonlyArray<?BabelNode> = node[key];
+    return Array.isArray(child)
+      ? child.some(element => element != null && canReturn(element))
+      : child != null && canReturn(child);
+  });
+}
+
 const SHADOWABLE_NAMES: ReadonlySet<string> = new Set([
   'exports',
   'module',
@@ -422,18 +448,21 @@ const SHADOWABLE_NAMES: ReadonlySet<string> = new Set([
  * and `Object` are not shadowed at the top level, `exports` is never
  * reassigned, `module` is only used as `module.exports`, `__esModule` is
  * otherwise only read, compared or the key of a truthy constant in an object
- * literal, the exports are never frozen, and each `module.exports`
- * reassignment is followed by a marker on `module.exports`, either in a later
- * top-level statement or later in the same sequence expression. Writes under
- * a computed key are assumed not to target `__esModule`, as in Babel's and
- * tsc's `export *`, which skip it.
+ * literal, the exports are never frozen, the module never returns early, and
+ * each `module.exports` reassignment is followed by a marker on
+ * `module.exports`, either in a later top-level statement or later in the same
+ * sequence expression. Writes under a computed key are assumed not to target
+ * `__esModule`, as in Babel's and tsc's `export *`, which skip it.
  */
 export function definesESModuleInterop(ast: BabelNodeFile): boolean {
   const body = ast.program.body;
   const statementMarkers = body.map(stmt =>
     types.isExpressionStatement(stmt) ? getMarkers(stmt.expression) : [],
   );
-  if (!statementMarkers.some(markers => markers.length > 0)) {
+  if (
+    !statementMarkers.some(markers => markers.length > 0) ||
+    body.some(canReturn)
+  ) {
     return false;
   }
 
