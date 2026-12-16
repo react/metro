@@ -26,6 +26,7 @@ import type {WatcherOptions as WatcherBackendOptions} from './watchers/common';
 
 import nodeCrawl from './crawlers/node';
 import watchmanCrawl from './crawlers/watchman';
+import getResourceLimitAdvice from './lib/getResourceLimitAdvice';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
 import relativePathWithin from './lib/relativePathWithin';
@@ -100,14 +101,17 @@ export class WatchError extends Error {
   readonly root: string;
 
   constructor(root: string, cause: Error) {
-    const {code}: MaybeCodedError = cause;
     super(
       `metro-file-map: Failed to track changes under ${root}, so some may be ` +
-        `missed: ${cause.message}`,
+        `missed: ${cause.message.trim()}${getResourceLimitAdvice(cause) ?? ''}`,
       {cause},
     );
     this.name = 'WatchError';
-    this.code = code;
+    const codedError: MaybeCodedError = cause;
+    // The node crawler wraps an error caused by a resource limit. The cast is
+    // because an error's `cause` could be anything.
+    const wrappedError: ?MaybeCodedError = cause.cause as $FlowFixMe;
+    this.code = codedError.code ?? wrappedError?.code;
     this.root = root;
   }
 }
@@ -305,11 +309,12 @@ export class Watcher extends EventEmitter {
       crawler = 'node';
       options.console.warn(
         'metro-file-map: Watchman crawl failed. Retrying once with node ' +
-          'crawler.\n' +
-          "  Usually this happens when watchman isn't running. Create an " +
-          "empty `.watchmanconfig` file in your project's root folder or " +
-          'initialize a git or hg repository in your project.\n' +
-          '  ' +
+          'crawler.' +
+          (getResourceLimitAdvice(firstError) ??
+            "\n  Usually this happens when watchman isn't running. Create " +
+              "an empty `.watchmanconfig` file in your project's root folder " +
+              'or initialize a git or hg repository in your project.') +
+          '\n  ' +
           firstError.toString(),
       );
       // Watch with a non-Watchman backend, started before the node crawl so
@@ -513,7 +518,9 @@ export class Watcher extends EventEmitter {
       // Release whatever the backend acquired before failing, e.g. a
       // Watchman connection, which would otherwise hold the process open.
       await backend.stopWatching();
-      throw error;
+      throw getResourceLimitAdvice(error) != null
+        ? new WatchError(backend.root, error)
+        : error;
     } finally {
       this.#startingBackends.delete(backend);
       if (rejectTimeout != null) {
