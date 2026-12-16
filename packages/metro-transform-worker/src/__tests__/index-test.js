@@ -322,6 +322,67 @@ test('transforms import/export syntax when experimental flag is on', async () =>
   ]);
 });
 
+test.each([
+  [
+    'an ES module',
+    'export default 42;',
+    'js',
+    {experimentalImportSupport: true},
+    true,
+  ],
+  [
+    'ESM compiled to CommonJS',
+    'Object.defineProperty(exports, "__esModule", {value: true}); exports.default = 42;',
+    'js',
+    {},
+    true,
+  ],
+  ['CommonJS with no dependencies', 'module.exports = 42;', 'js', {}, false],
+  [
+    'CommonJS reading __DEV__',
+    'var node = {}; if (__DEV__) { node.hash = "abc"; } module.exports = node;',
+    'js',
+    {},
+    false,
+  ],
+  [
+    'CommonJS reading a global',
+    'module.exports = global.Shared;',
+    'js',
+    {},
+    undefined,
+  ],
+  [
+    'CommonJS with a dependency',
+    "module.exports = require('./esm');",
+    'js',
+    {},
+    undefined,
+  ],
+  ['a script', 'doStuff();', 'js', {type: 'script'}, undefined],
+  ['JSON', '{"foo": 1}', 'json', {}, false],
+  [
+    'JSON with an __esModule key',
+    '{"__esModule": true}',
+    'json',
+    {},
+    undefined,
+  ],
+])(
+  'isESModule for %s',
+  async (_name, contents, extension, options, expected) => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      `local/file.${extension}`,
+      Buffer.from(contents, 'utf8'),
+      {...baseTransformOptions, ...options},
+    );
+
+    expect(result.output[0].data.isESModule).toBe(expected);
+  },
+);
+
 test('defers `import defer` to uses of the namespace', async () => {
   const contents = [
     'import defer * as ns from "./dep";',

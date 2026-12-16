@@ -59,6 +59,10 @@ import {
 } from 'metro/private/lib/metroBabelRuntime';
 import {RESERVED_STRING} from 'metro/private/lib/reservedString';
 import collectDependencies from 'metro/private/ModuleGraph/worker/collectDependencies';
+import {
+  canDefineESModuleInterop,
+  definesESModuleInterop,
+} from 'metro/private/ModuleGraph/worker/esmClassification';
 import generateImportNames from 'metro/private/ModuleGraph/worker/generateImportNames';
 import {
   importLocationsPlugin,
@@ -206,6 +210,10 @@ export type JsOutput = Readonly<{
     lineCount: number,
     map: VlqMap,
     functionMap: ?FBSourceFunctionMap,
+    // Whether the module's exports have a truthy `__esModule` at runtime, i.e.
+    // whether the runtime interop helpers treat it as an ES module. Unset when
+    // that can't be determined statically.
+    isESModule?: boolean,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
@@ -422,6 +430,7 @@ async function transformJS(
 
   let dependencyMapName = '';
   let dependencies;
+  let isESModule: ?boolean;
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the
@@ -456,6 +465,14 @@ async function transformJS(
             : null,
       };
       ({ast, dependencies, dependencyMapName} = collectDependencies(ast, opts));
+      // A module with dependencies may re-export an ES module wholesale, e.g.
+      // `module.exports = require('./esm')`, so only a module without them can
+      // be ruled out.
+      if (definesESModuleInterop(ast)) {
+        isESModule = true;
+      } else if (dependencies.length === 0 && !canDefineESModuleInterop(ast)) {
+        isESModule = false;
+      }
     } catch (error) {
       if (error instanceof InternalInvalidRequireCallError) {
         throw new InvalidRequireCallError(error, file.filename);
@@ -557,6 +574,8 @@ async function transformJS(
         functionMap: file.functionMap,
         lineCount,
         map,
+        // $FlowFixMe[exponential-spread] two optional properties are only four cases
+        ...(isESModule != null ? {isESModule} : null),
         ...(moduleIRAnalysis != null
           ? {unstable_moduleIRAnalysis: moduleIRAnalysis}
           : null),
@@ -710,7 +729,13 @@ async function transformJSON(
 
   const output: Array<JsOutput> = [
     {
-      data: {code, functionMap: null, lineCount, map},
+      data: {
+        code,
+        functionMap: null,
+        lineCount,
+        map,
+        ...(jsonDefinesESModuleInterop(file.code) ? null : {isESModule: false}),
+      },
       type: jsType,
     },
   ];
@@ -719,6 +744,23 @@ async function transformJSON(
     dependencies: [],
     output,
   };
+}
+
+// Conservative: unparseable JSON counts as possibly defining the marker.
+function jsonDefinesESModuleInterop(source: string): boolean {
+  try {
+    const value: unknown = JSON.parse(
+      source.charCodeAt(0) === 0xfeff ? source.slice(1) : source,
+    );
+    return (
+      value != null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Boolean(value.__esModule)
+    );
+  } catch {
+    return true;
+  }
 }
 
 function getBabelTransformArgs(
@@ -844,6 +886,7 @@ export const getCacheKey = (
     require.resolve('./utils/getMinifier'),
     require.resolve('./utils/assetTransformer'),
     require.resolve('metro/private/ModuleGraph/worker/collectDependencies'),
+    require.resolve('metro/private/ModuleGraph/worker/esmClassification'),
     require.resolve('metro/private/ModuleGraph/worker/generateImportNames'),
     require.resolve('metro/private/ModuleGraph/worker/JsFileWrapping'),
     require.resolve('metro/private/lib/reservedString'),

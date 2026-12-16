@@ -20,6 +20,7 @@ export type JsOutput = Readonly<{
     lineCount: number;
     map: VlqMap;
     functionMap: null | undefined | FBSourceFunctionMap;
+    isESModule?: boolean | undefined;
     unstable_assetUrlPath?: string | undefined;
     unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}> | undefined;
   }>;
