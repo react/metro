@@ -21,6 +21,7 @@ import type {
 import type {WatcherOptions} from './common';
 import type {Dirent, FSWatcher} from 'node:fs';
 
+import getResourceLimitAdvice from '../lib/getResourceLimitAdvice';
 import {AbstractWatcher} from './AbstractWatcher';
 import * as common from './common';
 import fs from 'node:fs';
@@ -362,7 +363,8 @@ export default class FallbackWatcher extends AbstractWatcher {
     if (isIgnorableFileError(error)) {
       return;
     }
-    if (common.isWatchLimitError(error)) {
+    // Watching again can't help if a limit on watches or open files is reached.
+    if (getResourceLimitAdvice(error) != null) {
       this.emitError(error);
       return;
     }
