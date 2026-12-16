@@ -167,7 +167,14 @@ describe('composeSourceMaps', () => {
     ]);
   });
 
-  test('preserves and reindexes x_google_ignoreList', () => {
+  test.each([
+    ['x_google_ignoreList', {x_google_ignoreList: [1]}],
+    ['ignoreList', {ignoreList: [1]}],
+    [
+      'ignoreList over x_google_ignoreList',
+      {ignoreList: [1], x_google_ignoreList: [0]},
+    ],
+  ])('preserves and reindexes %s', (_, ignoreListFields) => {
     const map1: MixedSourceMap = {
       version: 3,
       sections: [
@@ -176,7 +183,7 @@ describe('composeSourceMaps', () => {
           map: {
             version: 3,
             sources: ['unused.js', 'src.js'],
-            x_google_ignoreList: [1],
+            ...ignoreListFields,
             names: ['global'],
             mappings: ';CCCCA',
           },
@@ -196,9 +203,26 @@ describe('composeSourceMaps', () => {
     expect(mergedMap).toEqual(
       objectContaining({
         sources: ['src.js'],
+        ignoreList: [0],
         x_google_ignoreList: [0],
       }),
     );
+  });
+
+  test('omits the ignore list if no composed source is ignored', () => {
+    const mergedMap = composeSourceMaps([
+      {
+        version: 3,
+        sources: ['unused.js', 'src.js'],
+        ignoreList: [0],
+        names: [],
+        mappings: 'ACAA',
+      },
+    ]);
+
+    expect(mergedMap.sources).toEqual(['src.js']);
+    expect(mergedMap).not.toHaveProperty('ignoreList');
+    expect(mergedMap).not.toHaveProperty('x_google_ignoreList');
   });
 
   test('x_google_ignoreList: a source with inconsistent ignore status is considered to be ignored', () => {
@@ -247,6 +271,7 @@ describe('composeSourceMaps', () => {
     expect(mergedMap).toEqual(
       objectContaining({
         sources: ['src.js', 'other.js'],
+        ignoreList: [0],
         x_google_ignoreList: [0],
       }),
     );

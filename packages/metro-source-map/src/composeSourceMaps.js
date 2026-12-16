@@ -242,6 +242,7 @@ export default function composeSourceMaps(
     sourcesContent?: Array<?string>,
     x_facebook_sources?: FBSourcesArray,
     x_hermes_function_offsets?: HermesFunctionOffsets,
+    ignoreList?: Array<number>,
     x_google_ignoreList?: Array<number>,
   } = {version: 3, sources, names, mappings: builder.toString()};
   const {file} = consumers[0];
@@ -264,9 +265,10 @@ export default function composeSourceMaps(
     composedMap.x_hermes_function_offsets = function_offsets;
   }
   const ignoreListConsumer = new GoogleIgnoreListConsumer(firstMap);
-  const x_google_ignoreList = ignoreListConsumer.toArray(composedMap.sources);
-  if (x_google_ignoreList.length) {
-    composedMap.x_google_ignoreList = x_google_ignoreList;
+  const ignoreList = ignoreListConsumer.toArray(composedMap.sources);
+  if (ignoreList.length) {
+    composedMap.ignoreList = ignoreList;
+    composedMap.x_google_ignoreList = ignoreList;
   }
   return composedMap;
 }

@@ -522,7 +522,7 @@ test.each([
   },
 );
 
-test('emits x_google_ignoreList based on shouldAddToIgnoreList', () => {
+test('emits ignoreList and x_google_ignoreList based on shouldAddToIgnoreList', () => {
   const bundle = baseJSBundle(
     '/root/foo',
     [polyfill],
@@ -577,6 +577,7 @@ test('emits x_google_ignoreList based on shouldAddToIgnoreList', () => {
             sourcesContent: ['foo-source'],
             names: [],
             mappings: '',
+            ignoreList: [0],
             x_google_ignoreList: [0],
           },
         },
@@ -588,6 +589,7 @@ test('emits x_google_ignoreList based on shouldAddToIgnoreList', () => {
             sourcesContent: ['bar-source'],
             names: [],
             mappings: '',
+            ignoreList: [0],
             x_google_ignoreList: [0],
           },
         },
