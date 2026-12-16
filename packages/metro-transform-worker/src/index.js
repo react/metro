@@ -39,6 +39,7 @@ import type {IRFile} from 'metro/private/ModuleGraph/worker/visitDependencyUses'
 
 import * as assetTransformer from './utils/assetTransformer';
 import getMinifier from './utils/getMinifier';
+import * as babelCore from '@babel/core';
 import {transformFromAstSync, traverse} from '@babel/core';
 import generate from '@babel/generator';
 import * as babylon from '@babel/parser';
@@ -52,6 +53,9 @@ import {
   vlqMapFromTuples,
 } from 'metro-source-map';
 import metroTransformPlugins from 'metro-transform-plugins';
+import {mayInlineNode} from 'metro-transform-plugins/private/inline-plugin';
+import {inlineFileRequires} from 'metro-transform-plugins/private/inline-requires-plugin';
+import needsBlockHoisting from 'metro-transform-plugins/private/utils/needsBlockHoisting';
 import {
   METRO_BABEL_RUNTIME_MODULE_NAME,
   getMetroBabelRuntimePackageJsonPath,
@@ -321,6 +325,196 @@ class InvalidRequireCallError extends Error {
   }
 }
 
+// Babel caches each plugin's instance by the identity of the plugins array
+// and of the plugin's options, so passes over different files reuse the same
+// arrays wherever their options are equal.
+const inlinePassPluginsCache: Map<string, Plugins> = new Map();
+// A worker sees a handful of option combinations, so this bounds the cache
+// only against a caller that varies options per file.
+const MAX_INLINE_PASS_PLUGINS_CACHE_SIZE = 100;
+let constantFoldingPassPlugins: ?Plugins = null;
+
+function getMemoizeCalls(options: JsTransformOptions): unknown {
+  return (
+    options.customTransformOptions?.unstable_memoizeInlineRequires ??
+    options.unstable_memoizeInlineRequires
+  );
+}
+
+function getInlineRequiresOptions(
+  options: JsTransformOptions,
+  importDefault: string,
+  importAll: string,
+): InlineRequiresPluginOptions {
+  return {
+    ignoredRequires: options.nonInlinedRequires,
+    inlineableCalls: [importDefault, importAll],
+    // $FlowFixMe[incompatible-type] is this always (?boolean)?
+    memoizeCalls: getMemoizeCalls(options),
+    nonMemoizedModules: options.unstable_nonMemoizedInlineRequires,
+  };
+}
+
+function getInlinePassPlugins(
+  options: JsTransformOptions,
+  importDefault: string,
+  importAll: string,
+): Plugins {
+  const key = JSON.stringify([
+    options.experimentalImportSupport === true,
+    options.inlineRequires,
+    options.nonInlinedRequires,
+    getMemoizeCalls(options),
+    options.unstable_nonMemoizedInlineRequires,
+    options.dev,
+    options.inlinePlatform,
+    options.platform,
+    importDefault,
+    importAll,
+  ]);
+  const cached = inlinePassPluginsCache.get(key);
+  if (cached != null) {
+    return cached;
+  }
+
+  // Perform the import-export transform (in case it's still needed), then
+  // fold requires and perform constant folding (if in dev).
+  const plugins: Array<PluginEntry> = [];
+
+  if (options.experimentalImportSupport === true) {
+    plugins.push([
+      metroTransformPlugins.importExportPlugin,
+      {
+        importAll,
+        importDefault,
+        resolve: false,
+      } as ImportExportPluginOptions,
+    ]);
+  }
+
+  if (options.inlineRequires) {
+    plugins.push([
+      metroTransformPlugins.inlineRequiresPlugin,
+      getInlineRequiresOptions(options, importDefault, importAll),
+    ]);
+  }
+
+  plugins.push([
+    metroTransformPlugins.inlinePlugin,
+    {
+      dev: options.dev,
+      inlinePlatform: options.inlinePlatform,
+      isWrapped: false,
+      // $FlowFixMe[incompatible-type] expects a string if inlinePlatform
+      platform: options.platform,
+    } as InlinePluginOptions,
+  ]);
+
+  if (inlinePassPluginsCache.size >= MAX_INLINE_PASS_PLUGINS_CACHE_SIZE) {
+    inlinePassPluginsCache.clear();
+  }
+  inlinePassPluginsCache.set(key, plugins);
+  return plugins;
+}
+
+function getConstantFoldingPassPlugins(): Plugins {
+  constantFoldingPassPlugins ??= [metroTransformPlugins.constantFoldingPlugin];
+  return constantFoldingPassPlugins;
+}
+
+const SOURCE_MAPPING_URL = 'sourceMappingURL';
+const BLOCK_TYPES: ReadonlySet<string> = new Set(
+  babelCore.types.FLIPPED_ALIAS_KEYS.Block,
+);
+
+type InlinePassInput = {
+  // A comment that Babel's normalizeFile could take as a sourceMappingURL.
+  hasSourceMappingURLComment: boolean,
+  // A node the inline plugin could replace, or a block or switch case whose
+  // statements Babel's internal blockHoist plugin would reorder.
+  mayChange: boolean,
+};
+
+function commentsMention(comments: unknown, text: string): boolean {
+  if (!Array.isArray(comments)) {
+    return comments != null;
+  }
+  for (let i = 0; i < comments.length; i++) {
+    // $FlowFixMe[incompatible-use] Comments have a `value`.
+    const value = comments[i]?.value;
+    if (typeof value !== 'string' || value.includes(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Finds what decides how the inline pass can run. This walks the nodes that
+ * Babel's normalizeFile and the pass's traversal visit, through the
+ * `@babel/types` of the `@babel/core` that runs them.
+ */
+function scanInlinePassInput(
+  ast: BabelNodeFile,
+  inlineOptions: Readonly<{dev: boolean, inlinePlatform: boolean, ...}>,
+  initialMayChange: boolean,
+): InlinePassInput {
+  const result: InlinePassInput = {
+    hasSourceMappingURLComment: false,
+    mayChange: initialMayChange,
+  };
+  babelCore.types.traverseFast(ast, node => {
+    if (
+      !result.hasSourceMappingURLComment &&
+      (commentsMention(node.leadingComments, SOURCE_MAPPING_URL) ||
+        commentsMention(node.innerComments, SOURCE_MAPPING_URL) ||
+        commentsMention(node.trailingComments, SOURCE_MAPPING_URL))
+    ) {
+      result.hasSourceMappingURLComment = true;
+    }
+    if (
+      !result.mayChange &&
+      (mayInlineNode(node, inlineOptions) ||
+        needsBlockHoisting(node, BLOCK_TYPES))
+    ) {
+      result.mayChange = true;
+    }
+  });
+  return result;
+}
+
+function runPass(
+  ast: BabelNodeFile,
+  plugins: Plugins,
+  {
+    cloneInputAst,
+    filename,
+    hasSourceMappingURLComment,
+  }: Readonly<{
+    cloneInputAst: boolean,
+    filename: string,
+    hasSourceMappingURLComment: boolean,
+  }>,
+): BabelNodeFile {
+  return nullthrows(
+    transformFromAstSync(ast, '', {
+      ast: true,
+      babelrc: false,
+      browserslistConfigFile: false,
+      cloneInputAst,
+      code: false,
+      comments: true,
+      configFile: false,
+      filename,
+      // Babel removes sourceMappingURL comments from its input unless this
+      // is false, at the cost of two walks over the whole AST.
+      inputSourceMap: hasSourceMappingURLComment ? undefined : false,
+      plugins,
+      sourceMaps: false,
+    }).ast,
+  );
+}
+
 async function transformJS(
   file: JSFile,
   {config, options, projectRoot}: TransformationContext,
@@ -343,89 +537,69 @@ async function transformJS(
     directives.push(types.directive(types.directiveLiteral('use strict')));
   }
 
-  // Perform the import-export transform (in case it's still needed), then
-  // fold requires and perform constant folding (if in dev).
-  const plugins: Array<PluginEntry> = [];
-
-  if (options.experimentalImportSupport === true) {
-    plugins.push([
-      metroTransformPlugins.importExportPlugin,
-      {
-        importAll,
-        importDefault,
-        resolve: false,
-      } as ImportExportPluginOptions,
-    ]);
-  }
-
-  if (options.inlineRequires) {
-    plugins.push([
-      metroTransformPlugins.inlineRequiresPlugin,
-      {
-        ignoredRequires: options.nonInlinedRequires,
-        inlineableCalls: [importDefault, importAll],
-        memoizeCalls:
-          // $FlowFixMe[incompatible-type] is this always (?boolean)?
-          options.customTransformOptions?.unstable_memoizeInlineRequires ??
-          options.unstable_memoizeInlineRequires,
-        nonMemoizedModules: options.unstable_nonMemoizedInlineRequires,
-      } as InlineRequiresPluginOptions,
-    ]);
-  }
-
-  plugins.push([
-    metroTransformPlugins.inlinePlugin,
-    {
-      dev: options.dev,
-      inlinePlatform: options.inlinePlatform,
-      isWrapped: false,
-      // $FlowFixMe[incompatible-type] expects a string if inlinePlatform
-      platform: options.platform,
-    } as InlinePluginOptions,
-  ]);
-
-  ast = nullthrows(
-    transformFromAstSync(ast, '', {
-      ast: true,
-      babelrc: false,
-      // Not-Cloning the input AST here should be safe because other code paths above this call
-      // are mutating the AST as well and no code is depending on the original AST.
-      // However, switching the flag to false caused issues with ES Modules if `experimentalImportSupport` isn't used https://github.com/react/metro/issues/641
-      // either because one of the plugins is doing something funky or Babel messes up some caches.
-      // Make sure to test the above mentioned case before flipping the flag back to false.
-      cloneInputAst: config.unstable_disableInputAstCloning !== true,
-      code: false,
-      comments: true,
-      configFile: false,
-      filename: file.filename,
-      plugins,
-      sourceMaps: false,
-    }).ast,
+  const disableInputAstCloning =
+    config.unstable_disableInputAstCloning === true;
+  const input = scanInlinePassInput(
+    ast,
+    options,
+    options.experimentalImportSupport === true,
   );
+
+  // Whether Babel's cached scope for the AST may be out of date after the
+  // inline pass.
+  let scopeMayBeStale = true;
+  if (
+    disableInputAstCloning &&
+    !input.mayChange &&
+    !input.hasSourceMappingURLComment &&
+    // Memoized requires are declared at the top of the program, which
+    // blockHoist then moves below any statements that earlier transforms
+    // marked to hoist (e.g. Babel's interop helpers).
+    !getMemoizeCalls(options)
+  ) {
+    // Nothing in the inline pass but inline-requires can change this AST, and
+    // inline-requires acts only on exiting the program, so run just that, on
+    // the program path and scope that a Babel pass over this uncloned AST
+    // would take from Babel's cache.
+    scopeMayBeStale =
+      options.inlineRequires === true &&
+      inlineFileRequires(
+        babelCore,
+        ast,
+        getInlineRequiresOptions(options, importDefault, importAll),
+      );
+  } else {
+    // Not-Cloning the input AST here should be safe because other code paths above this call
+    // are mutating the AST as well and no code is depending on the original AST.
+    // However, switching the flag to false caused issues with ES Modules if `experimentalImportSupport` isn't used https://github.com/react/metro/issues/641
+    // either because one of the plugins is doing something funky or Babel messes up some caches.
+    // Make sure to test the above mentioned case before flipping the flag back to false.
+    ast = runPass(
+      ast,
+      getInlinePassPlugins(options, importDefault, importAll),
+      {
+        cloneInputAst: !disableInputAstCloning,
+        filename: file.filename,
+        hasSourceMappingURLComment: input.hasSourceMappingURLComment,
+      },
+    );
+  }
 
   if (!options.dev) {
     // Run the constant folding plugin in its own pass, avoiding race conditions
     // with other plugins that have exit() visitors on Program (e.g. the ESM
     // transform).
-    if (config.unstable_disableInputAstCloning === true) {
+    if (disableInputAstCloning && scopeMayBeStale) {
       // Babel reuses scopes cached by earlier passes over the same uncloned
       // AST, so constant folding would strip functions those passes started
       // using (https://github.com/react/metro/issues/641).
       traverse.cache.clearScope();
     }
-    ast = nullthrows(
-      transformFromAstSync(ast, '', {
-        ast: true,
-        babelrc: false,
-        cloneInputAst: false,
-        code: false,
-        comments: true,
-        configFile: false,
-        filename: file.filename,
-        plugins: [metroTransformPlugins.constantFoldingPlugin],
-        sourceMaps: false,
-      }).ast,
-    );
+    ast = runPass(ast, getConstantFoldingPassPlugins(), {
+      cloneInputAst: false,
+      filename: file.filename,
+      hasSourceMappingURLComment: input.hasSourceMappingURLComment,
+    });
   }
 
   let dependencyMapName = '';
