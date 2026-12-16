@@ -45,6 +45,7 @@ import {DiskCacheManager} from './cache/DiskCacheManager';
 import H from './constants';
 import {ChangeQueue} from './lib/ChangeQueue';
 import checkWatchmanCapabilities from './lib/checkWatchmanCapabilities';
+import {FileMapRoots} from './lib/FileMapRoots';
 import {FileProcessor} from './lib/FileProcessor';
 import {FileSystemChangeAggregator} from './lib/FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
@@ -264,22 +265,16 @@ export default class FileMap extends EventEmitter {
   #buildPromise: ?Promise<BuildResult>;
   readonly #cacheManager: CacheManager;
   #canUseWatchmanPromise: Promise<boolean>;
-  // Applies watcher events, and roots added by `addRoot`, to the built file
-  // system.
-  #changeQueue: ?ChangeQueue;
+  readonly #configuredRoots: ReadonlyArray<FileMapRoot>;
   readonly #console: Console;
   readonly #crawlerAbortController: AbortController;
   readonly #fileProcessor: FileProcessor;
   #healthCheckInterval: ?ReturnType<typeof setInterval>;
   readonly #options: InternalOptions;
-  #roots: ReadonlyArray<FileMapRoot>;
+  // Set once `build()` has finished.
+  #roots: ?FileMapRoots;
   readonly #pathUtils: RootPathUtils;
   readonly #crawler: ?Crawler;
-  // Roots added by `addRoot`, mapped to the completion of each addition.
-  readonly #dynamicRoots: Map<string, Promise<void>> = new Map();
-  // Roots added by `addRoot` whose files have been applied to the file system.
-  readonly #mappedDynamicRoots: Set<string> = new Set();
-  #fileSystem: ?TreeFS;
   readonly #plugins: ReadonlyArray<IndexedPlugin>;
   readonly #startupPerfLogger: ?PerfLogger;
   #watcher: ?Watcher;
@@ -397,7 +392,7 @@ export default class FileMap extends EventEmitter {
 
     this.#buildPromise = null;
     this.#pathUtils = new RootPathUtils(options.rootDir);
-    this.#roots = this.#options.roots.map(absolutePath => ({
+    this.#configuredRoots = this.#options.roots.map(absolutePath => ({
       absolutePath,
       rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
       dynamic: false,
@@ -590,9 +585,14 @@ export default class FileMap extends EventEmitter {
           fileSystem,
           watchmanClocks,
         );
-        this.#changeQueue = changeQueue;
         await this.#watch(watcher, changeQueue, watchmanClocks);
-        this.#fileSystem = fileSystem;
+        this.#roots = new FileMapRoots({
+          changeQueue,
+          configuredRoots: this.#configuredRoots,
+          fileSystem,
+          rootDir,
+          watcher,
+        });
         return {fileSystem};
       })();
     }
@@ -608,18 +608,7 @@ export default class FileMap extends EventEmitter {
    * were added. The same array is returned until the roots change.
    */
   getRoots(): ReadonlyArray<FileMapRoot> {
-    return this.#roots;
-  }
-
-  #updateRoots(): void {
-    this.#roots = [
-      ...this.#roots.filter(root => !root.dynamic),
-      ...Array.from(this.#dynamicRoots.keys(), absolutePath => ({
-        absolutePath,
-        rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
-        dynamic: true,
-      })),
-    ];
+    return this.#roots?.getRoots() ?? this.#configuredRoots;
   }
 
   /**
@@ -640,67 +629,9 @@ export default class FileMap extends EventEmitter {
       buildPromise != null,
       'metro-file-map: addRoot() must be called after build()',
     );
-    const fileSystem = this.#fileSystem;
-    if (fileSystem == null) {
-      // Symlinks are resolved against the built file system.
-      return buildPromise.then(() => this.addRoot(root));
-    }
-    // The file system holds only real paths. Crawling a root through a
-    // symlink would replace that symlink with a copy of its target.
-    const absoluteRoot = fileSystem.resolveSymlinks(path.resolve(root));
-    const existing = this.#dynamicRoots.get(absoluteRoot);
-    if (existing != null) {
-      return existing;
-    }
-    if (this.#roots.some(r => path.resolve(r.absolutePath) === absoluteRoot)) {
-      return Promise.resolve();
-    }
-    // A root within an existing one has nothing of its own to crawl or watch,
-    // and is ready when that root is.
-    const parent = this.#roots.find(r =>
-      absoluteRoot.startsWith(path.resolve(r.absolutePath) + path.sep),
-    );
-    const ready: Promise<unknown> =
-      parent != null
-        ? (this.#dynamicRoots.get(parent.absolutePath) ?? Promise.resolve())
-        : this.#crawlAndWatchRoot(absoluteRoot);
-    const added = ready.then(
-      () => {},
-      error => {
-        this.#dynamicRoots.delete(absoluteRoot);
-        this.#updateRoots();
-        throw error;
-      },
-    );
-    this.#dynamicRoots.set(absoluteRoot, added);
-    this.#updateRoots();
-    return added;
-  }
-
-  async #crawlAndWatchRoot(absoluteRoot: string): Promise<void> {
-    const changeQueue = this.#changeQueue;
-    const watcher = this.#watcher;
-    const fileSystem = this.#fileSystem;
-    invariant(
-      changeQueue != null && watcher != null && fileSystem != null,
-      'Expected build() to have set #changeQueue, #watcher and #fileSystem',
-    );
-    // Watch before crawling, so that a change made during the crawl is still
-    // reported.
-    await watcher.watchRoot(absoluteRoot);
-    await changeQueue.applyDelta(
-      () =>
-        watcher.recrawl(
-          this.#pathUtils.absoluteToNormal(absoluteRoot),
-          fileSystem,
-        ),
-      () => {
-        this.#mappedDynamicRoots.add(absoluteRoot);
-        fileSystem.setRoots([
-          ...this.#options.roots,
-          ...this.#mappedDynamicRoots,
-        ]);
-      },
+    // Roots are added to the built file system.
+    return (
+      this.#roots?.add(root) ?? buildPromise.then(() => this.addRoot(root))
     );
   }
 
