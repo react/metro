@@ -16,7 +16,10 @@ describe('Cache', () => {
   let Logger;
   let log;
 
-  function createStore(name: string = '') {
+  function createStore(
+    name: string = '',
+    init?: JestMockFn<ReadonlyArray<unknown>, unknown>,
+  ) {
     // eslint-disable-next-line no-eval
     const TempClass = eval(`(class ${name} {})`);
 
@@ -24,6 +27,7 @@ describe('Cache', () => {
     return Object.assign(new TempClass(), {
       get: jest.fn().mockImplementation(() => null),
       set: jest.fn(),
+      ...(init != null ? {init} : null),
     });
   }
 
@@ -312,5 +316,103 @@ describe('Cache', () => {
       await write;
       expect(remote.set).toHaveBeenCalledWith(key, 'computed');
     });
+  });
+
+  describe('init', () => {
+    const options = {globalCacheKey: 'abc123', projectRoot: '/root'};
+
+    function deferred(): {promise: Promise<void>, resolve: () => void} {
+      let resolve: () => void = () => {};
+      const promise = new Promise<void>(r => {
+        resolve = r;
+      });
+      return {promise, resolve};
+    }
+
+    async function flush() {
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+    }
+
+    test('calls init on each store that has one', () => {
+      const store1 = createStore();
+      const store2 = createStore('', jest.fn());
+      const cache = new Cache([store1, store2]);
+
+      cache.init(options);
+
+      expect(store2.init).toHaveBeenCalledTimes(1);
+      expect(store2.init).toHaveBeenCalledWith(options);
+    });
+
+    test('reads and writes of a store wait for its init to resolve', async () => {
+      const ready = deferred();
+      const store = createStore(
+        '',
+        jest.fn(() => ready.promise),
+      );
+      const cache = new Cache([store]);
+      const key = Buffer.from('foo');
+
+      cache.init(options);
+      const read = cache.get(key);
+      const write = cache.set(key, 'value');
+      await flush();
+      expect(store.get).not.toHaveBeenCalled();
+      expect(store.set).not.toHaveBeenCalled();
+
+      ready.resolve();
+      expect(await read).toBe(null);
+      await write;
+      expect(store.get).toHaveBeenCalledWith(key);
+      expect(store.set).toHaveBeenCalledWith(key, 'value');
+    });
+
+    test('does not hold back stores without a pending init', async () => {
+      const ready = deferred();
+      const local = createStore();
+      const remote = createStore(
+        '',
+        jest.fn(() => ready.promise),
+      );
+      local.get.mockImplementation(() => 'hit!');
+      const cache = new Cache([local, remote]);
+
+      cache.init(options);
+
+      expect(await cache.get(Buffer.from('foo'))).toBe('hit!');
+      expect(remote.get).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['rejects', () => Promise.reject(new Error('Init error'))],
+      [
+        'throws',
+        () => {
+          throw new Error('Init error');
+        },
+      ],
+    ])(
+      'fails every read and write of a store whose init %s',
+      async (_, init) => {
+        const store = createStore('Remote', jest.fn(init));
+        const cache = new Cache([store]);
+        const key = Buffer.from('foo');
+
+        cache.init(options);
+
+        for (let i = 0; i < 2; i++) {
+          await expect(cache.get(key)).rejects.toThrow(
+            'Cache store Remote failed to initialize',
+          );
+        }
+        await expect(cache.set(key, 'value')).rejects.toThrow(
+          'Cache write failed for store(s): Remote',
+        );
+        expect(store.get).not.toHaveBeenCalled();
+        expect(store.set).not.toHaveBeenCalled();
+      },
+    );
   });
 });
