@@ -206,6 +206,20 @@ function isPropertyName({key, parentSite}: Site): boolean {
   );
 }
 
+// Whether the site is the key of a property in an object literal that isn't a
+// truthy constant, e.g. `{__esModule: false}`, which could be copied onto the
+// exports. A key in an object pattern is only read.
+function isFalsifiableObjectKey({key, parentSite}: Site): boolean {
+  const parent = parentSite?.node;
+  return (
+    key === 'key' &&
+    (types.isObjectMethod(parent) ||
+      (types.isObjectProperty(parent) &&
+        !types.isObjectPattern(parentSite?.parentSite?.node) &&
+        !isTruthyConstant(parent.value)))
+  );
+}
+
 function isExportsFreeze(node: BabelNode): boolean {
   return (
     node.type === 'CallExpression' &&
@@ -407,11 +421,12 @@ const SHADOWABLE_NAMES: ReadonlySet<string> = new Set([
  * The module only counts if nothing can undo the marker: `exports`, `module`
  * and `Object` are not shadowed at the top level, `exports` is never
  * reassigned, `module` is only used as `module.exports`, `__esModule` is
- * otherwise only read or compared, the exports are never frozen, and each
- * `module.exports` reassignment is followed by a marker on `module.exports`,
- * either in a later top-level statement or later in the same sequence
- * expression. Writes under a computed key are assumed not to target
- * `__esModule`, as in Babel's and tsc's `export *`, which skip it.
+ * otherwise only read, compared or the key of a truthy constant in an object
+ * literal, the exports are never frozen, and each `module.exports`
+ * reassignment is followed by a marker on `module.exports`, either in a later
+ * top-level statement or later in the same sequence expression. Writes under
+ * a computed key are assumed not to target `__esModule`, as in Babel's and
+ * tsc's `export *`, which skip it.
  */
 export function definesESModuleInterop(ast: BabelNodeFile): boolean {
   const body = ast.program.body;
@@ -479,6 +494,7 @@ export function definesESModuleInterop(ast: BabelNodeFile): boolean {
             return (
               parentSite != null &&
               isPropertyName(site) &&
+              !isFalsifiableObjectKey(site) &&
               !isWriteTarget(parentSite)
             );
           }
@@ -664,11 +680,16 @@ function isOpenWorld(path: NodePath<>): boolean {
     return true;
   }
   // A function a caller can pass values into, e.g. `Object`. Only an
-  // immediately invoked function's arguments are known.
+  // immediately invoked function's arguments are known, and only if it has no
+  // name to return or store itself by.
   if (
     types.isFunction(node) &&
     node.params.length > 0 &&
-    !(types.isCallExpression(parent) && path.key === 'callee')
+    !(
+      types.isCallExpression(parent) &&
+      path.key === 'callee' &&
+      node.id == null
+    )
   ) {
     return true;
   }

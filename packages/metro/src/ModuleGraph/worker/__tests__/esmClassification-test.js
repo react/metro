@@ -85,6 +85,18 @@ describe('definesESModuleInterop', () => {
     ],
     ['exports.__esModule = true; for (module.exports of [{}]);', 'for-of head'],
     ['Object.freeze(exports); exports.__esModule = true;', 'frozen exports'],
+    [
+      'exports.__esModule = true; Object.assign(exports, {__esModule: false});',
+      'Object.assign',
+    ],
+    [
+      'exports.__esModule = true; Object.defineProperties(exports, {__esModule: {value: false}});',
+      'Object.defineProperties',
+    ],
+    [
+      'exports.__esModule = true; Object.assign(exports, {get __esModule() { return false; }});',
+      'getter',
+    ],
   ])('rejects a marker that may not survive: %s (%s)', code => {
     expect(defines(code)).toBe(false);
   });
@@ -101,6 +113,14 @@ describe('definesESModuleInterop', () => {
     [
       'Object.defineProperty(exports, "__esModule", {value: true}); function f() { const module = {}; module.exports = 1; }',
       'a local binding named module',
+    ],
+    [
+      'exports.__esModule = true; function wrap(e) { return {__esModule: true, default: e}; }',
+      'a truthy object key',
+    ],
+    [
+      'exports.__esModule = true; function isESM({__esModule: e}) { return e; }',
+      'a destructured read',
     ],
   ])('accepts reads of the marker and local bindings: %s (%s)', code => {
     expect(defines(code)).toBe(true);
@@ -191,6 +211,10 @@ describe('canDefineESModuleInterop', () => {
       [
         'var e = {}; e.init = function (O, k) { O.defineProperty(e, k, {value: true}); }; module.exports = e;',
         'a function a caller can pass values into',
+      ],
+      [
+        'var e = {}; e.init = (function f(O, k) { if (O) O.defineProperty(e, k, {value: true}); return f; })(); module.exports = e;',
+        'an immediately invoked function that returns itself',
       ],
       [
         'var e = {}; onload = function () {}; module.exports = e;',
