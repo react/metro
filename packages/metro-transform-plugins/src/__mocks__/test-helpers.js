@@ -30,6 +30,7 @@ function makeTransformOptions<OptionsT extends ?EntryOptions>(
     code: false,
     compact: true,
     configFile: false,
+    parserOpts: {plugins: ['deferredImportEvaluation']},
     plugins: plugins.length
       ? plugins.map(plugin => [plugin, options])
       : [() => ({visitor: {}})],
