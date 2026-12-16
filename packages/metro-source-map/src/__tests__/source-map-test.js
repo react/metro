@@ -113,6 +113,7 @@ describe('build map from raw mappings', () => {
         [{names: ['<global>'], mappings: 'AAA'}],
         null,
       ],
+      ignoreList: [1],
       x_google_ignoreList: [1],
       version: 3,
     });
@@ -275,6 +276,7 @@ describe('fromRawMappings with VlqMap', () => {
       [{names: ['<global>'], mappings: 'AAA'}],
       null,
     ]);
+    expect(map.ignoreList).toEqual([1]);
     expect(map.x_google_ignoreList).toEqual([1]);
   });
 
@@ -343,6 +345,7 @@ describe('fromRawMappingsIndexed', () => {
 
     expect(s1.offset).toEqual({line: 11, column: 0});
     expect(s1.map.mappings).toBe('E;;IAegBA');
+    expect(s1.map.ignoreList).toEqual([0]);
     expect(s1.map.x_google_ignoreList).toEqual([0]);
   });
 

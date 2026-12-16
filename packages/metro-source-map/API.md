@@ -32,6 +32,7 @@ export type BasicSourceMap = {
   readonly x_facebook_sources?: FBSourcesArray | undefined;
   readonly x_facebook_segments?: FBSegmentMap | undefined;
   readonly x_hermes_function_offsets?: HermesFunctionOffsets | undefined;
+  readonly ignoreList?: Array<number> | undefined;
   readonly x_google_ignoreList?: Array<number> | undefined;
 };
 
@@ -94,6 +95,7 @@ export type IndexMap = {
   readonly x_facebook_sources?: void | undefined;
   readonly x_facebook_segments?: FBSegmentMap | undefined;
   readonly x_hermes_function_offsets?: HermesFunctionOffsets | undefined;
+  readonly ignoreList?: void | undefined;
   readonly x_google_ignoreList?: void | undefined;
 };
 
