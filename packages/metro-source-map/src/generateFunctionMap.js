@@ -41,6 +41,7 @@ import {
   isExportDefaultDeclaration,
   isIdentifier,
   isImport,
+  isImportExpression,
   isJSXAttribute,
   isJSXElement,
   isJSXExpressionContainer,
@@ -469,7 +470,10 @@ function getNamePartsFromId(id: BabelNode): ReadonlyArray<string> {
     return [t.toBindingIdentifierName(name)];
   }
 
-  if (isImport(id)) {
+  // `import()` is an `ImportExpression` with the `createImportExpressions`
+  // parser option, and in Babel 8. Phase imports (e.g. `import.defer()`) always
+  // are, and are not named.
+  if (isImport(id) || (isImportExpression(id) && id.phase == null)) {
     name = 'import';
   } else if (isPrivateName(id)) {
     // class C { #m() {} }

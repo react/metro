@@ -75,6 +75,7 @@ export default function constantFoldingPlugin(context: {
         // Babel evaluates a sequence to its last operand, so side effects in
         // the leading operands (e.g. `(i++, false)`) would otherwise be lost.
         AwaitExpression: unsafe,
+        ImportExpression: unsafe,
         NewExpression: unsafe,
         TaggedTemplateExpression: unsafe,
         UpdateExpression: unsafe,

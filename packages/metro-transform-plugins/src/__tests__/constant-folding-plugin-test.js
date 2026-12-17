@@ -609,6 +609,24 @@ describe('constant expressions', () => {
     compare([constantFoldingPlugin], code, code);
   });
 
+  test('does not drop import() parsed as ImportExpression from a sequence', () => {
+    const createImportExpressions = () => ({
+      manipulateOptions(
+        _: unknown,
+        parserOpts: {createImportExpressions?: boolean},
+      ) {
+        parserOpts.createImportExpressions = true;
+      },
+    });
+    const code = `
+      if ((import('./a'), true)) {
+        a();
+      }
+    `;
+
+    compare([createImportExpressions, constantFoldingPlugin], code, code);
+  });
+
   test('folds a sequence whose leading operands have no side effects', () => {
     const code = `
       var a = (0, 'production' !== 'production') ? 1 : 2;
