@@ -1030,7 +1030,10 @@ describe('require', () => {
       expect(reportFatalError).not.toHaveBeenCalled();
     });
 
-    test('loads a module from its segment', () => {
+    test.each([
+      ['the main segment', 0, undefined],
+      ['a split segment', 1, [42]],
+    ])('loads a module from %s', (_, segmentId, moduleIds) => {
       const definer = jest.fn(moduleId =>
         createModule(
           moduleSystem,
@@ -1041,7 +1044,7 @@ describe('require', () => {
           },
         ),
       );
-      moduleSystem.__registerSegment(1, definer, [42]);
+      moduleSystem.__registerSegment(segmentId, definer, moduleIds);
 
       expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
       expect(definer).toHaveBeenCalledTimes(1);
