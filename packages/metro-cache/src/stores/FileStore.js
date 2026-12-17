@@ -120,11 +120,8 @@ export default class FileStore<T> {
         if (err.code === 'ENOENT') {
           continue;
         }
-        if (!RENAME_CONFLICT_CODES.has(err.code)) {
-          throw err;
-        }
-        // Edge case: On Windows, a directory cannot be renamed while another
-        // process holds a file in it open.
+        // Some file systems refuse the rename, e.g. Windows while another
+        // process holds a file in it open, or overlayfs. Remove it in place.
         try {
           fs.rmSync(dir, {force: true, recursive: true, maxRetries: 3});
         } catch (rmError) {
@@ -140,11 +137,8 @@ export default class FileStore<T> {
     let entries;
     try {
       entries = fs.readdirSync(this.#root);
-    } catch (err) {
-      if (err.code === 'ENOENT') {
-        return;
-      }
-      throw err;
+    } catch {
+      return;
     }
     for (const entry of entries) {
       if (TRASH_PATTERN.test(entry)) {

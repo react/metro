@@ -347,7 +347,14 @@ describe('FileStore', () => {
       expect(() => fileStore.clear()).toThrow(rmError);
     });
 
-    test.each([['EACCES'], ['EBUSY'], ['EPERM']])(
+    test.each([
+      ['EACCES'],
+      ['EBUSY'],
+      ['EPERM'],
+      ['EXDEV'],
+      ['ENOSPC'],
+      ['EIO'],
+    ])(
       'removes a directory in place when renaming it fails with %s',
       async code => {
         const fileStore = new FileStore<unknown>({root: '/root'});
@@ -359,18 +366,19 @@ describe('FileStore', () => {
         fileStore.clear();
 
         expect(await fileStore.get(key)).toBeNull();
+        expect(fs.readdirSync('/root')).toEqual([]);
       },
     );
 
-    test('rethrows other errors from renaming a directory', async () => {
+    test('succeeds when the cache root cannot be listed', async () => {
       const fileStore = new FileStore<unknown>({root: '/root'});
       await fileStore.set(key, {foo: 42});
-      const renameError = new FsError('EIO', 'rename');
-      jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
-        throw renameError;
+      jest.spyOn(fs, 'readdirSync').mockImplementationOnce(() => {
+        throw new FsError('EACCES', 'scandir');
       });
 
-      expect(() => fileStore.clear()).toThrow(renameError);
+      expect(() => fileStore.clear()).not.toThrow();
+      expect(await fileStore.get(key)).toBeNull();
     });
 
     test('leaves other entries in the cache root alone', async () => {
