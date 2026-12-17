@@ -28,7 +28,8 @@ import type {
 } from '../flow-types';
 import type {DependencyPlugin} from '../index';
 import type {default as FileMapT} from '../index';
-import type HastePluginT, {HasteMapOptions} from '../plugins/HastePlugin';
+import type HastePluginT from '../plugins/HastePlugin';
+import type {HasteMapOptions} from '../plugins/HastePlugin';
 import type {MockMapOptions} from '../plugins/MockPlugin';
 import type {WatcherOptions} from '../watchers/common';
 import typeof WorkerModule from '../worker';
