@@ -628,6 +628,11 @@ if (__DEV__) {
     }
   };
 
+  // Exports with getters, by module ID. Reading a getter may evaluate another
+  // module, so they aren't registered with React Refresh until the first update.
+  const partiallyRegisteredExports: Map<string, Exports> = new Map();
+  let hasUpdated = false;
+
   const metroHotUpdateModule = function (
     id: ModuleID,
     factory: FactoryFn,
@@ -677,6 +682,21 @@ if (__DEV__) {
 
     const Refresh = requireRefresh();
     const refreshBoundaryIDs = new Set<ModuleID>();
+
+    hasUpdated = true;
+    inGuard = true;
+    try {
+      partiallyRegisteredExports.forEach((moduleExports, moduleID) => {
+        registerExportsForReactRefresh(Refresh, moduleExports, moduleID);
+      });
+      partiallyRegisteredExports.clear();
+    } catch {
+      // A re-exported module failed to evaluate. This update may fix it.
+      performFullRefresh('Failed to evaluate a re-export', {source: mod});
+      return;
+    } finally {
+      inGuard = false;
+    }
 
     // In this loop, we will traverse the dependency tree upwards from the
     // changed module. Updates "bubble" up to the closest accepted parent.
@@ -1107,6 +1127,13 @@ if (__DEV__) {
     for (const key in moduleExports) {
       if (!isExportSafeToAccess(moduleExports, key)) {
         // Don't invoke getters as they may have side effects.
+        continue;
+      }
+      if (
+        !hasUpdated &&
+        Object.getOwnPropertyDescriptor(moduleExports, key)?.get != null
+      ) {
+        partiallyRegisteredExports.set(moduleID, moduleExports);
         continue;
       }
       const exportValue = moduleExports[key];

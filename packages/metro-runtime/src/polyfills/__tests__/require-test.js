@@ -2638,6 +2638,96 @@ describe('require', () => {
       expect(Refresh.performFullRefresh).not.toHaveBeenCalled();
     });
 
+    describe('re-exports that are evaluated when read', () => {
+      const log = [];
+      const Foo = () => {};
+      let Refresh;
+
+      const defineFoo = (dependencies = []) =>
+        createModule(
+          moduleSystem,
+          0,
+          'Foo.js',
+          (global, require, importDefault, importAll, module, exports) => {
+            log.push('Foo');
+            dependencies.forEach(id => require(id));
+            exports.__esModule = true;
+            exports.default = Foo;
+          },
+        );
+
+      const defineBarrel = () =>
+        createModule(
+          moduleSystem,
+          1,
+          'barrel.js',
+          (global, require, importDefault, importAll, module, exports) => {
+            log.push('barrel');
+            Object.defineProperty(exports, '__esModule', {value: true});
+            Object.defineProperty(exports, 'Foo', {
+              enumerable: true,
+              get: () => importDefault(0),
+            });
+          },
+        );
+
+      beforeEach(() => {
+        log.length = 0;
+        createModuleSystem(moduleSystem, true, '');
+        Refresh = createReactRefreshMock(moduleSystem);
+      });
+
+      test('are not evaluated on load', () => {
+        defineFoo();
+        defineBarrel();
+
+        const register = jest.spyOn(Refresh, 'register');
+        const barrel = moduleSystem.__r(1);
+        expect(log).toEqual(['barrel']);
+
+        expect(barrel.Foo).toBe(Foo);
+        expect(log).toEqual(['barrel', 'Foo']);
+        expect(register).toHaveBeenCalledWith(Foo, ' 0 %exports% default');
+      });
+
+      test('are not read while they are being evaluated', () => {
+        defineFoo([1]);
+        defineBarrel();
+
+        moduleSystem.__r(0);
+        // `importDefault` caches its result, so an early read returns undefined.
+        expect(moduleSystem.__r(1).Foo).toBe(Foo);
+      });
+
+      test('are evaluated and registered by the first update', () => {
+        defineFoo();
+        defineBarrel();
+        createModule(moduleSystem, 2, 'other.js', () => {});
+        moduleSystem.__r(1);
+        moduleSystem.__r(2);
+
+        const register = jest.spyOn(Refresh, 'register');
+        moduleSystem.__accept(2, () => {}, [], {2: []});
+        expect(log).toEqual(['barrel', 'Foo']);
+        expect(register).toHaveBeenCalledWith(Foo, ' 1 %exports% Foo');
+      });
+
+      test('cause a reload if the first update fails to evaluate them', () => {
+        moduleSystem.ErrorUtils = {reportFatalError: jest.fn()};
+        createModule(moduleSystem, 0, 'Foo.js', () => {
+          throw new Error('broken');
+        });
+        defineBarrel();
+        createModule(moduleSystem, 2, 'other.js', () => {});
+        moduleSystem.__r(1);
+        moduleSystem.__r(2);
+
+        moduleSystem.__accept(2, () => {}, [], {2: []});
+        expect(Refresh.performFullRefresh).toHaveBeenCalledTimes(1);
+        expect(moduleSystem.ErrorUtils.reportFatalError).not.toHaveBeenCalled();
+      });
+    });
+
     test('bails out if update bubbles to the root via the only path', () => {
       let log = [];
 
