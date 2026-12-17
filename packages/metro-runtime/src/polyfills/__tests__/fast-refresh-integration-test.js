@@ -68,6 +68,58 @@ describe('Fast Refresh integration with require()', () => {
     expect(events.onFullReload).not.toHaveBeenCalled();
   });
 
+  test('preserves state in a module with live bindings and an unread re-export', () => {
+    const {render, screen, define, metroRequire, React, events} = new Runtime();
+
+    const ids = {
+      'Component.js': 0,
+      'Other.js': 1,
+    };
+    const evaluateOther = jest.fn((global, require, _2, _3, _4, exports) => {
+      exports.Other = function Other() {};
+    });
+    const defineComponent = (version: string) =>
+      define(
+        (global, require, _2, _3, _4, exports) => {
+          // Not registered with $RefreshReg$, so only the exports identify it.
+          const Component = () => {
+            const [state] = React.useState('state of ' + version);
+            return version + ': ' + state;
+          };
+          Object.defineProperty(exports, '__esModule', {value: true});
+          Object.defineProperty(exports, 'default', {
+            enumerable: true,
+            get: () => Component,
+          });
+          Object.defineProperty(exports, 'Other', {
+            enumerable: true,
+            get: () => require(ids['Other.js']).Other,
+          });
+        },
+        ids['Component.js'],
+        undefined,
+        'Component.js',
+        // Inverse dependency map
+        {
+          [ids['Component.js']]: [],
+          [ids['Other.js']]: [ids['Component.js']],
+        },
+      );
+    defineComponent('version1');
+    define(evaluateOther, ids['Other.js'], undefined, 'Other.js');
+
+    const Component = metroRequire(ids['Component.js']).default;
+    render(<Component />);
+    expect(screen.getByText('version1: state of version1')).toBeDefined();
+    expect(evaluateOther).not.toHaveBeenCalled();
+
+    defineComponent('version2');
+    jest.runAllTimers();
+
+    expect(screen.getByText('version2: state of version1')).toBeDefined();
+    expect(events.onFullReload).not.toHaveBeenCalled();
+  });
+
   test('reloads a single-module bundle when invalidated by component signatures', () => {
     const {render, screen, define, metroRequire, React, events} = new Runtime();
 
