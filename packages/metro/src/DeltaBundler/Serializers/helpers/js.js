@@ -103,7 +103,7 @@ export function wrapModule(module: Module<>, options: Options): string {
  * Minified code puts the whole module on one line, so without the padding the
  * entire module's mappings would be wrong.
  */
-function inlineModuleIdPlaceholder(
+export function inlineModuleIdPlaceholder(
   code: string,
   moduleId: number | string,
 ): string {

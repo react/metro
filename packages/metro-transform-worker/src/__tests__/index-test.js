@@ -322,6 +322,67 @@ test('transforms import/export syntax when experimental flag is on', async () =>
   ]);
 });
 
+test.each([
+  [
+    'an ES module',
+    'export default 42;',
+    'js',
+    {experimentalImportSupport: true},
+    true,
+  ],
+  [
+    'ESM compiled to CommonJS',
+    'Object.defineProperty(exports, "__esModule", {value: true}); exports.default = 42;',
+    'js',
+    {},
+    true,
+  ],
+  ['CommonJS with no dependencies', 'module.exports = 42;', 'js', {}, false],
+  [
+    'CommonJS reading __DEV__',
+    'var node = {}; if (__DEV__) { node.hash = "abc"; } module.exports = node;',
+    'js',
+    {},
+    false,
+  ],
+  [
+    'CommonJS reading a global',
+    'module.exports = global.Shared;',
+    'js',
+    {},
+    undefined,
+  ],
+  [
+    'CommonJS with a dependency',
+    "module.exports = require('./esm');",
+    'js',
+    {},
+    undefined,
+  ],
+  ['a script', 'doStuff();', 'js', {type: 'script'}, undefined],
+  ['JSON', '{"foo": 1}', 'json', {}, false],
+  [
+    'JSON with an __esModule key',
+    '{"__esModule": true}',
+    'json',
+    {},
+    undefined,
+  ],
+])(
+  'isESModule for %s',
+  async (_name, contents, extension, options, expected) => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      `local/file.${extension}`,
+      Buffer.from(contents, 'utf8'),
+      {...baseTransformOptions, ...options},
+    );
+
+    expect(result.output[0].data.isESModule).toBe(expected);
+  },
+);
+
 test('defers `import defer` to uses of the namespace', async () => {
   const contents = [
     'import defer * as ns from "./dep";',
@@ -393,6 +454,68 @@ test.each([[false], [true]])(
     ]);
   },
 );
+
+test('defers `export defer` to reads of the exports', async () => {
+  const contents = [
+    'export defer {a, default as b} from "./named";',
+    'export defer * as ns from "./namespace";',
+  ].join('\n');
+
+  const result = await Transformer.transform(
+    {
+      ...baseConfig,
+      babelTransformerPath: require.resolve('metro-babel-transformer'),
+      hermesParser: true,
+    },
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toBe(
+    [
+      HEADER_DEV,
+      '  "use strict";',
+      '',
+      "  Object.defineProperty(exports, '__esModule', {",
+      '    value: true',
+      '  });',
+      '  Object.defineProperty(exports, "a", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return require(_dependencyMap[0], "./named").a;',
+      '    }',
+      '  });',
+      '  Object.defineProperty(exports, "b", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return _$$_IMPORT_DEFAULT(_dependencyMap[0], "./named");',
+      '    }',
+      '  });',
+      '  Object.defineProperty(exports, "ns", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return _$$_IMPORT_ALL(_dependencyMap[1], "./namespace");',
+      '    }',
+      '  });',
+      '});',
+    ].join('\n'),
+  );
+  expect(result.dependencies).toEqual([
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './named',
+    },
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './namespace',
+    },
+  ]);
+});
 
 test('does not add "use strict" on non-modules', async () => {
   const result = await Transformer.transform(
@@ -981,4 +1104,73 @@ test('allows outputting comments when `minify: true`', async () => {
       /*#__PURE__*/minified(code);
     });"
   `);
+});
+
+describe('import() parsed as ImportExpression', () => {
+  let createImportExpressions = false;
+
+  beforeEach(() => {
+    jest.resetModules();
+    // Constant folding drops side-effect-free expressions, so use the real one.
+    jest.doMock('metro-transform-plugins', () =>
+      jest.requireActual('metro-transform-plugins'),
+    );
+    jest.doMock(babelTransformerPath, () => ({
+      transform({filename, plugins, src}: BabelTransformerArgs) {
+        const {parseSync, transformFromAstSync} = require('@babel/core');
+        const ast = parseSync(src, {
+          babelrc: false,
+          configFile: false,
+          filename,
+          parserOpts: {createImportExpressions},
+          sourceType: 'module',
+        });
+        return transformFromAstSync(ast, src, {
+          ast: true,
+          babelrc: false,
+          cloneInputAst: false,
+          code: false,
+          configFile: false,
+          filename,
+          plugins,
+        });
+      },
+    }));
+    Transformer = require('../');
+  });
+
+  test.each([
+    ['dev', {...baseTransformOptions, dev: true}],
+    [
+      'prod with inlineRequires',
+      {...baseTransformOptions, dev: false, inlineRequires: true},
+    ],
+  ])('transforms identically: %s', async (_, transformOptions) => {
+    const source = [
+      'import a from "a";',
+      'export async function load() {',
+      '  if ((import("./b"), true)) {',
+      '    return import("./c").then(m => [a, m]);',
+      '  }',
+      '}',
+    ].join('\n');
+    const transform = () =>
+      Transformer.transform(
+        baseConfig,
+        '/root',
+        'local/file.js',
+        Buffer.from(source, 'utf8'),
+        transformOptions,
+      );
+
+    createImportExpressions = false;
+    const callExpressionResult = await transform();
+    createImportExpressions = true;
+    const importExpressionResult = await transform();
+
+    expect(callExpressionResult.dependencies).toContainEqual(
+      expect.objectContaining({name: './b'}),
+    );
+    expect(importExpressionResult).toEqual(callExpressionResult);
+  });
 });

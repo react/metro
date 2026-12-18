@@ -28,7 +28,8 @@ import type {
 } from '../flow-types';
 import type {DependencyPlugin} from '../index';
 import type {default as FileMapT} from '../index';
-import type HastePluginT, {HasteMapOptions} from '../plugins/HastePlugin';
+import type HastePluginT from '../plugins/HastePlugin';
+import type {HasteMapOptions} from '../plugins/HastePlugin';
 import type {MockMapOptions} from '../plugins/MockPlugin';
 import type {WatcherOptions} from '../watchers/common';
 import typeof WorkerModule from '../worker';
@@ -2164,6 +2165,33 @@ describe('FileMap', () => {
       const {changes} = await waitForItToChange(fileMap);
       expect(countFileChanges(changes)).toBe(1);
     });
+
+    test.each([
+      ['deleted', ['delete', 'touch', 'delete'], false],
+      ['present', ['touch', 'delete', 'touch'], true],
+    ])(
+      'a file is %s after a batch of %j',
+      async (_, events, expectedExists) => {
+        const {fileMap, fileSystem} = await buildNewFileMap({watch: true});
+        try {
+          const e = mockEmitters[p('/project/fruits')];
+          const changed = waitForItToChange(fileMap);
+          for (const event of events) {
+            e.emitFileEvent(
+              event === 'touch'
+                ? {event, relativePath: 'Banana.js', metadata: MOCK_CHANGE_FILE}
+                : {event: 'delete', relativePath: 'Banana.js'},
+            );
+          }
+          await changed;
+          expect(fileSystem.exists(p('/project/fruits/Banana.js'))).toBe(
+            expectedExists,
+          );
+        } finally {
+          await fileMap.end();
+        }
+      },
+    );
 
     test.each([['ENOENT'], ['EACCES']])(
       'treats a changed file that fails to read with %s as missing',

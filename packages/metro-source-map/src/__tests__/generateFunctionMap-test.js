@@ -36,8 +36,14 @@ const {
   SourceMetadataMapConsumer,
 } = require('metro-symbolicate/private/Symbolication');
 
-function getAst(source: string) {
+function getAst(
+  source: string,
+  {
+    createImportExpressions = false,
+  }: Readonly<{createImportExpressions?: boolean}> = {},
+) {
   return parse(source, {
+    createImportExpressions,
     plugins: ['classProperties', 'dynamicImport', 'jsx', 'flow'],
     sourceType: 'unambiguous',
   });
@@ -1082,6 +1088,33 @@ function parent2() {
           "import.then$argument_0",
         ],
       }
+    `);
+  });
+
+  test.each([
+    ["import('foo').then(() => {})"],
+    ["obj.x = import('a').catch(() => {})"],
+  ])(
+    'names functions identically when import() is an ImportExpression: %s',
+    source => {
+      expect(
+        generateFunctionMap(getAst(source, {createImportExpressions: true})),
+      ).toEqual(generateFunctionMap(getAst(source)));
+    },
+  );
+
+  test('does not name phase imports', () => {
+    const ast = parse("import.defer('foo').then(() => {})", {
+      plugins: ['deferredImportEvaluation'],
+      sourceType: 'module',
+    });
+
+    expect(generateCompactRawMappings(ast)).toMatchInlineSnapshot(`
+      "
+      <global> from 1:0
+      then$argument_0 from 1:25
+      <global> from 1:33
+      "
     `);
   });
 

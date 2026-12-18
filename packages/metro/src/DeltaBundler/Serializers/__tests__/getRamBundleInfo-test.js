@@ -142,7 +142,7 @@ test('passes a working transitive-dependency lookup to getTransformOptions', asy
   ]);
 });
 
-test('emits x_google_ignoreList based on shouldAddToIgnoreList', async () => {
+test('emits ignoreList and x_google_ignoreList based on shouldAddToIgnoreList', async () => {
   expect(
     await getRamBundleInfo(
       '/root/entry.js',
