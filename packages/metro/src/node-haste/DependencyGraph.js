@@ -415,12 +415,11 @@ export default class DependencyGraph extends EventEmitter {
 
   /**
    * The modules given a resolution that a change event from the file map may
-   * have invalidated, by the path each resolves from. Null without
-   * `resolver.unstable_incrementalResolution`.
+   * have invalidated, by the path each resolves from, found when first
+   * iterated. May include those of other events received since the last
+   * resolution. Null without `resolver.unstable_incrementalResolution`.
    */
-  unstable_getInvalidatedModules(
-    changeEvent: ChangeEvent,
-  ): ?ReadonlySet<string> {
+  unstable_getInvalidatedModules(changeEvent: ChangeEvent): ?Iterable<string> {
     return this.#incrementalResolutionCache?.invalidate(changeEvent) ?? null;
   }
 

@@ -19,13 +19,14 @@ import type {ChangeEvent, HastePlugin} from 'metro-file-map';
 import ObservationIndex, {getObservedChanges} from '../../lib/ObservationIndex';
 import {createObservations} from './ModuleResolution';
 import path from 'node:path';
+import nullthrows from 'nullthrows';
 
 type Entry = {
   resolution: BundlerResolution,
   // The modules given `resolution`, by the path each resolves from. Most
   // resolutions are given to one module, so a set is made only for a second.
   origins: string | Set<string>,
-  // The number of change events applied before `resolution` was resolved.
+  // The number of change events received before `resolution` was resolved.
   epoch: number,
   // Where the entry is held.
   readonly byPlatform: Map<string | symbol, Entry>,
@@ -57,9 +58,10 @@ export function getOrCreateMap<K1, K2, V>(
 
 /**
  * The resolution cache with `resolver.unstable_incrementalResolution` on. It
- * holds each resolution with the modules given it. A change event removes the
- * resolutions it may invalidate, going by what each observed, and returns
- * their modules, for the graphs that hold them to revisit.
+ * holds each resolution with the modules given it. Change events remove the
+ * resolutions they may invalidate, going by what each observed, and return
+ * their modules, for the graphs that hold them to revisit. Events are applied
+ * together, once their modules or a resolution are needed.
  */
 export default class ResolutionCache {
   // By resolver options, then origin directory (or origin module, for a
@@ -73,8 +75,12 @@ export default class ResolutionCache {
   // Modules with a dependency that failed to resolve. A failure comes with no
   // record of what it observed.
   #failedOrigins: Set<string> = new Set();
-  readonly #invalidatedModules: WeakMap<ChangeEvent, ReadonlySet<string>> =
+  readonly #invalidatedModules: WeakMap<ChangeEvent, Iterable<string>> =
     new WeakMap();
+  // Changes not yet applied to the held resolutions. Applying them is a scan
+  // of every record, so it waits until a resolution or an invalidated module
+  // is needed, and a burst of events, e.g. an install, costs one scan.
+  #pending: ?Batch = null;
   readonly #hastePlugin: ?HastePlugin;
 
   // `hastePlugin` is the file map's, if it has one.
@@ -96,6 +102,10 @@ export default class ResolutionCache {
     platformKey: string | symbol,
     resolve: (observations: {...ResolutionObservations}) => BundlerResolution,
   ): BundlerResolution {
+    // A held entry may be overwritten below, which loses what it observed.
+    if (this.#pending != null) {
+      this.#applyPending();
+    }
     const byOrigin = getOrCreateMap(this.#entries, resolverOptionsKey);
     let entry =
       this.#getCurrent(byOrigin.get(originKey), targetKey, platformKey) ??
@@ -153,37 +163,96 @@ export default class ResolutionCache {
   }
 
   /**
-   * Applies a change event from the file map, once however often it is given.
-   * Removes the resolutions it may invalidate, and returns their origins and
-   * those of the failures it may fix.
+   * Records a change event from the file map, once however often it is given.
+   * Returns the origins of the resolutions it may invalidate and of the
+   * failures it may fix, found and removed when first iterated. Events
+   * recorded between two scans share one result.
    */
-  invalidate(changeEvent: ChangeEvent): ReadonlySet<string> {
+  invalidate(changeEvent: ChangeEvent): Iterable<string> {
     const invalidated = this.#invalidatedModules.get(changeEvent);
     if (invalidated != null) {
       return invalidated;
     }
-    const changes = getObservedChanges(changeEvent, this.#hastePlugin);
-    const origins = new Set<string>();
+    // Held resolutions are no longer given out.
     this.#epoch++;
+    const {addedOrRemoved, modified, hasteNames} = getObservedChanges(
+      changeEvent,
+      this.#hastePlugin,
+    );
+    const batch = this.#pending ?? this.#startBatch();
+    const changes = nullthrows(batch.changes);
+    addAll(changes.addedOrRemoved, addedOrRemoved);
+    addAll(changes.modified, modified);
+    if (hasteNames === 'all') {
+      changes.hasteNames = 'all';
+    } else if (changes.hasteNames !== 'all') {
+      addAll(changes.hasteNames, hasteNames);
+    }
+    this.#invalidatedModules.set(changeEvent, batch.result);
+    return batch.result;
+  }
+
+  #startBatch(): Batch {
+    const batch: Batch = {
+      changes: {
+        addedOrRemoved: new Set(),
+        modified: new Set(),
+        hasteNames: new Set(),
+      },
+      origins: null,
+      result: {
+        // A batch is pending until its origins are set.
+        [Symbol.iterator]: () =>
+          (batch.origins ?? this.#applyPending()).values(),
+      },
+    };
+    this.#pending = batch;
+    return batch;
+  }
+
+  #applyPending(): ReadonlySet<string> {
+    const batch = nullthrows(this.#pending);
+    const changes = nullthrows(batch.changes);
+    const origins = new Set<string>();
     for (const entry of this.#observations.getInvalidated(changes)) {
       this.#observations.delete(entry);
       entry.byPlatform.delete(entry.platformKey);
       if (typeof entry.origins === 'string') {
         origins.add(entry.origins);
       } else {
-        for (const origin of entry.origins) {
-          origins.add(origin);
-        }
+        addAll(origins, entry.origins);
       }
     }
     if (mayResolveFailures(changes)) {
-      for (const origin of this.#failedOrigins) {
-        origins.add(origin);
-      }
+      addAll(origins, this.#failedOrigins);
       this.#failedOrigins = new Set();
     }
-    this.#invalidatedModules.set(changeEvent, origins);
+    this.#pending = null;
+    // Kept only for as long as a graph holds the result.
+    batch.changes = null;
+    batch.origins = origins;
     return origins;
+  }
+}
+
+// Change events applied, or to be applied, together.
+type Batch = {
+  // Null once applied.
+  changes: ?{
+    readonly addedOrRemoved: Set<string>,
+    readonly modified: Set<string>,
+    hasteNames: Set<string> | 'all',
+  },
+  // The origins of the resolutions the changes invalidated and of the
+  // failures they may fix. Null until applied.
+  origins: ?ReadonlySet<string>,
+  // Iterates `origins`, applying the changes first if they are pending.
+  readonly result: Iterable<string>,
+};
+
+function addAll<T>(target: Set<T>, source: Iterable<T>): void {
+  for (const item of source) {
+    target.add(item);
   }
 }
 
