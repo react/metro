@@ -83,7 +83,7 @@ export class DependencyGraph extends EventEmitter {
     resolverOptions: ResolverInputOptions,
     extraOptions?: {assumeFlatNodeModules: boolean},
   ): BundlerResolution;
-  unstable_getInvalidatedModules(changeEvent: ChangeEvent): null | undefined | ReadonlySet<string>;
+  unstable_getInvalidatedModules(changeEvent: ChangeEvent): null | undefined | Iterable<string>;
 }
 
 export function getSchemeResolvers(): Readonly<{
