@@ -9,3 +9,7 @@
  */
 
 declare var global: any;
+
+interface Error {
+  lineNumber?: number;
+}
