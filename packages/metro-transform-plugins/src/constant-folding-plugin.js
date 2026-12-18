@@ -110,13 +110,36 @@ export default function constantFoldingPlugin(context: {
         !binding.referenced &&
         binding.constantViolations.every(violation =>
           violation.isDescendant(path),
-        )
+        ) &&
+        !mayBeUsedOutsideBlock(path, binding.identifier.name)
       ) {
         state.stripped = true;
         path.remove();
       }
     },
   };
+
+  // Outside strict mode, a function declared in a block is also assigned to a
+  // `var` of the same name in the enclosing function when the block runs
+  // (Annex B). Babel parses Metro's input as a module and scopes the function
+  // to the block, but the CommonJS output is not always strict, so a read of
+  // that name outside the block can still reach the function.
+  function mayBeUsedOutsideBlock(
+    path: NodePath<BabelNodeFunctionDeclaration>,
+    name: string,
+  ): boolean {
+    const declarationScope = path.scope.parent;
+    const varScope =
+      declarationScope.getFunctionParent() ??
+      declarationScope.getProgramParent();
+    if (declarationScope === varScope) {
+      return false;
+    }
+    const outerBinding = varScope.getBinding(name);
+    return outerBinding != null
+      ? outerBinding.referenced
+      : declarationScope.hasGlobal(name);
+  }
 
   const FunctionExpression: VisitNode<
     BabelNodeFunctionExpression | BabelNodeArrowFunctionExpression,
