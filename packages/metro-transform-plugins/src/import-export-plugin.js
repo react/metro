@@ -74,6 +74,10 @@ const importNamedTemplate = template.statement(`
   var LOCAL = require(FILE).REMOTE;
 `);
 
+const importNamedStringTemplate = template.statement(`
+  var LOCAL = require(FILE)[REMOTE];
+`);
+
 /**
  * Produces a Babel template that transforms an "import ..." into
  * "require(...)", which is considered a side-effect call.
@@ -500,8 +504,9 @@ export default function importExportPlugin({
             specifiers.filter(
               s =>
                 s.type === 'ImportSpecifier' &&
-                (s.imported.type === 'StringLiteral' ||
-                  s.imported.name !== 'default'),
+                (s.imported.type === 'StringLiteral'
+                  ? s.imported.value
+                  : s.imported.name) !== 'default',
             ).length > 1
           ) {
             sharedModuleImport =
@@ -523,6 +528,15 @@ export default function importExportPlugin({
           specifiers.forEach(s => {
             const imported = s.imported;
             const local = s.local;
+            const importedName =
+              s.type === 'ImportSpecifier'
+                ? s.imported.type === 'StringLiteral'
+                  ? s.imported.value
+                  : s.imported.name
+                : null;
+            const isStringName =
+              s.type === 'ImportSpecifier' &&
+              s.imported.type === 'StringLiteral';
 
             switch (s.type) {
               case 'ImportNamespaceSpecifier':
@@ -552,8 +566,7 @@ export default function importExportPlugin({
                 break;
 
               case 'ImportSpecifier':
-                // $FlowFixMe[incompatible-use]
-                if (imported.name === 'default') {
+                if (importedName === 'default') {
                   state.imports.push({
                     node: withLocation(
                       importTemplate({
@@ -576,6 +589,7 @@ export default function importExportPlugin({
                           t.cloneNode(sharedModuleImport),
                           // $FlowFixMe[incompatible-type]
                           t.cloneNode(imported),
+                          isStringName,
                         ),
                       ),
                       loc,
@@ -584,7 +598,9 @@ export default function importExportPlugin({
                 } else {
                   state.imports.push({
                     node: withLocation(
-                      importNamedTemplate({
+                      (isStringName
+                        ? importNamedStringTemplate
+                        : importNamedTemplate)({
                         FILE: resolvePath(
                           t.cloneNode(file),
                           state.opts.resolve,
