@@ -306,8 +306,20 @@ function metroImportAll(
 
   const maybeInitializedModule = modules.get(moduleIdReallyIsNumber);
 
-  if (maybeInitializedModule && maybeInitializedModule.importedAll !== EMPTY) {
-    return maybeInitializedModule.importedAll;
+  if (maybeInitializedModule) {
+    if (maybeInitializedModule.importedAll !== EMPTY) {
+      return maybeInitializedModule.importedAll;
+    }
+  } else if (
+    moduleId != null &&
+    !global.nativeRequire &&
+    !moduleDefinersBySegmentID[
+      definingSegmentByModuleID.get(moduleIdReallyIsNumber) ?? 0
+    ]
+  ) {
+    // Nothing can define this module, so throw to the caller, which may be able
+    // to load it and retry, rather than report a fatal error.
+    throw unknownModuleError(moduleIdReallyIsNumber);
   }
 
   const exports: Exports = metroRequire(moduleIdReallyIsNumber);
