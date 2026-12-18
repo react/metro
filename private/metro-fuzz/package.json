@@ -1,0 +1,25 @@
+{
+  "name": "metro-fuzz",
+  "version": "0.0.0",
+  "private": true,
+  "description": "🚇 A fuzzer that holds Metro's incremental builds, caches, watchers and HMR to the output of fresh builds.",
+  "exports": {
+    "./package.json": "./package.json",
+    "./private/*": "./src/*.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git@github.com:react/metro.git"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "metro-babel-register": "0.88.2",
+    "metro-config": "0.88.2"
+  },
+  "devDependencies": {
+    "@babel/parser": "^7.29.9"
+  },
+  "engines": {
+    "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
+  }
+}
