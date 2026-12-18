@@ -675,6 +675,78 @@ describe('constant expressions', () => {
     compare([constantFoldingPlugin], code, code);
   });
 
+  test('keeps a function declared in a block that is used outside the block', () => {
+    // React Native's CommonJS output is not strict, so the function is also
+    // visible outside the block once the block has run (Annex B).
+    const code = `
+      if ('production' === 'production') {
+        function onlyInProd() { return 1; }
+      }
+      module.exports = onlyInProd;
+      function outer() {
+        if (true) {
+          function inner() { return 2; }
+        }
+        return inner();
+      }
+      var assigned;
+      {
+        function assigned() { return 3; }
+      }
+      exports.outer = outer;
+      exports.assigned = assigned;
+    `;
+
+    const expected = `
+      {
+        function onlyInProd() { return 1; }
+      }
+      module.exports = onlyInProd;
+      function outer() {
+        {
+          function inner() { return 2; }
+        }
+        return inner();
+      }
+      var assigned;
+      {
+        function assigned() { return 3; }
+      }
+      exports.outer = outer;
+      exports.assigned = assigned;
+    `;
+
+    compare([constantFoldingPlugin], code, expected);
+  });
+
+  test('still removes an unused function declared in a block', () => {
+    const code = `
+      if (true) {
+        function unused() {}
+      }
+      function f() {
+        {
+          function alsoUnused() {}
+        }
+        var alsoUnusedVar;
+        return 1;
+      }
+      exports.f = f;
+    `;
+
+    const expected = `
+      {}
+      function f() {
+        {}
+        var alsoUnusedVar;
+        return 1;
+      }
+      exports.f = f;
+    `;
+
+    compare([constantFoldingPlugin], code, expected);
+  });
+
   test('does not fold logical expressions on destructured object bindings', () => {
     const code = `
       const O = {flag: false};
