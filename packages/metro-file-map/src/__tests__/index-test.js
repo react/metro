@@ -287,6 +287,7 @@ const assertFileSystemEqual = (fileSystem: FileSystem, fileData: FileData) => {
 const deepNormalize = <T extends unknown>(value: T): T => {
   /* $FlowFixMe[invalid-this-arg] Error exposed after fixing this typing
    * unsoundness in flow */
+  // $FlowFixMe[incompatible-type] any value can be the receiver here
   const stringTag = Object.prototype.toString.call(value);
   switch (stringTag) {
     case '[object Map]':
@@ -1002,7 +1003,9 @@ describe('FileMap', () => {
       DuplicateHasteCandidatesError,
     );
 
-    expect(toPosixMessage(console.warn.mock.calls[0][0])).toMatchSnapshot();
+    expect(
+      toPosixMessage(jest.mocked(console.warn).mock.calls[0][0]),
+    ).toMatchSnapshot();
   });
 
   test('throws on duplicate module ids if "failValidationOnConflicts" is set to true', async () => {
@@ -1654,7 +1657,7 @@ describe('FileMap', () => {
       }),
     );
 
-    expect(console.warn.mock.calls[0][0]).toMatchSnapshot();
+    expect(jest.mocked(console.warn).mock.calls[0][0]).toMatchSnapshot();
   });
 
   test('tries to crawl using node as a fallback when promise fails once', async () => {
@@ -2724,7 +2727,7 @@ describe('FileMap', () => {
             metadata: MOCK_CHANGE_FILE,
           });
           await new Promise((resolve, reject) => {
-            console.error.mockImplementationOnce(() => {
+            jest.mocked(console.error).mockImplementationOnce(() => {
               reject(new Error('should not print error'));
             });
             fileMap.once('change', resolve);
