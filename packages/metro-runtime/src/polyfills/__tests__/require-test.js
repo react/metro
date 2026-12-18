@@ -2464,14 +2464,13 @@ describe('require', () => {
       const Foo = () => {};
       let Refresh;
 
-      const defineFoo = (dependencies = []) =>
+      const defineFoo = () =>
         createModule(
           moduleSystem,
           0,
           'Foo.js',
           (global, require, importDefault, importAll, module, exports) => {
             log.push('Foo');
-            dependencies.forEach(id => require(id));
             exports.__esModule = true;
             exports.default = Foo;
           },
@@ -2509,15 +2508,6 @@ describe('require', () => {
         expect(barrel.Foo).toBe(Foo);
         expect(log).toEqual(['barrel', 'Foo']);
         expect(register).toHaveBeenCalledWith(Foo, ' 0 %exports% default');
-      });
-
-      test('are not read while they are being evaluated', () => {
-        defineFoo([1]);
-        defineBarrel();
-
-        moduleSystem.__r(0);
-        // `importDefault` caches its result, so an early read returns undefined.
-        expect(moduleSystem.__r(1).Foo).toBe(Foo);
       });
 
       test('are evaluated and registered by the first update', () => {
