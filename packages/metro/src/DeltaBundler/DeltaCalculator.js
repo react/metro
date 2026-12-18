@@ -12,6 +12,7 @@
 import type {DeltaResult, Options} from './types';
 import type {ChangeEvent} from 'metro-file-map';
 
+import createIsBeneathAny from '../lib/createIsBeneathAny';
 import {deriveVirtualModulePath} from '../lib/modulePath';
 import {Graph} from './Graph';
 import debugModule from 'debug';
@@ -53,6 +54,8 @@ export default class DeltaCalculator<T> extends EventEmitter {
   _modifiedFiles: Set<string> = new Set();
   _addedFiles: Set<string> = new Set();
   _requiresReset: boolean = false;
+  // Symlinks changed since the last build, by absolute path.
+  #changedSymlinks: Set<string> = new Set();
   readonly #getInvalidatedModules: ?GetInvalidatedModules;
   // What `#getInvalidatedModules` has returned since the last build. These
   // don't go through the file transitions, so an invalidation never undoes a
@@ -101,6 +104,7 @@ export default class DeltaCalculator<T> extends EventEmitter {
     this._deletedFiles = new Set();
     this._addedFiles = new Set();
     this.#invalidatedModules = new Set();
+    this.#changedSymlinks = new Set();
   }
 
   /**
@@ -134,6 +138,8 @@ export default class DeltaCalculator<T> extends EventEmitter {
     this._addedFiles = new Set();
     const requiresReset = this._requiresReset;
     this._requiresReset = false;
+    const changedSymlinks = this.#changedSymlinks;
+    this.#changedSymlinks = new Set();
     const invalidatedModules = this.#invalidatedModules;
     this.#invalidatedModules = new Set();
 
@@ -143,11 +149,21 @@ export default class DeltaCalculator<T> extends EventEmitter {
       }
     };
     // Revisit all files if changes require a graph reset - resolutions may be
-    // invalidated but we don't yet know which. This should be optimized in the
-    // future.
+    // invalidated but we don't know which.
     if (requiresReset) {
       this._graph.dependencies.forEach((_, key) => markModified(key));
       this._graph.entryPoints.forEach(markModified);
+    } else if (changedSymlinks.size > 0) {
+      for (const contextModulePath of this._graph.getContextModulePaths()) {
+        markModified(contextModulePath);
+      }
+      this._graph.entryPoints.forEach(markModified);
+      const isBeneathSymlink = createIsBeneathAny(changedSymlinks);
+      for (const modulePath of this._graph.dependencies.keys()) {
+        if (isBeneathSymlink(modulePath)) {
+          markModified(modulePath);
+        }
+      }
     }
     // Revisit the modules that changes invalidated without naming them, e.g.
     // the importer of `foo` once there is a `foo.ios.js`.
@@ -216,31 +232,38 @@ export default class DeltaCalculator<T> extends EventEmitter {
     return this._graph;
   }
 
-  // A symlink or `package.json` change may change how any dependency resolves,
-  // so it revisits every module, except that `invalidatedModules`, if known,
-  // already names those that a `package.json` change affects.
-  #shouldReset(
+  // A symlink or `package.json` change can change any resolution. Without
+  // `invalidatedModules`, i.e. with incremental resolution off, it revisits
+  // every module.
+  //
+  // With it, `invalidatedModules` names the modules whose resolutions the
+  // change affects. A symlink change also revisits modules that can depend on
+  // the symlink without any resolution recording it:
+  //  - `require.context` modules, which list files following symlinks.
+  //  - Entry points.
+  //  - Modules whose own path goes through the symlink, e.g. a path returned
+  //    by a custom resolver.
+  #markRevisits(
     canonicalPath: string,
+    rootDir: string,
     metadata: {readonly isSymlink: boolean, ...},
     invalidatedModules: ?Iterable<string>,
-  ): boolean {
-    if (metadata.isSymlink) {
-      return true;
-    }
-
+  ): void {
     if (invalidatedModules != null) {
-      return false;
+      if (metadata.isSymlink) {
+        this.#changedSymlinks.add(path.join(rootDir, canonicalPath));
+      }
+      return;
     }
 
     if (
-      this._options.unstable_enablePackageExports &&
-      (canonicalPath === 'package.json' ||
-        canonicalPath.endsWith(path.sep + 'package.json'))
+      metadata.isSymlink ||
+      (this._options.unstable_enablePackageExports &&
+        (canonicalPath === 'package.json' ||
+          canonicalPath.endsWith(path.sep + 'package.json')))
     ) {
-      return true;
+      this._requiresReset = true;
     }
-
-    return false;
   }
 
   // Deleted+added = modified, otherwise added.
@@ -284,25 +307,19 @@ export default class DeltaCalculator<T> extends EventEmitter {
 
     for (const [canonicalPath, metadata] of changes.addedFiles) {
       debug('Handling add: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata, invalidatedModules)) {
-        this._requiresReset = true;
-      }
+      this.#markRevisits(canonicalPath, rootDir, metadata, invalidatedModules);
       this.#markAdded(path.join(rootDir, canonicalPath));
     }
 
     for (const [canonicalPath, metadata] of changes.modifiedFiles) {
       debug('Handling change: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata, invalidatedModules)) {
-        this._requiresReset = true;
-      }
+      this.#markRevisits(canonicalPath, rootDir, metadata, invalidatedModules);
       this.#markModified(path.join(rootDir, canonicalPath));
     }
 
     for (const [canonicalPath, metadata] of changes.removedFiles) {
       debug('Handling delete: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata, invalidatedModules)) {
-        this._requiresReset = true;
-      }
+      this.#markRevisits(canonicalPath, rootDir, metadata, invalidatedModules);
       this.#markDeleted(path.resolve(rootDir, canonicalPath));
     }
 

@@ -55,7 +55,10 @@ describe('watch mode with unstable_incrementalResolution', () => {
       unstable_allowVirtualModules?: boolean,
       unstable_enablePackageExports?: boolean,
     }> = {},
-    {lazy = false}: Readonly<{lazy?: boolean}> = {},
+    {
+      allowRequireContext = false,
+      lazy = false,
+    }: Readonly<{allowRequireContext?: boolean, lazy?: boolean}> = {},
   ) {
     for (const [relativePath, content] of Object.entries(files)) {
       write(relativePath, content);
@@ -69,6 +72,7 @@ describe('watch mode with unstable_incrementalResolution', () => {
       watchFolders: [projectRoot],
       resolver: {...resolverConfig, unstable_incrementalResolution: true},
       serializer: {getPolyfills: (): ReadonlyArray<string> => []},
+      transformer: {unstable_allowRequireContext: allowRequireContext},
     });
     bundler = new IncrementalBundler(config, {watch: true});
     ({revision} = await bundler.initializeGraph(
@@ -213,6 +217,123 @@ module.exports = {
     ]);
     expect(modulePaths(delta.deleted)).toEqual([
       path.join('node_modules', 'Foo', 'index.js'),
+    ]);
+  });
+
+  test('a retargeted symlink revisits only the modules whose resolutions traversed it', async () => {
+    const {origins, resolveRequest} = countingResolver();
+    write('index.js', "require('./a'); module.exports = require('pkg');");
+    write('a.js', "module.exports = require('./b');");
+    write('b.js', "module.exports = 'b';");
+    write('packages/one/index.js', "module.exports = 'one';");
+    write('packages/two/index.js', "module.exports = 'two';");
+    fs.mkdirSync(path.join(projectRoot, 'node_modules'));
+    const link = path.join(projectRoot, 'node_modules', 'pkg');
+    fs.symlinkSync(path.join('..', 'packages', 'one'), link, 'junction');
+    await build({}, 'index.js', {resolveRequest});
+    origins.length = 0;
+
+    const delta = await update([path.join('node_modules', 'pkg')], () => {
+      fs.unlinkSync(link);
+      fs.symlinkSync(path.join('..', 'packages', 'two'), link, 'junction');
+    });
+
+    expect(modulePaths(delta.added.keys())).toEqual([
+      path.join('packages', 'two', 'index.js'),
+    ]);
+    expect(origins).toEqual(['index.js', 'index.js']);
+  });
+
+  test('a retargeted symlink revisits an entry point reached through it', async () => {
+    write('appA/index.js', "module.exports = 'A';");
+    write('appB/index.js', "module.exports = 'B';");
+    const link = path.join(projectRoot, 'app');
+    fs.symlinkSync('appA', link, 'junction');
+    // An entry point with no dependencies, so no resolution traverses the link
+    await build({}, path.join('app', 'index.js'));
+
+    const delta = await update(['app'], () => {
+      fs.unlinkSync(link);
+      fs.symlinkSync('appB', link, 'junction');
+    });
+
+    // Modified, i.e. its output changed
+    expect(modulePaths(delta.modified.keys())).toEqual([
+      path.join('app', 'index.js'),
+    ]);
+  });
+
+  test('a retargeted symlink revisits a module reached through it without a resolution traversing it', async () => {
+    write('index.js', "module.exports = require('./a');");
+    write('a.js', "module.exports = require('pkg');");
+    write('packages/one/index.js', "module.exports = 'one';");
+    write('packages/two/index.js', "module.exports = 'two';");
+    fs.mkdirSync(path.join(projectRoot, 'node_modules'));
+    const link = path.join(projectRoot, 'node_modules', 'pkg');
+    fs.symlinkSync(path.join('..', 'packages', 'one'), link, 'junction');
+    // A path through the symlink, as given, which no lookup records
+    const resolveRequest: CustomResolver = (context, moduleName, platform) =>
+      moduleName === 'pkg'
+        ? {type: 'sourceFile', filePath: path.join(link, 'index.js')}
+        : context.resolveRequest(context, moduleName, platform);
+    await build({}, 'index.js', {resolveRequest});
+
+    const delta = await update([path.join('node_modules', 'pkg')], () => {
+      fs.unlinkSync(link);
+      fs.symlinkSync(path.join('..', 'packages', 'two'), link, 'junction');
+    });
+
+    const modified = delta.modified.get(path.join(link, 'index.js'));
+    expect(modified?.getSource().toString()).toContain("'two'");
+  });
+
+  test('a symlink that replaces a directory revisits the modules whose resolutions missed beneath it', async () => {
+    // The importer isn't the entry point, which every symlink change revisits.
+    await build(
+      {
+        'index.js': "module.exports = require('./src/app');",
+        'src/app.js': "module.exports = require('@s/foo');",
+        'src/node_modules/bar/index.js': "module.exports = 'bar';",
+        'node_modules/@s/foo/index.js': "module.exports = 'hoisted';",
+        'other/@s/foo/index.js': "module.exports = 'linked';",
+      },
+      'index.js',
+    );
+    const nodeModules = path.join(projectRoot, 'src', 'node_modules');
+
+    const delta = await update([path.join('src', 'node_modules')], () => {
+      fs.rmSync(nodeModules, {recursive: true});
+      fs.symlinkSync(path.join('..', 'other'), nodeModules, 'junction');
+    });
+
+    expect(modulePaths(delta.added.keys())).toEqual([
+      path.join('other', '@s', 'foo', 'index.js'),
+    ]);
+  });
+
+  test('a symlink added to a require.context directory adds the files it links', async () => {
+    await build(
+      {
+        'index.js':
+          "module.exports = require.context('./dir', true, /\\.js$/);",
+        'dir/a.js': "module.exports = 'a';",
+        'other/b.js': "module.exports = 'b';",
+      },
+      'index.js',
+      {},
+      {allowRequireContext: true},
+    );
+
+    const delta = await update([path.join('dir', 'linked')], () =>
+      fs.symlinkSync(
+        path.join('..', 'other'),
+        path.join(projectRoot, 'dir', 'linked'),
+        'junction',
+      ),
+    );
+
+    expect(modulePaths(delta.added.keys())).toEqual([
+      path.join('other', 'b.js'),
     ]);
   });
 
