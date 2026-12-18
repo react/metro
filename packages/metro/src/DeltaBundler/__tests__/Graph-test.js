@@ -70,7 +70,7 @@ let mockedDependencyTree: Map<
     Readonly<{
       name: string,
       path: string,
-      data: DependencyDataInput,
+      data: Readonly<{...DependencyDataInput, key: string}>,
     }>,
   >,
 > = new Map();
@@ -435,7 +435,6 @@ beforeEach(async () => {
             asyncType: null,
             isESMImport: false,
             locs: [],
-            // $FlowFixMe[incompatible-type]
             key: dep.data.key,
             ...dep.data,
           },
