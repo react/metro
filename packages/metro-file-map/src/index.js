@@ -17,9 +17,6 @@ import type {
   CacheManagerFactory,
   CacheManagerFactoryOptions,
   CanonicalPath,
-  ChangedFileMetadata,
-  ChangeEvent,
-  ChangeEventClock,
   ChangeEventMetadata,
   Console,
   Crawler,
@@ -41,17 +38,16 @@ import type {
   PerfLogger,
   PerfLoggerFactory,
   ProcessFileFunction,
-  WatcherBackendChangeEvent,
   WatchmanClocks,
 } from './flow-types';
 
 import {DiskCacheManager} from './cache/DiskCacheManager';
 import H from './constants';
+import {ChangeQueue} from './lib/ChangeQueue';
 import checkWatchmanCapabilities from './lib/checkWatchmanCapabilities';
 import {FileProcessor} from './lib/FileProcessor';
 import {FileSystemChangeAggregator} from './lib/FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
-import normalizePathSeparatorsToSystem from './lib/normalizePathSeparatorsToSystem';
 import {RootPathUtils} from './lib/RootPathUtils';
 import TreeFS from './lib/TreeFS';
 import {Watcher} from './Watcher';
@@ -60,7 +56,6 @@ import invariant from 'invariant';
 import EventEmitter from 'node:events';
 import {promises as fsPromises} from 'node:fs';
 import * as path from 'node:path';
-import {performance} from 'node:perf_hooks';
 
 const debug = debugModule('Metro:FileMap');
 
@@ -139,19 +134,6 @@ type IndexedPlugin = Readonly<{
   plugin: FileMapPlugin<any, any, unknown>,
   dataIdx: ?number,
 }>;
-type InternalEnqueuedEvent = Readonly<
-  | {
-      clock: ?ChangeEventClock,
-      relativeFilePath: string,
-      metadata: FileMetadata,
-      type: 'touch',
-    }
-  | {
-      clock: ?ChangeEventClock,
-      relativeFilePath: string,
-      type: 'delete',
-    },
->;
 
 export {DiskCacheManager} from './cache/DiskCacheManager';
 export {NoopCacheManager} from './cache/NoopCacheManager';
@@ -188,8 +170,6 @@ export type {
 // would cause a change to the cache data structure and/or content (for a given
 // filesystem state and build parameters).
 const CACHE_BREAKER = '16';
-
-const CHANGE_INTERVAL = 30;
 
 const NODE_MODULES = path.sep + 'node_modules' + path.sep;
 const VCS_DIRECTORIES = /[/\\]\.(git|hg)[/\\]/.source;
@@ -284,11 +264,9 @@ export default class FileMap extends EventEmitter {
   #buildPromise: ?Promise<BuildResult>;
   readonly #cacheManager: CacheManager;
   #canUseWatchmanPromise: Promise<boolean>;
-  #changeID: number;
-  // Serializes changes to the built file system: watcher events and roots
-  // added by `addRoot`.
-  #changeQueue: Promise<null | void> = Promise.resolve();
-  #changeInterval: ?ReturnType<typeof setInterval>;
+  // Applies watcher events, and roots added by `addRoot`, to the built file
+  // system.
+  #changeQueue: ?ChangeQueue;
   readonly #console: Console;
   readonly #crawlerAbortController: AbortController;
   readonly #fileProcessor: FileProcessor;
@@ -302,9 +280,6 @@ export default class FileMap extends EventEmitter {
   // Roots added by `addRoot` whose files have been applied to the file system.
   readonly #mappedDynamicRoots: Set<string> = new Set();
   #fileSystem: ?TreeFS;
-  // Applies and emits watcher events waiting on the change interval. Set in
-  // watch mode.
-  #flushPendingChanges: ?() => void;
   readonly #plugins: ReadonlyArray<IndexedPlugin>;
   readonly #startupPerfLogger: ?PerfLogger;
   #watcher: ?Watcher;
@@ -429,7 +404,6 @@ export default class FileMap extends EventEmitter {
     }));
     this.#startupPerfLogger?.point('constructor_end');
     this.#crawlerAbortController = new AbortController();
-    this.#changeID = 0;
   }
 
   build(): Promise<BuildResult> {
@@ -438,9 +412,12 @@ export default class FileMap extends EventEmitter {
       this.#buildPromise = (async () => {
         // Creating and preparing the watcher doesn't depend on the cache, so
         // it runs while the cache is read.
-        const [initialData] = await Promise.all([
+        const [initialData, watcher] = await Promise.all([
           this.#options.resetCache !== true ? this.read() : null,
-          this.#createWatcher().then(watcher => watcher.prepareCrawl()),
+          this.#createWatcher().then(async createdWatcher => {
+            await createdWatcher.prepareCrawl();
+            return createdWatcher;
+          }),
         ]);
         if (!initialData) {
           debug('Not using a cache');
@@ -489,7 +466,7 @@ export default class FileMap extends EventEmitter {
         // crawling to build a diff of current state vs cached. `fileSystem`
         // is not mutated during either operation.
         const [fileDelta] = await Promise.all([
-          this.#buildFileDelta({
+          this.#buildFileDelta(watcher, {
             clocks: initialData?.clocks ?? new Map(),
             fileSystem,
           }),
@@ -608,7 +585,13 @@ export default class FileMap extends EventEmitter {
         );
         debug('Finished mapping files (%d changes).', changeSize);
 
-        await this.#watch(fileSystem, watchmanClocks, plugins);
+        const changeQueue = this.#createChangeQueue(
+          watcher,
+          fileSystem,
+          watchmanClocks,
+        );
+        this.#changeQueue = changeQueue;
+        await this.#watch(watcher, changeQueue, watchmanClocks);
         this.#fileSystem = fileSystem;
         return {fileSystem};
       })();
@@ -695,53 +678,30 @@ export default class FileMap extends EventEmitter {
   }
 
   async #crawlAndWatchRoot(absoluteRoot: string): Promise<void> {
+    const changeQueue = this.#changeQueue;
     const watcher = this.#watcher;
     const fileSystem = this.#fileSystem;
     invariant(
-      watcher != null && fileSystem != null,
-      'Expected build() to have set #watcher and #fileSystem',
+      changeQueue != null && watcher != null && fileSystem != null,
+      'Expected build() to have set #changeQueue, #watcher and #fileSystem',
     );
     // Watch before crawling, so that a change made during the crawl is still
     // reported.
     await watcher.watchRoot(absoluteRoot);
-
-    const crawled = this.#changeQueue.then(async () => {
-      const abortSignal = this.#crawlerAbortController.signal;
-      // end() may have been called while this waited, or during the crawl or
-      // while applying it.
-      abortSignal.throwIfAborted();
-      // Apply pending watcher events first, so that the crawl is compared with
-      // the current file system.
-      this.#flushPendingChanges?.();
-      const crawlResult = await watcher.recrawl(
-        this.#pathUtils.absoluteToNormal(absoluteRoot),
-        fileSystem,
-      );
-      abortSignal.throwIfAborted();
-      const {changeAggregator, pluginChanges} = await this.#applyFileDelta(
-        fileSystem,
-        this.#plugins,
-        crawlResult,
-      );
-      abortSignal.throwIfAborted();
-      this.#mappedDynamicRoots.add(absoluteRoot);
-      fileSystem.setRoots([
-        ...this.#options.roots,
-        ...this.#mappedDynamicRoots,
-      ]);
-      if (changeAggregator.getSize() === 0) {
-        return;
-      }
-      const changeEvent: ChangeEvent = {
-        changes: changeAggregator.getMappedView(toPublicMetadata),
-        logger: null,
-        pluginChanges,
-        rootDir: this.#options.rootDir,
-      };
-      this.emit('change', changeEvent);
-    });
-    this.#changeQueue = crawled.catch(() => {});
-    await crawled;
+    await changeQueue.applyDelta(
+      () =>
+        watcher.recrawl(
+          this.#pathUtils.absoluteToNormal(absoluteRoot),
+          fileSystem,
+        ),
+      () => {
+        this.#mappedDynamicRoots.add(absoluteRoot);
+        fileSystem.setRoots([
+          ...this.#options.roots,
+          ...this.#mappedDynamicRoots,
+        ]);
+      },
+    );
   }
 
   /**
@@ -820,11 +780,10 @@ export default class FileMap extends EventEmitter {
    * 2. crawl the file system.
    */
   async #buildFileDelta(
+    watcher: Watcher,
     previousState: CrawlerOptions['previousState'],
   ): Promise<CrawlResult> {
     this.#startupPerfLogger?.point('buildFileDelta_start');
-    const watcher = this.#watcher;
-    invariant(watcher != null, 'Expected #createWatcher() to have been called');
     const result = await watcher.crawl(previousState);
     this.#startupPerfLogger?.point('buildFileDelta_end');
     return result;
@@ -1016,13 +975,50 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('persist_end');
   }
 
+  #createChangeQueue(
+    watcher: Watcher,
+    fileSystem: TreeFS,
+    clocks: WatchmanClocks,
+  ): ChangeQueue {
+    return new ChangeQueue({
+      abortSignal: this.#crawlerAbortController.signal,
+      applyFileDelta: delta =>
+        this.#applyFileDelta(fileSystem, this.#plugins, delta),
+      buildParameters: this.#options,
+      clocks,
+      fileSystem,
+      onChange: changeEvent => {
+        this.emit('change', changeEvent);
+      },
+      onError: error => {
+        this.#console.error(
+          // $FlowFixMe[incompatible-type]
+          `metro-file-map: watch error:\n  ${error.stack}\n`,
+        );
+      },
+      perfLoggerFactory: this.#options.perfLoggerFactory,
+      processFile: async (normalPath, fileMetadata) => {
+        if (fileMetadata[H.SYMLINK] === 1) {
+          await this.#maybeReadLink(normalPath, fileMetadata);
+        } else {
+          this.#fileProcessor.processRegularFile(normalPath, fileMetadata, {
+            computeSha1: this.#options.computeSha1,
+            maybeReturnContent: false,
+          });
+        }
+      },
+      recrawl: subpath => watcher.recrawl(subpath, fileSystem),
+      updatePlugins: changeAggregator => this.#updatePlugins(changeAggregator),
+    });
+  }
+
   /**
    * Watch mode
    */
   async #watch(
-    fileSystem: MutableFileSystem,
+    watcher: Watcher,
+    changeQueue: ChangeQueue,
     clocks: WatchmanClocks,
-    plugins: ReadonlyArray<IndexedPlugin>,
   ): Promise<void> {
     this.#startupPerfLogger?.point('watch_start');
     if (!this.#options.watch) {
@@ -1030,297 +1026,21 @@ export default class FileMap extends EventEmitter {
       return;
     }
 
-    const abortSignal = this.#crawlerAbortController.signal;
-    const additionalBasenameSet = new Set(this.#options.additionalBasenames);
-    const isIncludedFile = (filePath: string) =>
-      this.#options.extensions.some(ext => filePath.endsWith(ext)) ||
-      additionalBasenameSet.has(path.basename(filePath));
-    const additionalFileSet = new Set(this.#options.additionalFiles);
-
-    let nextEmit: ?{
-      events: Array<InternalEnqueuedEvent>,
-      firstEventTimestamp: number,
-      firstEnqueuedTimestamp: number,
-      // The last of `events` for each path.
-      latestEvents: Map<string, InternalEnqueuedEvent>,
-    } = null;
-
-    const emitChange = () => {
-      if (nextEmit == null) {
-        // Nothing to emit
-        return;
-      }
-      const {events, firstEventTimestamp, firstEnqueuedTimestamp} = nextEmit;
-
-      const changeAggregator = new FileSystemChangeAggregator();
-
-      // Process a sequence of events. Note that preserving ordering is
-      // important here - a file may be both removed and added in the same
-      // batch.
-      // `changeAggregator` flattens this over time into the net change from
-      // this sequence.
-      for (const event of events) {
-        const {relativeFilePath, clock} = event;
-        if (event.type === 'delete') {
-          fileSystem.remove(relativeFilePath, changeAggregator);
-        } else {
-          fileSystem.addOrModify(
-            relativeFilePath,
-            event.metadata,
-            changeAggregator,
-          );
-        }
-        this.#updateClock(clocks, clock);
-      }
-
-      const changeSize = changeAggregator.getSize();
-
-      if (changeSize === 0) {
-        // We had events, but they've exactly cancelled each other out, reset
-        // so that timers are correct for the next change.
-        nextEmit = null;
-        return;
-      }
-
-      const _netChange = changeAggregator.getView();
-      const pluginChanges = this.#updatePlugins(changeAggregator);
-
-      const changesWithMetadata =
-        changeAggregator.getMappedView(toPublicMetadata);
-
-      const hmrPerfLogger = this.#options.perfLoggerFactory?.('HMR', {
-        key: this.#getNextChangeID(),
-      });
-      if (hmrPerfLogger != null) {
-        hmrPerfLogger.start({timestamp: firstEventTimestamp});
-        hmrPerfLogger.point('waitingForChangeInterval_start', {
-          timestamp: firstEnqueuedTimestamp,
-        });
-        hmrPerfLogger.point('waitingForChangeInterval_end');
-        hmrPerfLogger.annotate({int: {changeSize}});
-        hmrPerfLogger.point('fileChange_start');
-      }
-      const changeEvent: ChangeEvent = {
-        changes: changesWithMetadata,
-        logger: hmrPerfLogger,
-        pluginChanges,
-        rootDir: this.#options.rootDir,
-      };
-      this.emit('change', changeEvent);
-      nextEmit = null;
-    };
-
-    const onChange = (change: WatcherBackendChangeEvent) => {
-      const absoluteFilePath = path.join(
-        change.root,
-        normalizePathSeparatorsToSystem(change.relativePath),
-      );
-
-      // Recrawl events bypass normal filtering - they trigger a full subdirectory scan
-      if (
-        change.event !== 'recrawl' &&
-        change.metadata &&
-        // Ignore all directory events
-        (change.metadata.type === 'd' ||
-          // Ignore regular files the map does not include
-          (change.metadata.type === 'f' &&
-            !isIncludedFile(change.relativePath) &&
-            !additionalFileSet.has(absoluteFilePath)) ||
-          // Don't emit events relating to symlinks if enableSymlinks: false
-          (!this.#options.enableSymlinks && change.metadata?.type === 'l'))
-      ) {
-        return;
-      }
-
-      // Ignore files (including symlinks) whose path matches ignorePattern
-      // (we don't ignore node_modules in watch mode)
-      if (this.#options.ignorePattern.test(absoluteFilePath)) {
-        return;
-      }
-
-      const relativeFilePath =
-        this.#pathUtils.absoluteToNormal(absoluteFilePath);
-
-      const onChangeStartTime = performance.timeOrigin + performance.now();
-
-      const enqueueEvent = (event: InternalEnqueuedEvent) => {
-        nextEmit ??= {
-          events: [],
-          firstEnqueuedTimestamp: performance.timeOrigin + performance.now(),
-          firstEventTimestamp: onChangeStartTime,
-          latestEvents: new Map(),
-        };
-        const {events, latestEvents} = nextEmit;
-        events.push(event);
-        latestEvents.set(event.relativeFilePath, event);
-      };
-
-      this.#changeQueue = this.#changeQueue
-        .then(async () => {
-          // Ignore an event that repeats the last one for the same file. An
-          // earlier match may have been undone since, e.g. by a deletion.
-          const latestEvent = nextEmit?.latestEvents.get(relativeFilePath);
-          if (
-            latestEvent != null &&
-            latestEvent.type === change.event &&
-            (latestEvent.type === 'delete' ||
-              (latestEvent.metadata[H.MTIME] != null &&
-                latestEvent.metadata[H.MTIME] ===
-                  change.metadata?.modifiedTime))
-          ) {
-            return null;
-          }
-
-          // If the file was added or modified,
-          // parse it and update the file map.
-          if (change.event === 'touch') {
-            invariant(
-              change.metadata.size != null,
-              'since the file exists or changed, it should have known size',
-            );
-            const fileMetadata: FileMetadata = [
-              change.metadata.modifiedTime,
-              change.metadata.size,
-              0,
-              null,
-              change.metadata.type === 'l' ? 1 : 0,
-            ];
-
-            try {
-              if (change.metadata.type === 'l') {
-                await this.#maybeReadLink(relativeFilePath, fileMetadata);
-              } else {
-                await this.#fileProcessor.processRegularFile(
-                  relativeFilePath,
-                  fileMetadata,
-                  {
-                    computeSha1: this.#options.computeSha1,
-                    maybeReturnContent: false,
-                  },
-                );
-              }
-              enqueueEvent({
-                clock: change.clock,
-                relativeFilePath,
-                metadata: fileMetadata,
-                type: change.event,
-              });
-            } catch (e) {
-              if (!['ENOENT', 'EACCES'].includes(e.code)) {
-                throw e;
-              }
-              // Treat a file we can't read as missing, as at startup. A
-              // missing (ENOENT) file will also be reported deleted by the
-              // watcher, but an unreadable (EACCES) one will not, and keeping
-              // its existing entry would leave stale metadata (e.g. its old
-              // SHA-1) in the map. Removing a file the map doesn't have is a
-              // no-op.
-              enqueueEvent({
-                clock: change.clock,
-                relativeFilePath,
-                type: 'delete',
-              });
-            }
-          } else if (change.event === 'delete') {
-            enqueueEvent({
-              clock: change.clock,
-              relativeFilePath,
-              type: 'delete',
-            });
-          } else if (change.event === 'recrawl') {
-            // end() may have been called while this waited, or during the crawl
-            // or while applying it.
-            abortSignal.throwIfAborted();
-            // Recrawl event: flush pending changes and re-crawl the directory
-            emitChange();
-
-            // The relativePath is relative to the watcher root (change.root),
-            // but we need a path relative to rootDir for the recrawl.
-            const absoluteDirPath = path.join(
-              change.root,
-              normalizePathSeparatorsToSystem(change.relativePath),
-            );
-            const subpath = this.#pathUtils.absoluteToNormal(absoluteDirPath);
-
-            // Crawl the specific subdirectory
-            const watcher = this.#watcher;
-            invariant(watcher != null, 'Watcher must be initialized');
-            const crawlResult = await watcher.recrawl(subpath, fileSystem);
-            abortSignal.throwIfAborted();
-
-            // Reuse the same batch processing logic as build()
-            const {
-              changeAggregator: recrawlChangeAggregator,
-              pluginChanges: recrawlPluginChanges,
-            } = await this.#applyFileDelta(
-              fileSystem,
-              this.#plugins,
-              crawlResult,
-            );
-            abortSignal.throwIfAborted();
-
-            // Update clock if provided
-            this.#updateClock(clocks, change.clock);
-
-            // Skip emit if no changes after processing
-            if (recrawlChangeAggregator.getSize() === 0) {
-              return null;
-            }
-
-            // Emit changes directly
-            const changesWithMetadata =
-              recrawlChangeAggregator.getMappedView(toPublicMetadata);
-
-            const changeEvent: ChangeEvent = {
-              changes: changesWithMetadata,
-              logger: null,
-              pluginChanges: recrawlPluginChanges,
-              rootDir: this.#options.rootDir,
-            };
-            this.emit('change', changeEvent);
-          } else {
-            throw new Error(
-              `metro-file-map: Unrecognized event type from watcher: ${change.event}`,
-            );
-          }
-          return null;
-        })
-        .catch((error: Error) => {
-          if (abortSignal.aborted) {
-            return;
-          }
-          this.#console.error(
-            // $FlowFixMe[incompatible-type]
-            `metro-file-map: watch error:\n  ${error.stack}\n`,
-          );
-        });
-    };
-
-    invariant(
-      this.#watcher != null,
-      'Expected #watcher to have been initialised by build()',
-    );
-    await this.#watcher.watch(onChange, clocks);
+    await watcher.watch(change => changeQueue.addWatcherEvent(change), clocks);
 
     // end() may have been called during the build. It can't clear an interval
     // set after it.
-    if (abortSignal.aborted) {
+    if (this.#crawlerAbortController.signal.aborted) {
       return;
     }
-    this.#flushPendingChanges = emitChange;
-    this.#changeInterval = setInterval(emitChange, CHANGE_INTERVAL);
+    changeQueue.start();
 
     if (this.#options.healthCheck.enabled) {
       const performHealthCheck = () => {
-        if (!this.#watcher) {
-          return;
-        }
         // $FlowFixMe[unused-promise]
-        this.#watcher
-          .checkHealth(this.#options.healthCheck.timeout)
-          .then(result => {
-            this.emit('healthCheck', result);
-          });
+        watcher.checkHealth(this.#options.healthCheck.timeout).then(result => {
+          this.emit('healthCheck', result);
+        });
       };
       performHealthCheck();
       this.#healthCheckInterval = setInterval(
@@ -1331,16 +1051,7 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('watch_end');
   }
 
-  #stopChangePolling(): void {
-    if (this.#changeInterval != null) {
-      clearInterval(this.#changeInterval);
-    }
-    this.#changeInterval = null;
-    this.#flushPendingChanges = null;
-  }
-
   async end(): Promise<void> {
-    this.#stopChangePolling();
     if (this.#healthCheckInterval) {
       clearInterval(this.#healthCheckInterval);
     }
@@ -1384,31 +1095,8 @@ export default class FileMap extends EventEmitter {
     return this.#canUseWatchmanPromise;
   }
 
-  #getNextChangeID(): number {
-    if (this.#changeID >= Number.MAX_SAFE_INTEGER) {
-      this.#changeID = 0;
-    }
-    return ++this.#changeID;
-  }
-
-  #updateClock(clocks: WatchmanClocks, newClock?: ?ChangeEventClock): void {
-    if (newClock == null) {
-      return;
-    }
-    const [absoluteWatchRoot, clockSpec] = newClock;
-    const relativeFsRoot = this.#pathUtils.absoluteToNormal(absoluteWatchRoot);
-    clocks.set(normalizePathSeparatorsToPosix(relativeFsRoot), clockSpec);
-  }
-
   static H: HType = H;
 }
-
-const toPublicMetadata = (
-  metadata: Readonly<FileMetadata>,
-): ChangedFileMetadata => ({
-  isSymlink: metadata[H.SYMLINK] !== 0,
-  modifiedTime: metadata[H.MTIME] ?? null,
-});
 
 // TODO: Replace with it.map() from Node 22+
 const mapIterable: <T, S>(
