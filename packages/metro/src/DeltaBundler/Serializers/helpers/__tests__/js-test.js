@@ -434,6 +434,25 @@ describe('wrapModule() with inlined module ids', () => {
     );
   });
 
+  test('passes empty paths when the only async dependency is unresolved', () => {
+    const {data} = nullthrows(myModule.dependencies.get('bar'));
+    myModule.dependencies.set('bar', {
+      data: {...data, data: {...data.data, asyncType: 'async'}},
+    });
+    expect(
+      wrapModule(myModule, {
+        ...baseInlineOptions,
+        includeAsyncPaths: true,
+        sourceUrl: 'http://localhost/Main.bundle',
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(
+      `__d(function(g,r,i,a,m,e,${NAME}){r(${'null'.padEnd(
+        ref(0).length,
+      )});r(${'1'.padEnd(ref(1).length)})},0,{"paths":{}});`,
+    );
+  });
+
   test('does not inline when the flag is off, even with a reserved name', () => {
     expect(
       wrapModule(myModule, {
