@@ -103,6 +103,17 @@ function parent2() {
     `);
   });
 
+  test('visits children in the order of their visitor keys', () => {
+    const ast = getAst('x ? () => a : () => b;');
+    expect(generateFunctionMap(ast).mappings).toBe('AAA,IC,OD,GC,OD');
+  });
+
+  test('visits a node repeated in one list once, as Babel does', () => {
+    const ast = getAst('function a() {} function b() {}');
+    ast.program.body.push(ast.program.body[0]);
+    expect(generateFunctionMap(ast).mappings).toBe('AAA,eC,CC');
+  });
+
   test('two consecutive functions', () => {
     const ast = getAst('function a(){}function b(){}');
 
@@ -1866,16 +1877,12 @@ function parent2() {
     });
   });
 
-  /* We used to have a workaround and full set of tests for
-    https://github.com/babel/babel/issues/6437
-    Using `@babel/traverse` outside of a transform context
-    polluted the cache in such a way as to break subsequent transformation
-    of the same AST, manifesting as "Cannot read properties of undefined
-    (reading 'addHelper')". Since `@babel/traverse@7.29.0`, this is fixed by
-    https://github.com/babel/babel/pull/17672.
-
-    This test is preserved just to ensure that this bug doesn't come back - as
-    it has before in Babel updates.
+  /* Generating a function map once traversed the AST with `@babel/traverse`,
+    which polluted Babel's cache outside of a transform context and broke a
+    later transformation of the same AST
+    (https://github.com/babel/babel/issues/6437), manifesting as "Cannot read
+    properties of undefined (reading 'addHelper')". This checks that
+    generating a function map still leaves the AST fit for a later transform.
  */
   test('regression test for @babel/traverse bug (babel#6437)', () => {
     // A minimal(?) Babel transformation that requires a `hub`, modelled on
