@@ -1041,6 +1041,8 @@ export default class FileMap extends EventEmitter {
       events: Array<InternalEnqueuedEvent>,
       firstEventTimestamp: number,
       firstEnqueuedTimestamp: number,
+      // The last of `events` for each path.
+      latestEvents: Map<string, InternalEnqueuedEvent>,
     } = null;
 
     const emitChange = () => {
@@ -1146,26 +1148,25 @@ export default class FileMap extends EventEmitter {
           events: [],
           firstEnqueuedTimestamp: performance.timeOrigin + performance.now(),
           firstEventTimestamp: onChangeStartTime,
+          latestEvents: new Map(),
         };
-        nextEmit.events.push(event);
+        const {events, latestEvents} = nextEmit;
+        events.push(event);
+        latestEvents.set(event.relativeFilePath, event);
       };
 
       this.#changeQueue = this.#changeQueue
         .then(async () => {
-          // If we get duplicate events for the same file, ignore them.
+          // Ignore an event that repeats the last one for the same file. An
+          // earlier match may have been undone since, e.g. by a deletion.
+          const latestEvent = nextEmit?.latestEvents.get(relativeFilePath);
           if (
-            nextEmit != null &&
-            nextEmit.events.find(
-              event =>
-                event.type === change.event &&
-                event.relativeFilePath === relativeFilePath &&
-                ((!event.metadata && !change.metadata) ||
-                  (event.metadata &&
-                    change.metadata &&
-                    event.metadata[H.MTIME] != null &&
-                    change.metadata.modifiedTime != null &&
-                    event.metadata[H.MTIME] === change.metadata.modifiedTime)),
-            )
+            latestEvent != null &&
+            latestEvent.type === change.event &&
+            (latestEvent.type === 'delete' ||
+              (latestEvent.metadata[H.MTIME] != null &&
+                latestEvent.metadata[H.MTIME] ===
+                  change.metadata?.modifiedTime))
           ) {
             return null;
           }
