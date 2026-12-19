@@ -68,7 +68,10 @@ export type Options = Readonly<{
   // each module whose output has `unstable_liveDefaultImportCallName` (see
   // `inlineESModuleDefaultImports`), and Hermes caches the first result of
   // each `require`. So this must return false for a module with
-  // `unstable_mayReplaceRequiredExports` in its output.
+  // `unstable_mayReplaceRequiredExports` in its output, unless that is
+  // `'during-its-requires'`, and the module and every module that it depends
+  // on, however indirectly, have `unstable_loadRunsOnlyRequires` and none of
+  // those depends on it.
   unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after

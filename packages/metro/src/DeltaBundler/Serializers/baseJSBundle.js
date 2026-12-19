@@ -18,8 +18,51 @@ import type {
 import type {Bundle} from 'metro-runtime/src/modules/types';
 
 import getAppendScripts from '../../lib/getAppendScripts';
+import {isResolvedDependency} from '../../lib/isResolvedDependency';
 import {getJsOutput, isJsModule} from './helpers/js';
 import processModules from './helpers/processModules';
+
+/**
+ * Returns whether loading a module runs nothing but the top level of that
+ * module and of the modules that it depends on, however indirectly, and none
+ * of those depends on it. No other module then requires the module while it
+ * is loading, under the assumption that `unstable_loadRunsOnlyRequires`
+ * makes.
+ *
+ * Stops at the first module that may run other code, which for most modules
+ * is the first.
+ */
+function loadsWithoutBeingRequired(
+  graph: ReadOnlyGraph<>,
+  path: string,
+): boolean {
+  const seen = new Set<string>();
+  // Grows as the loop finds modules to visit.
+  const queue = [path];
+  for (const next of queue) {
+    const module = graph.dependencies.get(next);
+    if (
+      module == null ||
+      !isJsModule(module) ||
+      getJsOutput(module).data.unstable_loadRunsOnlyRequires !== true
+    ) {
+      return false;
+    }
+    for (const dependency of module.dependencies.values()) {
+      if (!isResolvedDependency(dependency)) {
+        continue;
+      }
+      if (dependency.absolutePath === path) {
+        return false;
+      }
+      if (!seen.has(dependency.absolutePath)) {
+        seen.add(dependency.absolutePath);
+        queue.push(dependency.absolutePath);
+      }
+    }
+  }
+  return true;
+}
 
 export default function baseJSBundle(
   entryPoint: string,
@@ -30,6 +73,10 @@ export default function baseJSBundle(
   for (const module of graph.dependencies.values()) {
     options.createModuleId(module.path);
   }
+
+  // For each ES module that may only replace exports that were required
+  // during its requires: whether it loads without being required.
+  const replacesExportsBeforeRequired = new Map<string, boolean>();
 
   const processModulesOptions = {
     filter: options.processModuleFilter,
@@ -49,10 +96,19 @@ export default function baseJSBundle(
         return false;
       }
       const {data} = getJsOutput(dependency);
-      return (
-        data.isESModule === true &&
-        data.unstable_mayReplaceRequiredExports !== true
-      );
+      if (data.isESModule !== true) {
+        return false;
+      }
+      if (data.unstable_mayReplaceRequiredExports !== 'during-its-requires') {
+        return data.unstable_mayReplaceRequiredExports == null;
+      }
+      let replacesExportsFirst =
+        replacesExportsBeforeRequired.get(absolutePath);
+      if (replacesExportsFirst == null) {
+        replacesExportsFirst = loadsWithoutBeingRequired(graph, absolutePath);
+        replacesExportsBeforeRequired.set(absolutePath, replacesExportsFirst);
+      }
+      return replacesExportsFirst;
     },
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
   };

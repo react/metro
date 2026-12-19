@@ -280,6 +280,53 @@ test.each([
   },
 );
 
+test('with unstable_liveBindings, requires an ES module that replaces its exports after it requires modules that run no other code', async () => {
+  const {code} = await build('import-export-default/mixed-requires-index.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  expect(code.match(PADDED_REQUIRE)).toHaveLength(1);
+  expect(execBundleWithCachedRequires(code).read()).toBe('helper');
+});
+
+test('with unstable_liveBindings, keeps the helper for an ES module that replaces its exports after it requires a module that makes a call', async () => {
+  const {code} = await build(
+    'import-export-default/mixed-requires-call-index.js',
+    {
+      cachedRequires: true,
+      dev: false,
+      inlineRequires: true,
+      liveBindings: true,
+      minify: false,
+    },
+  );
+
+  // The hook ran while ./mixed-requires-call was loading, when a `require`
+  // in ./mixed-requires-call-reader caches the exports that are then replaced.
+  expect(execBundleWithCachedRequires(code).readAll()).toEqual([
+    'helper',
+    'function',
+  ]);
+  expect(code.match(PADDED_REQUIRE)).toBe(null);
+});
+
+test('with unstable_liveBindings, keeps the helper for an ES module with a function that replaces its exports', async () => {
+  const {code} = await build('import-export-default/mixed-function-index.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  expect(execBundleWithCachedRequires(code).read()).toBe('second');
+  expect(code.match(PADDED_REQUIRE)).toBe(null);
+});
+
 test('with unstable_liveBindings, keeps the helper where require may be a local binding', async () => {
   const {code} = await build('import-export-default/shadowed-require.js', {
     cachedRequires: true,
