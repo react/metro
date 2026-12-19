@@ -972,6 +972,34 @@ describe('with live bindings', () => {
       ].join('\n'),
     );
   });
+
+  test('crawls the scope of a module with no imports or exports no more than without live bindings', () => {
+    const {Scope} = require('@babel/traverse');
+    const crawl = jest.spyOn(Scope.prototype, 'crawl');
+    const countCrawls = (code: string, options: {...}) => {
+      crawl.mockClear();
+      transformToAst([importExportPlugin], code, options);
+      return crawl.mock.calls.length;
+    };
+    try {
+      const commonJS = `
+        const a = require('a');
+        module.exports = function b() { return a; };
+      `;
+      expect(countCrawls(commonJS, liveOpts)).toBe(countCrawls(commonJS, opts));
+      // An export is placed with the module's scope.
+      for (const esModule of [
+        'export const a = 1;',
+        'export default function a() {}',
+      ]) {
+        expect(countCrawls(esModule, liveOpts)).toBeGreaterThan(
+          countCrawls(esModule, opts),
+        );
+      }
+    } finally {
+      crawl.mockRestore();
+    }
+  });
 });
 
 function showTransformedDeps(code: string) {

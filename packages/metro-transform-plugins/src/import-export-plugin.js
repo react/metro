@@ -654,10 +654,14 @@ export default function importExportPlugin({
           });
 
           // `export *` overwrites the exports that are defined before it runs,
-          // so a module with one exports at the end.
+          // so a module with one exports at the end. A module with no export
+          // to place has no need for its scope.
           if (
             state.opts.liveBindings === true &&
-            state.exportAll.length === 0
+            state.exportAll.length === 0 &&
+            (state.exportNamed.length > 0 ||
+              state.exportDefault.length > 0 ||
+              state.deferredExports.length > 0)
           ) {
             // Imports and moved declarations aren't in the scope yet.
             path.scope.crawl();
