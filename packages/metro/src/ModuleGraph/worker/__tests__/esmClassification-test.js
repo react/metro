@@ -12,6 +12,7 @@
 import {
   canDefineESModuleInterop,
   definesESModuleInterop,
+  mayReplaceRequiredExports,
 } from '../esmClassification';
 import {parse} from '@babel/parser';
 
@@ -333,5 +334,89 @@ describe('canDefineESModuleInterop', () => {
     test('when the exports object is returned from the module scope', () => {
       expect(canDefine('someRegistry.register(module.exports);')).toBe(true);
     });
+  });
+});
+
+describe('mayReplaceRequiredExports', () => {
+  const MARKED =
+    'function f() {} module.exports = f, module.exports.__esModule = true;';
+
+  test('accepts a module that never assigns to module.exports', () => {
+    expect(
+      mayReplaceRequiredExports(
+        ast('exports.a = 1; g(); module.exports.b = 2;'),
+      ),
+    ).toBe(false);
+  });
+
+  // The shape of the helpers in `@babel/runtime/helpers/`.
+  test('accepts a function that the module exports in place of its exports', () => {
+    expect(
+      mayReplaceRequiredExports(
+        ast(
+          `function f(e) { return e && e.__esModule ? e : {default: e}; }
+           module.exports = f, module.exports.__esModule = true, module.exports["default"] = module.exports;`,
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  test.each([
+    [';'],
+    ['var a = 1, b;'],
+    ["var a = 'a', b = true, c = null, d = undefined;"],
+    ['var a = function () { g(); }, b = () => g();'],
+    ["var a = exports, b = module.exports, c = exports.a, d = exports['a'];"],
+    ['var a; a = f;'],
+    ['exports.a = f; module.exports[0] = f;'],
+    ['var a = (f, 1);'],
+    ['var a = f ? f : 1;'],
+    ['var a = f || 1;'],
+    ['var a = !f, b = void 0, c = typeof f;'],
+    ["var a = {a: f, 'b': 1};"],
+    ['var a = [f, , 1];'],
+    ["Object.defineProperty(exports, '__esModule', {value: true});"],
+  ])('accepts a module that also runs `%s`', code => {
+    expect(mayReplaceRequiredExports(ast(`${code} ${MARKED}`))).toBe(false);
+  });
+
+  test.each([
+    ['a call', 'g();'],
+    ['a require', "var g = require('./g');"],
+    ['a read of a global', 'var a = g;'],
+    [
+      'a read of a parameter of another function',
+      'function h(g) {} var a = g;',
+    ],
+    ['a read of a property', 'var a = f.a;'],
+    ['a write to a property', 'f.a = 1;'],
+    ['a write to a global', 'g = 1;'],
+    ['a compound assignment', 'var a = 1; a += f;'],
+    ['a computed export', 'exports[f] = 1;'],
+    ['a global in a sequence', 'var a = (f, g);'],
+    ['a global as a condition', 'var a = g ? 1 : 2;'],
+    ['a global as a consequent', 'var a = f ? g : 2;'],
+    ['a global as an alternate', 'var a = f ? 1 : g;'],
+    ['a global on the left of a logical expression', 'var a = g || 1;'],
+    ['a global on the right of a logical expression', 'var a = f || g;'],
+    ['a negation of a global', 'var a = !g;'],
+    ['a numeric negation', 'var a = -f;'],
+    ['a global in an object', 'var a = {a: g};'],
+    ['a global in an array', 'var a = [g];'],
+    ['a spread', 'var a = {...f};'],
+    ['a computed key', 'var a = {[f]: 1};'],
+    ['a destructuring', 'var {a} = f;'],
+    ['a class', 'class A extends f {}'],
+  ])('rejects %s', (_, code) => {
+    expect(mayReplaceRequiredExports(ast(`${code} ${MARKED}`))).toBe(true);
+    expect(mayReplaceRequiredExports(ast(`${MARKED} ${code}`))).toBe(true);
+  });
+
+  test.each([
+    ['a function declaration', `function g() { ${MARKED} }`],
+    ['a function in an expression', `exports.g = [() => { ${MARKED} }];`],
+  ])('rejects an assignment to module.exports in %s', (_, code) => {
+    expect(mayReplaceRequiredExports(ast(`${MARKED} ${code}`))).toBe(true);
+    expect(mayReplaceRequiredExports(ast(code))).toBe(true);
   });
 });

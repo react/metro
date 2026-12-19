@@ -16,7 +16,11 @@ import CountingSet from '../../../../lib/CountingSet';
 import parseBundleOptionsFromBundleRequestUrl from '../../../../lib/parseBundleOptionsFromBundleRequestUrl';
 import {MODULE_ID_PLACEHOLDER} from '../../../../lib/reservedString';
 import {wrapJson} from '../../../../ModuleGraph/worker/JsFileWrapping';
-import {inlineModuleIdReferences, wrapModule} from '../js';
+import {
+  inlineESModuleDefaultImports,
+  inlineModuleIdReferences,
+  wrapModule,
+} from '../js';
 import {wrap as raw} from 'jest-snapshot-serializer-raw';
 import createModuleIdFactory from 'metro-config/private/defaults/createModuleIdFactory';
 import nullthrows from 'nullthrows';
@@ -573,5 +577,129 @@ describe('inlineModuleIdReferences()', () => {
         ignoreMissingDependencyMapReference: true,
       }),
     ).toBe(code);
+  });
+});
+
+describe('inlineESModuleDefaultImports()', () => {
+  const IMPORT = '_$$_IMPORT_DEFAULT';
+  const REQUIRE = 'require           ';
+  const inline = (code: string) =>
+    inlineESModuleDefaultImports(
+      code,
+      IMPORT,
+      '_$$_DEPMAP',
+      index => index === 0,
+    );
+
+  test('rewrites the imports of ES modules, keeping each token in place', () => {
+    const code = (first: string) =>
+      `f(${first}(_$$_DEPMAP[0]).default,${IMPORT}(_$$_DEPMAP[1]),${first} ( _$$_DEPMAP[ 0 ] ))`;
+    expect(inline(code(IMPORT))).toBe(code(REQUIRE));
+  });
+
+  test.each([
+    ['a call with another argument', `${IMPORT}(_$$_DEPMAP[0],"m")`],
+    ['a call with another object', `${IMPORT}(other[0])`],
+  ])('leaves %s alone', (_, call) => {
+    expect(inline(call)).toBe(call);
+  });
+});
+
+describe('wrapModule() with default imports of ES modules', () => {
+  const NAME = '_$$_DEPMAP';
+  const HEADER = `__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, ${NAME}, _$$_LINK_EXPORTS) {`;
+  const CODE = `${HEADER}f(_$$_IMPORT_DEFAULT(${NAME}[0]).default, _$$_IMPORT_DEFAULT(${NAME}[1]).default)});`;
+  const id = (moduleId: ?number) =>
+    String(moduleId).padEnd(`${NAME}[0]`.length);
+  const baseOptions = {
+    dependencyMapReservedName: NAME,
+    dev: false,
+    includeAsyncPaths: false,
+    projectRoot: p('/root'),
+    serverRoot: p('/root'),
+    sourceUrl: null,
+    unstable_inlineDependencyMap: true,
+    unstable_isKnownESModule: (absolutePath: string) =>
+      absolutePath === p('/bar.js'),
+  };
+
+  const moduleWithCalls = (unstable_liveDefaultImportCallName?: string) => ({
+    ...myModule,
+    output: [
+      {
+        data: {
+          code: CODE,
+          lineCount: 1,
+          map: [],
+          unstable_liveDefaultImportCallName,
+        },
+        type: 'js/module',
+      },
+    ],
+  });
+
+  test('requires the dependencies known to be ES modules by literal module ID', () => {
+    expect(
+      wrapModule(moduleWithCalls('_$$_IMPORT_DEFAULT'), {
+        ...baseOptions,
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(
+      `${HEADER}f(require           (${id(1)}).default, _$$_IMPORT_DEFAULT(${id(2)}).default)},0);`,
+    );
+  });
+
+  test.each([
+    [
+      'without inlined module IDs',
+      {unstable_inlineDependencyMap: false},
+      CODE.slice(0, -2) + ',0,[1,2]);',
+    ],
+    [
+      'without unstable_isKnownESModule',
+      {unstable_isKnownESModule: undefined},
+      `${HEADER}f(_$$_IMPORT_DEFAULT(${id(1)}).default, _$$_IMPORT_DEFAULT(${id(2)}).default)},0);`,
+    ],
+  ])('keeps the helper %s', (_, options, expected) => {
+    expect(
+      wrapModule(moduleWithCalls('_$$_IMPORT_DEFAULT'), {
+        ...baseOptions,
+        ...options,
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(expected);
+  });
+
+  test('keeps the helper for a dependency that is not resolved', () => {
+    const module = moduleWithCalls('_$$_IMPORT_DEFAULT');
+    expect(
+      wrapModule(
+        {
+          ...module,
+          dependencies: new Map([
+            ['bar', {data: nullthrows(module.dependencies.get('bar')).data}],
+            ['baz', nullthrows(module.dependencies.get('baz'))],
+          ]),
+        },
+        {
+          ...baseOptions,
+          createModuleId: createModuleIdFactory(),
+          unstable_isKnownESModule: () => true,
+        },
+      ),
+    ).toBe(
+      `${HEADER}f(_$$_IMPORT_DEFAULT(${id(null)}).default, require           (${id(1)}).default)},0);`,
+    );
+  });
+
+  test('keeps the helper when the transformer names no call', () => {
+    expect(
+      wrapModule(moduleWithCalls(), {
+        ...baseOptions,
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(
+      `${HEADER}f(_$$_IMPORT_DEFAULT(${id(1)}).default, _$$_IMPORT_DEFAULT(${id(2)}).default)},0);`,
+    );
   });
 });
