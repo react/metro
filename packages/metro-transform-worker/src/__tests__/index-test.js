@@ -603,6 +603,40 @@ test('tells module IR analyzers about unstable_liveBindings', async () => {
 });
 
 test.each([
+  ['defers a re-export with inline requires', true, [], true],
+  ['evaluates a re-export in place without inline requires', false, [], false],
+  [
+    'evaluates a re-export from a non-inlined require in place',
+    true,
+    ['./m'],
+    false,
+  ],
+])(
+  '%s, with unstable_liveBindings',
+  async (_, inlineRequires, nonInlinedRequires, isLazy) => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      'local/file.js',
+      Buffer.from('export {a, b as c} from "./m";', 'utf8'),
+      {
+        ...baseTransformOptions,
+        experimentalImportSupport: true,
+        inlineRequires,
+        nonInlinedRequires,
+        unstable_liveBindings: true,
+      },
+    );
+
+    expect(result.output[0].data.code).toContain(
+      isLazy
+        ? '_$$_LINK_EXPORTS(_dependencyMap[0], ["a", "c"], exports, ["a", "b"], "./m");'
+        : '_$$_LINK_EXPORTS(_dependencyMap[0], exports, ["a", "c"], ["a", "b"], "./m");',
+    );
+  },
+);
+
+test.each([
   [
     'an ES module',
     'export default 42;',

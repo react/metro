@@ -24,6 +24,11 @@ type Types = Babel['types'];
 export type PluginOptions = Readonly<{
   ignoredRequires?: ReadonlyArray<string>,
   inlineableCalls?: ReadonlyArray<string>,
+  // The name of the function that the import-export plugin calls to re-export
+  // with live bindings (its `linkExports` option). When set, the module that a
+  // re-export is from is evaluated when a re-exported name is first read,
+  // rather than where that call is.
+  linkExports?: string,
   nonMemoizedModules?: ReadonlyArray<string>,
   memoizeCalls?: boolean,
 }>;
@@ -66,6 +71,15 @@ export type State = {
  * With `memoizeCalls`, destructured properties share one memoized module.
  * Destructuring with defaults, rest elements, nesting or computed keys is not
  * inlined.
+ *
+ * With `linkExports`, the named re-exports that the import-export plugin
+ * emits for live bindings are deferred in the same way. A call that re-exports
+ * names from a module, where it runs:
+ *     linkExports('foo', exports, ['a', 'c'], ['a', 'b']);
+ *
+ * Will be transformed into the form that requires 'foo' when `a` or `c` is
+ * first read, in which the names come before the exports:
+ *     linkExports('foo', ['a', 'c'], exports, ['a', 'b']);
  */
 export default ({types: t, traverse}: Babel): PluginObj<State> => ({
   name: 'inline-requires',
@@ -77,6 +91,7 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
         const inlineableCalls = new Set(['require']);
         const nonMemoizedModules = new Set<string>();
         let memoizeCalls = false;
+        let linkExports: ?string = null;
         const opts = state.opts;
 
         if (opts != null) {
@@ -86,6 +101,7 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
             nonMemoizedModules.add(name),
           );
           memoizeCalls = opts.memoizeCalls ?? false;
+          linkExports = opts.linkExports;
         }
 
         const programNode = path.scope.block;
@@ -226,6 +242,15 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
         path.traverse<State>(
           {
             CallExpression(path, state) {
+              if (
+                linkExports != null &&
+                isDeferrableReexport(path, linkExports, state)
+              ) {
+                const args = path.node.arguments;
+                args.splice(1, 2, args[2], args[1]);
+                return;
+              }
+
               const destructuring = parseInlineableDestructuring(path, state);
               if (destructuring != null) {
                 inlineDestructuredRequire(destructuring, state);
@@ -591,18 +616,44 @@ function parseInlineableDestructuring(
   };
 }
 
+// Matches a top-level `linkExports('m', exports, ['a'])`, optionally with a
+// second list of names, where a require of 'm' may be inlined.
+function isDeferrableReexport(
+  path: NodePath<CallExpression>,
+  linkExports: string,
+  state: State,
+): boolean {
+  const {callee, arguments: args} = path.node;
+  return (
+    callee.type === 'Identifier' &&
+    callee.name === linkExports &&
+    path.parentPath?.parent.type === 'Program' &&
+    args.length >= 3 &&
+    args[1].type === 'Identifier' &&
+    getInlineableModuleName(path, state) != null
+  );
+}
+
 function getInlineableModule(
   path: NodePath<CallExpression>,
   state: State,
 ): ?{moduleName: string, requireFnName: string} {
-  const node = path.node;
-  const isInlineable =
-    node.type === 'CallExpression' &&
-    node.callee.type === 'Identifier' &&
-    state.inlineableCalls.has(node.callee.name) &&
-    node['arguments'].length >= 1;
+  const callee = path.node.callee;
+  if (callee.type !== 'Identifier' || !state.inlineableCalls.has(callee.name)) {
+    return null;
+  }
+  const moduleName = getInlineableModuleName(path, state);
+  return moduleName == null ? null : {moduleName, requireFnName: callee.name};
+}
 
-  if (!isInlineable) {
+// The module that a call to an identifier takes as its first argument, if a
+// require of it may be inlined at the call.
+function getInlineableModuleName(
+  path: NodePath<CallExpression>,
+  state: State,
+): ?string {
+  const node = path.node;
+  if (node['arguments'].length < 1) {
     return null;
   }
 
@@ -645,7 +696,7 @@ function getInlineableModule(
     moduleName.startsWith('@babel/runtime/') ||
     isRequireInScope
     ? null
-    : {moduleName, requireFnName: fnName};
+    : moduleName;
 }
 
 // A call that has already been inlined has no `loc`, but carries the location of
