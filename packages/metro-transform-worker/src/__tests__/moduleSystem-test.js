@@ -68,7 +68,7 @@ async function transformModuleSystem(
 const SNAPSHOT_FACTORY_CALL =
   'factory(global, metroRequire, metroImportDefault, metroImportAll, moduleObject, moduleObject.exports, dependencyMap);';
 const LIVE_FACTORY_CALL =
-  'factory(global, metroRequire, metroImportLive, metroImportAll, moduleObject, moduleObject.exports, dependencyMap);';
+  'factory(global, metroRequire, metroImportLive, metroImportAll, moduleObject, moduleObject.exports, dependencyMap, metroLinkExports);';
 
 describe.each([[true], [false]])('with dev: %s', dev => {
   test.each([[false], [undefined]])(

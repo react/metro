@@ -14,6 +14,7 @@
 import type {PluginObj} from '@babel/core';
 import type {NodePath} from '@babel/traverse';
 import type {
+  CallExpression,
   ExportAllDeclaration,
   ExportDefaultDeclaration,
   ExportNamedDeclaration,
@@ -37,15 +38,13 @@ import nullthrows from 'nullthrows';
 export type Options = Readonly<{
   importDefault: string,
   importAll: string,
-  // Give imports and exports ES module live bindings.
-  liveBindings?: boolean,
+  // Give imports and exports ES module live bindings. The name of the function
+  // that the module system passes to a module with live bindings, to re-export
+  // from another module.
+  linkExports?: string,
   resolve: boolean,
   out?: {isESModule: boolean, ...},
 }>;
-
-// How to read an import of the module, and the statement that declares what
-// it reads from.
-type ImportRead = {declaration: Statement, read: () => Expression};
 
 type State = {
   exportAll: Array<{file: string, loc: ?SourceLocation, ...}>,
@@ -57,6 +56,9 @@ type State = {
     ...
   }>,
   imports: Array<{node: Statement}>,
+  // Names that are exported where another module is imported, which happens
+  // with live bindings.
+  reexported: Array<string>,
   deferredExports: Array<Statement>,
   importDefault: Node,
   importAll: Node,
@@ -71,14 +73,6 @@ type State = {
  */
 const importTemplate = template.statement(`
   var LOCAL = IMPORT(FILE);
-`);
-
-/**
- * With live bindings, "importDefault(...)" returns an object to read the
- * default export from.
- */
-const importDefaultLiveTemplate = template.statement(`
-  var LOCAL = IMPORT(FILE).default;
 `);
 
 /**
@@ -106,23 +100,6 @@ const exportAllTemplate = template.statements(`
 
   for (var KEY in REQUIRED) {
     if (KEY === "default" || KEY === "__esModule") continue;
-    exports[KEY] = REQUIRED[KEY];
-  }
-`);
-
-/**
- * With live bindings, the module's own exports may already be defined, and
- * take precedence.
- */
-const exportAllLiveTemplate = template.statements(`
-  var REQUIRED = require(FILE);
-
-  for (var KEY in REQUIRED) {
-    if (
-      KEY === "default" ||
-      KEY === "__esModule" ||
-      Object.prototype.hasOwnProperty.call(exports, KEY)
-    ) continue;
     exports[KEY] = REQUIRED[KEY];
   }
 `);
@@ -236,7 +213,7 @@ export default function importExportPlugin({
     // With live bindings, `importDefault` returns an object to read the default
     // export from.
     return callee === 'require' ||
-      (callee === importDefault && state.opts.liveBindings === true)
+      (callee === importDefault && state.opts.linkExports != null)
       ? t.memberExpression(call, t.identifier(nullthrows(name)))
       : call;
   }
@@ -290,6 +267,61 @@ export default function importExportPlugin({
     path.remove();
   }
 
+  /** Calls a runtime function with 'm' followed by the given arguments. */
+  function callWithModule(
+    callee: string,
+    source: StringLiteral,
+    state: State,
+    ...args: Array<Expression>
+  ): CallExpression {
+    return t.callExpression(t.identifier(callee), [
+      resolvePath(t.cloneNode(source), state.opts.resolve),
+      ...args,
+    ]);
+  }
+
+  /** Every export of a local binding, a default export as `default`. */
+  function getLocalExports(
+    state: State,
+  ): Array<{local: string, remote: string, loc: ?SourceLocation, ...}> {
+    return [
+      ...state.exportNamed,
+      ...state.exportDefault.map(e => ({...e, remote: 'default'})),
+    ];
+  }
+
+  /**
+   * Has the runtime export from 'm' the `names` given as pairs of the exported
+   * name and the name 'm' exports, or with no `names` all that `export *`
+   * does. The runtime copies an export that can no longer change, and
+   * otherwise forwards to 'm', so that the export always reflects its binding
+   * in 'm'.
+   */
+  function createReexport(
+    source: StringLiteral,
+    names: ?ReadonlyArray<[string, string]>,
+    loc: ?SourceLocation,
+    state: State,
+    linkExports: string,
+  ): Statement {
+    const args: Array<Expression> = [t.identifier('exports')];
+    if (names != null) {
+      const toArray = (index: 0 | 1) =>
+        t.arrayExpression(names.map(name => t.stringLiteral(name[index])));
+      args.push(toArray(0));
+      if (names.some(([exported, imported]) => exported !== imported)) {
+        args.push(toArray(1));
+      }
+      names.forEach(([exported]) => state.reexported.push(exported));
+    }
+    return withLocation(
+      t.expressionStatement(
+        callWithModule(linkExports, source, state, ...args),
+      ),
+      loc,
+    );
+  }
+
   return {
     visitor: {
       ExportAllDeclaration(
@@ -304,16 +336,21 @@ export default function importExportPlugin({
           loc,
         });
 
-        withLocation(
-          (state.opts.liveBindings === true
-            ? exportAllLiveTemplate
-            : exportAllTemplate)({
-            FILE: resolvePath(t.cloneNode(file), state.opts.resolve),
-            REQUIRED: path.scope.generateUidIdentifier(file.value),
-            KEY: path.scope.generateUidIdentifier('key'),
-          }),
-          loc,
-        ).forEach(node => state.imports.push({node}));
+        const linkExports = state.opts.linkExports;
+        if (linkExports != null) {
+          state.imports.push({
+            node: createReexport(file, null, loc, state, linkExports),
+          });
+        } else {
+          withLocation(
+            exportAllTemplate({
+              FILE: resolvePath(t.cloneNode(file), state.opts.resolve),
+              REQUIRED: path.scope.generateUidIdentifier(file.value),
+              KEY: path.scope.generateUidIdentifier('key'),
+            }),
+            loc,
+          ).forEach(node => state.imports.push({node}));
+        }
 
         path.remove();
       },
@@ -360,6 +397,7 @@ export default function importExportPlugin({
 
         const declaration = path.node.declaration;
         const loc = path.node.loc;
+        const linkExports = state.opts.linkExports;
 
         if (declaration) {
           if (isVariableDeclaration(declaration)) {
@@ -383,6 +421,7 @@ export default function importExportPlugin({
 
         const specifiers = path.node.specifiers;
         if (specifiers) {
+          const reexports: Array<[string, string]> = [];
           specifiers.forEach(s => {
             const remote = s.exported;
 
@@ -408,6 +447,23 @@ export default function importExportPlugin({
 
             if (s.type === 'ExportNamespaceSpecifier') {
               const source = nullthrows(path.node.source);
+              if (linkExports != null) {
+                state.imports.push({
+                  node: withLocation(
+                    exportTemplate({
+                      LOCAL: callWithModule(
+                        state.opts.importAll,
+                        source,
+                        state,
+                      ),
+                      REMOTE: t.cloneNode(remote),
+                    }),
+                    loc,
+                  ),
+                });
+                state.reexported.push(remote.name);
+                return;
+              }
               const temp = path.scope.generateUidIdentifier(remote.name);
 
               state.imports.push({
@@ -431,7 +487,10 @@ export default function importExportPlugin({
 
             const local = s.local;
 
-            if (path.node.source) {
+            if (path.node.source && linkExports != null) {
+              // $FlowFixMe[incompatible-use] Not refined to `ExportSpecifier`, the one kind left here
+              reexports.push([remote.name, local.name]);
+            } else if (path.node.source) {
               // $FlowFixMe[incompatible-use]
               const temp = path.scope.generateUidIdentifier(local.name);
 
@@ -439,9 +498,7 @@ export default function importExportPlugin({
               if (local.name === 'default') {
                 state.imports.push({
                   node: withLocation(
-                    (state.opts.liveBindings === true
-                      ? importDefaultLiveTemplate
-                      : importTemplate)({
+                    importTemplate({
                       IMPORT: t.cloneNode(state.importDefault),
                       FILE: resolvePath(
                         t.cloneNode(nullthrows(path.node.source)),
@@ -509,6 +566,17 @@ export default function importExportPlugin({
               }
             }
           });
+          if (linkExports != null && reexports.length > 0) {
+            state.imports.push({
+              node: createReexport(
+                nullthrows(path.node.source),
+                reexports,
+                loc,
+                state,
+                linkExports,
+              ),
+            });
+          }
         }
 
         path.remove();
@@ -519,7 +587,7 @@ export default function importExportPlugin({
           return;
         }
 
-        if (state.opts.liveBindings === true) {
+        if (state.opts.linkExports != null) {
           // Lowered on exit, in this position among the imports, once every
           // use of the imported bindings is known.
           state.imports.push({node: path.node});
@@ -660,6 +728,7 @@ export default function importExportPlugin({
           state.exportNamed = [];
 
           state.imports = [];
+          state.reexported = [];
           state.deferredExports = [];
           state.importAll = t.identifier(state.opts.importAll);
           state.importDefault = t.identifier(state.opts.importDefault);
@@ -690,8 +759,9 @@ export default function importExportPlugin({
 
         exit(path: NodePath<Program>, state: State): void {
           const body = path.node.body;
+          const linkExports = state.opts.linkExports;
 
-          if (state.opts.liveBindings === true) {
+          if (linkExports != null) {
             // Import declarations are still in place. Move them to the top, in
             // order, with the statements that visitors generated, so that the
             // scope includes the names those statements declare.
@@ -703,7 +773,8 @@ export default function importExportPlugin({
               ...body.filter(statement => !imports.has(statement)),
             );
             path.scope.crawl();
-            exportWhereDefined(path, state, lowerImports(path, state));
+            lowerImports(path, state, linkExports);
+            exportWhereDefined(path, state);
           } else {
             // state.imports = [node1, node2, node3, ...nodeN]
             state.imports.reverse().forEach((e: {node: Statement}) => {
@@ -717,6 +788,7 @@ export default function importExportPlugin({
             state.exportDefault.length ||
             state.exportAll.length ||
             state.exportNamed.length ||
+            state.reexported.length ||
             state.deferredExports.length
           ) {
             body.unshift(esModuleExportTemplate());
@@ -771,16 +843,23 @@ export default function importExportPlugin({
    * for live bindings to a function that returns an ES module's exports, and a
    * CommonJS module's exports as `default`. Each import declaration declares
    * one variable for its named imports and one for its default import.
+   *
+   * An imported binding that the module exports is re-exported from the
+   * module it's imported from, where the import declaration is.
    */
   function lowerImports(
     path: NodePath<Program>,
     state: State,
-  ): Map<string, ImportRead> {
-    const {importAll, importDefault, resolve} = state.opts;
-    const exportedLocals = new Set(
-      [...state.exportNamed, ...state.exportDefault].map(e => e.local),
-    );
-    const reads = new Map<string, ImportRead>();
+    linkExports: string,
+  ): void {
+    const {importAll, importDefault} = state.opts;
+    const exportedAs = new Map<string, Array<string>>();
+    getLocalExports(state).forEach(({local, remote}) => {
+      const remotes = exportedAs.get(local) ?? [];
+      remotes.push(remote);
+      exportedAs.set(local, remotes);
+    });
+    const reexportedLocals = new Set<string>();
     const lowered = new Map<Node, Array<Statement>>();
 
     for (const {node} of state.imports) {
@@ -789,38 +868,30 @@ export default function importExportPlugin({
       }
       const {source, specifiers, loc} = node;
       const declarations: Array<Statement> = [];
-      const declare = (id: Identifier, init: Expression): Statement => {
-        const declaration = withLocation(
-          t.variableDeclaration('var', [t.variableDeclarator(id, init)]),
-          loc,
+      const reexports: Array<[string, string]> = [];
+      const declare = (id: Identifier, init: Expression): void => {
+        declarations.push(
+          withLocation(
+            t.variableDeclaration('var', [t.variableDeclarator(id, init)]),
+            loc,
+          ),
         );
-        declarations.push(declaration);
-        return declaration;
       };
       const call = (callee: string, ...args: Array<Expression>) =>
-        t.callExpression(t.identifier(callee), [
-          resolvePath(t.cloneNode(source), resolve),
-          ...args,
-        ]);
-      const holders = new Map<
-        string,
-        {id: Identifier, declaration: Statement},
-      >();
-      const holderFor = (imported: string) => {
+        callWithModule(callee, source, state, ...args);
+      const holders = new Map<string, Identifier>();
+      const holderFor = (imported: string): Identifier => {
         const kind = imported === 'default' ? 'default' : 'named';
-        let holder = holders.get(kind);
-        if (holder == null) {
-          const id = path.scope.generateUidIdentifierBasedOnNode(source);
-          holder = {
-            id,
-            declaration: declare(
-              t.cloneNode(id),
-              kind === 'default' ? call(importDefault) : call('require'),
-            ),
-          };
-          holders.set(kind, holder);
+        let id = holders.get(kind);
+        if (id == null) {
+          id = path.scope.generateUidIdentifierBasedOnNode(source);
+          declare(
+            t.cloneNode(id),
+            kind === 'default' ? call(importDefault) : call('require'),
+          );
+          holders.set(kind, id);
         }
-        return holder;
+        return id;
       };
 
       for (const specifier of specifiers) {
@@ -835,16 +906,20 @@ export default function importExportPlugin({
             `Cannot assign to the import "${local}"`,
           );
         }
-        if (binding.referencePaths.length === 0 && !exportedLocals.has(local)) {
-          continue;
-        }
         const imported =
           specifier.type === 'ImportDefaultSpecifier'
             ? 'default'
             : specifier.imported.type === 'StringLiteral'
               ? specifier.imported.value
               : specifier.imported.name;
-        const {id, declaration} = holderFor(imported);
+        exportedAs.get(local)?.forEach(remote => {
+          reexports.push([remote, imported]);
+          reexportedLocals.add(local);
+        });
+        if (binding.referencePaths.length === 0) {
+          continue;
+        }
+        const id = holderFor(imported);
         const read = () =>
           // $FlowFixMe[extra-arg] Babel's types omit `reserved`, which allows `default`
           t.isValidIdentifier(imported, false)
@@ -854,13 +929,16 @@ export default function importExportPlugin({
                 t.stringLiteral(imported),
                 true,
               );
-        reads.set(local, {declaration, read});
         binding.referencePaths.forEach(reference =>
           replaceImportReference(reference, read, id.name, imported),
         );
       }
 
-      if (declarations.length === 0) {
+      if (reexports.length > 0) {
+        declarations.push(
+          createReexport(source, reexports, loc, state, linkExports),
+        );
+      } else if (declarations.length === 0) {
         if (specifiers.length > 0) {
           // Unused, so that inline requires can remove it, as it does a
           // snapshot import's.
@@ -883,7 +961,12 @@ export default function importExportPlugin({
       body.length,
       ...body.flatMap(statement => lowered.get(statement) ?? [statement]),
     );
-    return reads;
+    state.exportNamed = state.exportNamed.filter(
+      e => !reexportedLocals.has(e.local),
+    );
+    state.exportDefault = state.exportDefault.filter(
+      e => !reexportedLocals.has(e.local),
+    );
   }
 
   function replaceImportReference(
@@ -922,12 +1005,12 @@ export default function importExportPlugin({
    * other declarations straight after they run. A binding that is ever
    * reassigned is exported through an accessor instead, as is an `export defer`
    * declaration, and those are defined before any import is evaluated.
+   *
+   * `export *` must not define a name that the module exports explicitly, so
+   * a module with one first declares the names that aren't yet defined when
+   * it runs.
    */
-  function exportWhereDefined(
-    path: NodePath<Program>,
-    state: State,
-    importReads: Map<string, ImportRead>,
-  ): void {
+  function exportWhereDefined(path: NodePath<Program>, state: State): void {
     const body = path.node.body;
     const declarations = new Map<string, Statement>();
     for (const statement of body) {
@@ -939,30 +1022,27 @@ export default function importExportPlugin({
     const hoisted: Array<Statement> = [];
     const afterStatement = new Map<Node, Array<Statement>>();
     const atEnd: Array<Statement> = [];
-    [
-      ...state.exportNamed,
-      ...state.exportDefault.map(e => ({...e, remote: 'default'})),
-    ].forEach(({local, remote, loc}) => {
-      const importRead = importReads.get(local);
-      if (
-        importRead == null &&
-        (path.scope.getBinding(local)?.constantViolations.length ?? 0) > 0
-      ) {
+    const definedLater: Array<string> = [...state.reexported];
+    getLocalExports(state).forEach(({local, remote, loc}) => {
+      if ((path.scope.getBinding(local)?.constantViolations.length ?? 0) > 0) {
         exportDeferred(remote, t.identifier(local), loc, state);
         return;
       }
       const assignment = withLocation(
         exportTemplate({
-          LOCAL: importRead?.read() ?? t.identifier(local),
+          LOCAL: t.identifier(local),
           REMOTE: t.identifier(remote),
         }),
         loc,
       );
-      const declaration = importRead?.declaration ?? declarations.get(local);
+      const declaration = declarations.get(local);
+      if (declaration?.type === 'FunctionDeclaration') {
+        hoisted.push(assignment);
+        return;
+      }
+      definedLater.push(remote);
       if (declaration == null) {
         atEnd.push(assignment);
-      } else if (declaration.type === 'FunctionDeclaration') {
-        hoisted.push(assignment);
       } else {
         const assignments = afterStatement.get(declaration) ?? [];
         assignments.push(assignment);
@@ -970,9 +1050,27 @@ export default function importExportPlugin({
       }
     });
 
+    const declared: Array<Statement> = [];
+    if (state.exportAll.length > 0 && definedLater.length > 0) {
+      declared.push(
+        t.expressionStatement(
+          definedLater.reduce<Expression>(
+            (value, name) =>
+              t.assignmentExpression(
+                '=',
+                t.memberExpression(t.identifier('exports'), t.identifier(name)),
+                value,
+              ),
+            t.unaryExpression('void', t.numericLiteral(0)),
+          ),
+        ),
+      );
+    }
+
     body.splice(
       0,
       body.length,
+      ...declared,
       ...state.deferredExports,
       ...hoisted,
       ...body.flatMap(statement => [

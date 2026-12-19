@@ -29,7 +29,9 @@ export type IRFile = Readonly<{
   sourceCode: string,
   globalPrefix: string,
   // Whether the module was transformed with `unstable_liveBindings`, in which
-  // `importDefault(dep)` returns an object to read the default export from.
+  // `importDefault(dep)` returns an object to read the default export from,
+  // and the factory's last parameter is the function that re-exports from a
+  // dependency.
   liveBindings: boolean,
 }>;
 
@@ -100,6 +102,7 @@ export default function visitDependencyUses(
     importDefaultParamBinding,
     importAllParamBinding,
     depMapParamBinding,
+    linkExportsParamBinding,
   } = bindModuleIRElements(file);
   // With live bindings, `importDefault(dep)` returns an object to read the
   // default export from, rather than the default export.
@@ -149,6 +152,17 @@ export default function visitDependencyUses(
     }
     for (const {path: referencePath} of walkReferences(req.exprPath)) {
       visitOther(referencePath, dep);
+    }
+  }
+  for (const path of linkExportsParamBinding?.referencePaths ?? []) {
+    const req = bindRequireCallElements(path, {depMapParamBinding});
+    if (!req) {
+      visitNonAnalyzableRequire(path);
+      continue;
+    }
+    const dep = file.dependencies[req.depIndex];
+    if (dependencyFilter == null || dependencyFilter(dep)) {
+      visitOther(req.exprPath, dep);
     }
   }
 }
@@ -268,12 +282,14 @@ function bindModuleIRElements(file: IRFile): Readonly<{
   importDefaultParamBinding: Binding,
   importAllParamBinding: Binding,
   depMapParamBinding: ?Binding,
+  linkExportsParamBinding: ?Binding,
 }> {
   let maybeState: ?{
     requireParamPath: NodePath<Identifier>,
     importDefaultParamPath: NodePath<Identifier>,
     importAllParamPath: NodePath<Identifier>,
     depMapParamPath?: NodePath<Identifier>,
+    linkExportsParamPath?: NodePath<Identifier>,
   };
   traverseFile(
     file,
@@ -339,10 +355,25 @@ function bindModuleIRElements(file: IRFile): Readonly<{
           'Invalid Metro module IR',
         );
 
-        invariant(allParamPaths.length >= 5, 'Invalid Metro module IR');
-        const depMapParamPath = allParamPaths[allParamPaths.length - 1];
+        // With live bindings, the last parameter is the function that
+        // re-exports from a dependency, which follows the dependency map.
+        const trailingParams = file.liveBindings ? 2 : 1;
+        invariant(
+          allParamPaths.length >= 4 + trailingParams,
+          'Invalid Metro module IR',
+        );
+        const depMapParamPath =
+          allParamPaths[allParamPaths.length - trailingParams];
         invariant(
           depMapParamPath.node.type === 'Identifier',
+          'Invalid Metro module IR',
+        );
+        const linkExportsParamPath = file.liveBindings
+          ? allParamPaths[allParamPaths.length - 1]
+          : undefined;
+        invariant(
+          linkExportsParamPath == null ||
+            linkExportsParamPath.node.type === 'Identifier',
           'Invalid Metro module IR',
         );
 
@@ -355,6 +386,8 @@ function bindModuleIRElements(file: IRFile): Readonly<{
           importAllParamPath,
           // $FlowFixMe[incompatible-type] narrowed to Identifier above
           depMapParamPath,
+          // $FlowFixMe[incompatible-type] narrowed to Identifier above
+          linkExportsParamPath,
         };
 
         path.skip();
@@ -391,6 +424,11 @@ function bindModuleIRElements(file: IRFile): Readonly<{
     get depMapParamBinding(): ?Binding {
       return state.depMapParamPath?.scope.getBinding(
         state.depMapParamPath.node.name,
+      );
+    },
+    get linkExportsParamBinding(): ?Binding {
+      return state.linkExportsParamPath?.scope.getBinding(
+        state.linkExportsParamPath.node.name,
       );
     },
   };

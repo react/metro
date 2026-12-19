@@ -330,7 +330,8 @@ async function transformJS(
   // we need to parse the module source code to get their AST.
   let ast = file.ast ?? babylon.parse(file.code, {sourceType: 'unambiguous'});
 
-  const {importDefault, importAll} = generateImportNames(ast);
+  const {importDefault, importAll, linkExports} = generateImportNames(ast);
+  const liveBindings = options.unstable_liveBindings === true;
 
   // Add "use strict" if the file was parsed as a module, and the directive did
   // not exist yet.
@@ -354,7 +355,7 @@ async function transformJS(
       {
         importAll,
         importDefault,
-        liveBindings: options.unstable_liveBindings === true,
+        linkExports: liveBindings ? linkExports : undefined,
         resolve: false,
       } as ImportExportPluginOptions,
     ]);
@@ -383,10 +384,7 @@ async function transformJS(
       isWrapped: false,
       // Only scripts, i.e. the module system, are built for one mode or the
       // other.
-      liveBindings:
-        file.type === 'js/script'
-          ? options.unstable_liveBindings === true
-          : undefined,
+      liveBindings: file.type === 'js/script' ? liveBindings : undefined,
       // $FlowFixMe[incompatible-type] expects a string if inlinePlatform
       platform: options.platform,
     } as InlinePluginOptions,
@@ -465,6 +463,7 @@ async function transformJS(
         ),
         inlineableCalls: [importDefault, importAll],
         keepRequireNames: options.dev,
+        linkExports,
         unstable_allowRequireContext: config.unstable_allowRequireContext,
         unstable_isESMImportAtSource:
           importDeclarationLocs != null
@@ -498,6 +497,7 @@ async function transformJS(
         dependencyMapName,
         config.globalPrefix,
         {
+          linkExportsName: liveBindings ? linkExports : undefined,
           unstable_useStaticHermesModuleFactory: Boolean(
             options.customTransformOptions
               ?.unstable_staticHermesOptimizedRequire,
@@ -514,7 +514,7 @@ async function transformJS(
           dependencies,
           sourceCode: file.code,
           globalPrefix: config.globalPrefix,
-          liveBindings: options.unstable_liveBindings === true,
+          liveBindings,
         })
       : null;
 
