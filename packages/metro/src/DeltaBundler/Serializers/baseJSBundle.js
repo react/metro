@@ -18,6 +18,7 @@ import type {
 import type {Bundle} from 'metro-runtime/src/modules/types';
 
 import getAppendScripts from '../../lib/getAppendScripts';
+import {getJsOutput, isJsModule} from './helpers/js';
 import processModules from './helpers/processModules';
 
 export default function baseJSBundle(
@@ -41,6 +42,17 @@ export default function baseJSBundle(
     sourceUrl: options.sourceUrl,
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
+    unstable_isKnownESModule: (absolutePath: string) => {
+      const dependency = graph.dependencies.get(absolutePath);
+      if (dependency == null || !isJsModule(dependency)) {
+        return false;
+      }
+      const {data} = getJsOutput(dependency);
+      return (
+        data.isESModule === true &&
+        data.unstable_mayReplaceRequiredExports !== true
+      );
+    },
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
   };
 
