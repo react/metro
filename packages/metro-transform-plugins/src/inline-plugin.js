@@ -27,6 +27,13 @@ export type Options = Readonly<{
   dev: boolean,
   inlinePlatform: boolean,
   isWrapped: boolean,
+  // Replaces the guard `typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+  // __METRO_LIVE_BINDINGS__` with this value, in development too. Metro's
+  // module system reads it to choose what it passes to module factories. Left
+  // alone when unset. Where the guard is the test of an `if` statement or a
+  // conditional expression, only the branch taken is kept, so that the code
+  // for the other mode leaves no trace, even without constant folding.
+  liveBindings?: boolean,
   requireName?: string,
   platform: string,
 }>;
@@ -38,6 +45,7 @@ const nodeEnv = {name: 'NODE_ENV'};
 const processId = {name: 'process'};
 
 const dev = {name: '__DEV__'};
+const liveBindings = {name: '__METRO_LIVE_BINDINGS__'};
 
 export default function inlinePlugin(
   {types: t}: {types: Types},
@@ -159,8 +167,40 @@ export default function inlinePlugin(
     });
   }
 
+  // `typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__`
+  function isLiveBindingsGuard(node: Node, scope: Scope): boolean {
+    return (
+      node.type === 'LogicalExpression' &&
+      node.operator === '&&' &&
+      isIdentifier(node.right, liveBindings) &&
+      node.left.type === 'BinaryExpression' &&
+      node.left.operator === '!==' &&
+      node.left.left.type === 'UnaryExpression' &&
+      node.left.left.operator === 'typeof' &&
+      isIdentifier(node.left.left.argument, liveBindings) &&
+      isStringLiteral(node.left.right, {value: 'undefined'}) &&
+      isGlobalOrFlowDeclared(scope.getBinding(liveBindings.name))
+    );
+  }
+
   return {
     visitor: {
+      LogicalExpression(path: NodePath<Node>, state: State): void {
+        const value = state.opts.liveBindings;
+        if (value == null || !isLiveBindingsGuard(path.node, path.scope)) {
+          return;
+        }
+        const parentPath = path.parentPath;
+        const parent = path.parent;
+        if (
+          parent.type === 'ConditionalExpression' &&
+          parent.test === path.node
+        ) {
+          parentPath?.replaceWith(value ? parent.consequent : parent.alternate);
+        } else {
+          path.replaceWith(t.booleanLiteral(value));
+        }
+      },
       ReferencedIdentifier(path: NodePath<Node>, state: State): void {
         if (!state.opts.dev && isDev(path.node, path.parent, path.scope)) {
           path.replaceWith(t.booleanLiteral(state.opts.dev));

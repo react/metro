@@ -119,6 +119,62 @@ describe('inline constants', () => {
     });
   });
 
+  describe('__METRO_LIVE_BINDINGS__', () => {
+    const code = `
+      var a = typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__;
+      var b = a.__METRO_LIVE_BINDINGS__ ? __METRO_LIVE_BINDINGS__ : null;
+      var c = a ? typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__ : null;
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__ ? live(1) : snapshot(1);
+    `;
+
+    test.each([[true], [false]])(
+      'keeps only the code for liveBindings: true (dev: %s)',
+      dev => {
+        compare(
+          [inlinePlugin],
+          code,
+          `
+            var a = true;
+            var b = a.__METRO_LIVE_BINDINGS__ ? __METRO_LIVE_BINDINGS__ : null;
+            var c = a ? true : null;
+            live(1);
+          `,
+          {dev, liveBindings: true},
+        );
+      },
+    );
+
+    test.each([[true], [false]])(
+      'keeps only the code for liveBindings: false (dev: %s)',
+      dev => {
+        compare(
+          [inlinePlugin],
+          code,
+          `
+            var a = false;
+            var b = a.__METRO_LIVE_BINDINGS__ ? __METRO_LIVE_BINDINGS__ : null;
+            var c = a ? false : null;
+            snapshot(1);
+          `,
+          {dev, liveBindings: false},
+        );
+      },
+    );
+
+    test('leaves it alone without the liveBindings option', () => {
+      compare([inlinePlugin], code, code, {dev: false});
+    });
+
+    test("doesn't replace a guard on a local variable", () => {
+      const local = `
+        function f(__METRO_LIVE_BINDINGS__) {
+          return typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__ ? 1 : 2;
+        }
+      `;
+      compare([inlinePlugin], local, local, {dev: false, liveBindings: true});
+    });
+  });
+
   test('replaces Platform.OS in the code if Platform is a global', () => {
     const code = `
       function a() {

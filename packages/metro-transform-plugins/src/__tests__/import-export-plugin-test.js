@@ -11,7 +11,7 @@
 
 import type {Dependency} from 'metro/private/ModuleGraph/worker/collectDependencies';
 
-import {transformFromAstSync} from '@babel/core';
+import {transformFromAstSync, transformSync} from '@babel/core';
 import formatCodeFrame from 'metro/private/lib/formatCodeFrame';
 import collectDependencies from 'metro/private/ModuleGraph/worker/collectDependencies';
 import nullthrows from 'nullthrows';
@@ -19,6 +19,8 @@ import nullthrows from 'nullthrows';
 const {compare, transformToAst} = require('../__mocks__/test-helpers');
 const constantFoldingPlugin = require('../constant-folding-plugin');
 const importExportPlugin = require('../import-export-plugin');
+const inlinePlugin = require('../inline-plugin');
+const inlineRequiresPlugin = require('../inline-requires-plugin');
 const generate = require('@babel/generator').default;
 const t = require('@babel/types');
 const vm = require('node:vm');
@@ -824,6 +826,23 @@ test('export defer', () => {
 
   compare([markDeferred, importExportPlugin], code, expected, opts);
 
+  // With live bindings, `importDefault` returns an object to read the default
+  // export from.
+  // With live bindings, `importDefault` returns an object to read the default
+  // export from.
+  compare(
+    [markDeferred, importExportPlugin],
+    "export {default as A} from 'foo';",
+    `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      Object.defineProperty(exports, "A", {
+        enumerable: true,
+        get: function () { return _$$_IMPORT_DEFAULT('foo').default; }
+      });
+    `,
+    {...opts, liveBindings: true},
+  );
+
   expect(() =>
     transformToAst(
       [markDeferred, importExportPlugin],
@@ -870,8 +889,8 @@ describe('with live bindings', () => {
       Object.defineProperty(exports, '__esModule', {value: true});
       exports.f = f;
       exports.default = _default;
-      var x = require('foo').x;
-      const a = 1, {b, c: [d]} = x;
+      var _foo = require('foo');
+      const a = 1, {b, c: [d]} = _foo.x;
       exports.a = a;
       exports.b = b;
       exports.d = d;
@@ -881,13 +900,189 @@ describe('with live bindings', () => {
       function _default() {}
       const later = 2;
       exports.alias = later;
-      if (x) {
+      if (_foo.x) {
         var nested = 1;
       }
       exports.nested = nested;
     `;
 
     compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('reads imports at each use', () => {
+    const code = `
+      import D, {a, b as c, 'd-e' as de, default as D2} from 'foo';
+      import * as ns from 'bar';
+      import Unused from 'baz';
+      import {f, tag} from 'qux';
+      export const all = [D, a, c, de, D2, ns, {a}];
+      f(1);
+      f?.();
+      tag\`t\`;
+      new f();
+      a.b();
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      var _foo = _$$_IMPORT_DEFAULT('foo');
+      var _foo2 = require('foo');
+      var ns = _$$_IMPORT_ALL('bar');
+      var _baz = require('baz');
+      var _qux = require('qux');
+      const all = [
+        _foo.default,
+        _foo2.a,
+        _foo2.b,
+        _foo2["d-e"],
+        _foo.default,
+        ns,
+        {a: _foo2.a},
+      ];
+      exports.all = all;
+      (0, _qux.f)(1);
+      (0, _qux.f)?.();
+      (0, _qux.tag)\`t\`;
+      new _qux.f();
+      _foo2.a.b();
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('reads imports in JSX at each use', () => {
+    const {code} = nullthrows(
+      transformSync('import D, {C} from "foo"; <D><C /></D>;', {
+        babelrc: false,
+        configFile: false,
+        parserOpts: {plugins: ['jsx']},
+        plugins: [[importExportPlugin, liveOpts]],
+      }),
+    );
+    expect(code).toBe(
+      [
+        'var _foo = _$$_IMPORT_DEFAULT("foo");',
+        'var _foo2 = require("foo");',
+        '<_foo.default><_foo2.C /></_foo.default>;',
+      ].join('\n'),
+    );
+  });
+
+  test('copies an import that is exported, where it is imported', () => {
+    const code = `
+      import D, {a} from 'foo';
+      export {a, D as default};
+      a();
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      var _foo = _$$_IMPORT_DEFAULT('foo');
+      var D = _foo.default;
+      exports.default = D;
+      var _foo2 = require('foo');
+      var a = _foo2.a;
+      exports.a = a;
+      a();
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('copies re-exports where they are imported', () => {
+    const code = `
+      export {default as D, a} from 'foo';
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      var _default = _$$_IMPORT_DEFAULT('foo').default;
+      exports.D = _default;
+      var _a = require('foo').a;
+      exports.a = _a;
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('reads imports at each use in a module with export all', () => {
+    const code = `
+      import {a} from 'foo';
+      export * from 'bar';
+      export function f() {
+        return a;
+      }
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      var _foo = require('foo');
+      var _bar = require('bar');
+      for (var _key in _bar) {
+        if (_key === "default" || _key === "__esModule") continue;
+        exports[_key] = _bar[_key];
+      }
+      function f() {
+        return _foo.a;
+      }
+      exports.f = f;
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('rejects assignment to an import', () => {
+    expect(() =>
+      transformToAst(
+        [importExportPlugin],
+        "import {a} from 'foo'; a = 1;",
+        liveOpts,
+      ),
+    ).toThrow('Cannot assign to the import "a"');
+  });
+
+  test('keeps inlining Platform.OS', () => {
+    compare(
+      [importExportPlugin, inlinePlugin],
+      `
+        import Platform from '../Utilities/Platform';
+        export const os = Platform.OS;
+      `,
+      `
+        Object.defineProperty(exports, '__esModule', {value: true});
+        var _UtilitiesPlatfor = require('../Utilities/Platform');
+        const os = "ios";
+        exports.os = os;
+      `,
+      {...liveOpts, inlinePlatform: true, platform: 'ios'},
+    );
+  });
+
+  test('lets inline requires remove unused imports', () => {
+    compare(
+      [importExportPlugin, inlineRequiresPlugin],
+      `
+        import {unused} from 'foo';
+        import 'bar';
+      `,
+      `
+        require('bar');
+      `,
+      liveOpts,
+    );
+  });
+
+  test('names variables for imports apart from those for re-exports', () => {
+    const exports = run(
+      `
+        export {x} from 'm';
+        import {y} from 'x';
+        export const z = y;
+      `,
+      {m: () => ({x: 'x from m'}), x: () => ({y: 'y from x'})},
+    );
+    expect(exports.x).toBe('x from m');
+    expect(exports.z).toBe('y from x');
   });
 
   test('exports a reassigned binding through an accessor', () => {
@@ -942,25 +1137,29 @@ describe('with live bindings', () => {
     });
   });
 
-  test('keeps exports when a later pass folds constants', () => {
-    const ast = transformToAst(
-      [importExportPlugin],
-      'export function f() {} export const g = () => 1;',
-      liveOpts,
-    );
-    // As in the transform worker, the next pass reuses the cached scope.
-    const folded = nullthrows(
-      transformFromAstSync(ast, '', {
-        ast: true,
-        babelrc: false,
-        cloneInputAst: false,
-        code: false,
-        configFile: false,
-        plugins: [constantFoldingPlugin],
-      }).ast,
-    );
+  // As in the transform worker, the next pass reuses the cached scope.
+  const foldConstants = (code: string) =>
+    generate(
+      nullthrows(
+        transformFromAstSync(
+          transformToAst([importExportPlugin], code, liveOpts),
+          '',
+          {
+            ast: true,
+            babelrc: false,
+            cloneInputAst: false,
+            code: false,
+            configFile: false,
+            plugins: [constantFoldingPlugin],
+          },
+        ).ast,
+      ),
+    ).code;
 
-    expect(generate(folded).code).toBe(
+  test('keeps exports when a later pass folds constants', () => {
+    expect(
+      foldConstants('export function f() {} export const g = () => 1;'),
+    ).toBe(
       [
         "Object.defineProperty(exports, '__esModule', {",
         '  value: true',
@@ -971,6 +1170,12 @@ describe('with live bindings', () => {
         'exports.g = g;',
       ].join('\n'),
     );
+  });
+
+  test('keeps the exports of a module with export all when a later pass folds constants', () => {
+    expect(
+      foldConstants("export function f() {} export * from 'foo';"),
+    ).toContain('function f() {}');
   });
 });
 

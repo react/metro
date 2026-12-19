@@ -59,7 +59,7 @@ test('builds a simple bundle', async () => {
   await expect(object.asyncImportESM).resolves.toMatchSnapshot();
 });
 
-async function build(entry, {liveBindings}) {
+async function build(entry, {dev = false, liveBindings}) {
   const config = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });
@@ -75,28 +75,69 @@ async function build(entry, {liveBindings}) {
             ...options,
             transform: {
               ...options.transform,
-              unstable_liveBindings: liveBindings,
+              unstable_liveBindings:
+                typeof liveBindings === 'function'
+                  ? liveBindings(args[0])
+                  : liveBindings,
             },
           };
         },
       },
     },
-    {entry},
+    {dev, entry},
   );
 }
 
-test('builds the same bundle with unstable_liveBindings', async () => {
-  const snapshot = await build('import-export/index.js', {liveBindings: false});
-  const live = await build('import-export/index.js', {liveBindings: true});
+test.each([[false], [true]])(
+  'builds the same bundle with unstable_liveBindings (dev: %s)',
+  async dev => {
+    const snapshot = await build('import-export/index.js', {
+      dev,
+      liveBindings: false,
+    });
+    const live = await build('import-export/index.js', {
+      dev,
+      liveBindings: true,
+    });
 
-  // The bundles' functions are distinct, so compare them by name.
-  const named = value =>
-    JSON.parse(
-      JSON.stringify(value, (key, item) =>
-        typeof item === 'function' ? `[Function ${item.name}]` : item,
-      ),
+    // The bundles' functions are distinct, so compare them by name.
+    const named = value =>
+      JSON.parse(
+        JSON.stringify(value, (key, item) =>
+          typeof item === 'function' ? `[Function ${item.name}]` : item,
+        ),
+      );
+    expect(named(execBundle(live.code))).toEqual(
+      named(execBundle(snapshot.code)),
     );
-  expect(named(execBundle(live.code))).toEqual(
-    named(execBundle(snapshot.code)),
-  );
+  },
+);
+
+test.each([[false], [true]])(
+  'reads imports in a cycle at each use with unstable_liveBindings (dev: %s)',
+  async dev => {
+    const result = await build('import-export-cycle/index.js', {
+      dev,
+      liveBindings: true,
+    });
+
+    expect(execBundle(result.code).default).toEqual(['a', 'D']);
+  },
+);
+
+test('builds the module system with the transform options of the bundle', async () => {
+  const calls = [];
+  const result = await build('import-export-cycle/index.js', {
+    liveBindings: entryPoints => {
+      calls.push(entryPoints);
+      return true;
+    },
+  });
+
+  // One call, with the absolute path of the bundle's entry point, as without
+  // live bindings.
+  expect(calls).toEqual([
+    [require.resolve('../basic_bundle/import-export-cycle/index.js')],
+  ]);
+  expect(execBundle(result.code).default).toEqual(['a', 'D']);
 });

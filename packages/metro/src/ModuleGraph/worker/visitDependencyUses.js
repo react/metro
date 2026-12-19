@@ -28,6 +28,9 @@ export type IRFile = Readonly<{
   // The original code that locations in `ast` refer to.
   sourceCode: string,
   globalPrefix: string,
+  // Whether the module was transformed with `unstable_liveBindings`, in which
+  // `importDefault(dep)` returns an object to read the default export from.
+  liveBindings: boolean,
 }>;
 
 /**
@@ -46,6 +49,7 @@ export type IRFile = Readonly<{
  * * The source code of the module (for error reporting).
  * * The `globalPrefix` config setting (so we can detect calls to the global
  *   `__d` function if there is a prefix set).
+ * * Whether the module was transformed with `unstable_liveBindings`.
  *
  * # Visitors
  *
@@ -57,7 +61,9 @@ export type IRFile = Readonly<{
  * described by the `dep` parameter.
  *
  * * `visitCall(path, dep)`: `path` is a call expression, where the callee is a
- *   dependency reference to a default export (ESM or CommonJS).
+ *   dependency reference to a default export (ESM or CommonJS). With live
+ *   bindings, the reference is the `.default` of an `importDefault` call, and
+ *   a call may wrap it as `(0, ref.default)`.
  * * `visitOther(path, dep)`: `path` is a dependency reference that does not
  *   fall into any other analysable bucket (i.e. it's not a call). Most
  *   analysers will want to throw an error here.
@@ -107,16 +113,27 @@ export default function visitDependencyUses(
     if (dependencyFilter != null && !dependencyFilter(dep)) {
       continue;
     }
+    // With live bindings, `importDefault(dep)` returns an object to read the
+    // default export from, rather than the default export.
+    const readsDefaultMember =
+      file.liveBindings &&
+      path.node.type === 'Identifier' &&
+      path.node.name === importDefaultParamBinding.identifier.name;
     for (const {path: referencePath} of walkReferences(req.exprPath)) {
+      const usePath = readsDefaultMember
+        ? getDefaultMemberUse(referencePath)
+        : referencePath;
+      const parentPath = usePath?.parentPath;
       if (
-        referencePath.parentPath &&
-        referencePath.parentPath.node.type === 'CallExpression' &&
-        referencePath.parentPath.node.callee === referencePath.node
+        usePath != null &&
+        parentPath != null &&
+        parentPath.node.type === 'CallExpression' &&
+        parentPath.node.callee === usePath.node
       ) {
         // $FlowFixMe[incompatible-type] parentPath is narrowed to a CallExpression above
-        visitCall(referencePath.parentPath, dep);
+        visitCall(parentPath, dep);
       } else {
-        visitOther(referencePath, dep);
+        visitOther(usePath ?? referencePath, dep);
       }
     }
   }
@@ -134,6 +151,26 @@ export default function visitDependencyUses(
       visitOther(referencePath, dep);
     }
   }
+}
+
+// `path.default`, or `(0, path.default)`, which calls it with an undefined
+// `this`, if that's how `path` is used.
+function getDefaultMemberUse(path: NodePath<>): ?NodePath<> {
+  const memberPath = nullthrows(path.parentPath);
+  const member = memberPath.node;
+  if (
+    member.type !== 'MemberExpression' ||
+    member.property.type !== 'Identifier' ||
+    member.property.name !== 'default'
+  ) {
+    return null;
+  }
+  const sequencePath = nullthrows(memberPath.parentPath);
+  const sequence = sequencePath.node;
+  return sequence.type === 'SequenceExpression' &&
+    sequence.expressions[sequence.expressions.length - 1] === member
+    ? sequencePath
+    : memberPath;
 }
 
 function* walkReferences(
