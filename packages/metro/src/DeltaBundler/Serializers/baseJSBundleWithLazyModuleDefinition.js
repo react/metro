@@ -65,6 +65,7 @@ export default function baseJSBundleWithLazyModuleDefinition(
     sourceUrl: options.sourceUrl,
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
+    unstable_liveBindings: graph.transformOptions.unstable_liveBindings,
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
   };
 

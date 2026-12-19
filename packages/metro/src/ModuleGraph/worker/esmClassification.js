@@ -453,14 +453,25 @@ const SHADOWABLE_NAMES: ReadonlySet<string> = new Set([
  * `module.exports`, either in a later top-level statement or later in the same
  * sequence expression. Writes under a computed key are assumed not to target
  * `__esModule`, as in Babel's and tsc's `export *`, which skip it.
+ *
+ * With `isMarkedByModuleSystem`, the module system sets `exports.__esModule`
+ * before the module runs, so the module needs no marker of its own to count.
  */
-export function definesESModuleInterop(ast: BabelNodeFile): boolean {
+export function definesESModuleInterop(
+  ast: BabelNodeFile,
+  {
+    isMarkedByModuleSystem = false,
+  }: Readonly<{isMarkedByModuleSystem?: boolean}> = {},
+): boolean {
   const body = ast.program.body;
   const statementMarkers = body.map(stmt =>
     types.isExpressionStatement(stmt) ? getMarkers(stmt.expression) : [],
   );
   if (
-    !statementMarkers.some(markers => markers.length > 0) ||
+    !(
+      isMarkedByModuleSystem ||
+      statementMarkers.some(markers => markers.length > 0)
+    ) ||
     body.some(canReturn)
   ) {
     return false;

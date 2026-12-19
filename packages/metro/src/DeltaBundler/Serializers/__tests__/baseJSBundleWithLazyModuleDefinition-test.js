@@ -81,7 +81,10 @@ const transformOptions: TransformInputOptions = {
   unstable_transformProfile: 'default',
 };
 
-function serialize(globalPrefix: string = '') {
+function serialize(
+  globalPrefix: string = '',
+  graphTransformOptions: TransformInputOptions = transformOptions,
+) {
   return baseJSBundleWithLazyModuleDefinition(
     '/root/foo',
     [polyfill],
@@ -91,7 +94,7 @@ function serialize(globalPrefix: string = '') {
         ['/root/bar', barModule],
       ]),
       entryPoints: new Set(['/root/foo']),
-      transformOptions,
+      transformOptions: graphTransformOptions,
     },
     {
       asyncRequireModulePath: '',
@@ -272,4 +275,17 @@ test('prefixes the segment definer with the global prefix', () => {
   );
   expect(code).not.toMatch(/(^|[^\w])__registerSegment\(/);
   expect(code).toContain('var _app1__d = app1__d;');
+});
+
+test('defines the modules of a graph with live bindings with their flags', () => {
+  const {code} = serialize('', {
+    ...transformOptions,
+    unstable_liveBindings: true,
+  });
+
+  expect(code).toContain(
+    '___d(function() {/* code for foo */},0,[1],0,"foo");',
+  );
+  // Not a script, which has no define call.
+  expect(code).toContain('__d(function() {/* code for polyfill */});');
 });

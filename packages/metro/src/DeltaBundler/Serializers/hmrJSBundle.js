@@ -108,6 +108,7 @@ function prepareModule(
     platform: graph.transformOptions.platform,
     sourceUrl: options.clientUrl.toString(),
     dev: true,
+    unstable_liveBindings: graph.transformOptions.unstable_liveBindings,
   });
 
   const inverseDependencies = getInverseDependencies(module.path, graph);

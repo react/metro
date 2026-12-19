@@ -23,6 +23,7 @@ export type JsOutput = Readonly<{
     isESModule?: boolean | undefined;
     unstable_liveDefaultImportCallName?: string | undefined;
     unstable_mayReplaceRequiredExports?: true | undefined;
+    unstable_isMarkedByModuleSystem?: true | undefined;
     unstable_assetUrlPath?: string | undefined;
     unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}> | undefined;
   }>;

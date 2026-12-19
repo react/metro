@@ -133,13 +133,15 @@ export type TransformInputOptions = Omit<
 
 export type GraphInputOptions = Readonly<{
   entryPoints: ReadonlySet<string>,
-  // Unused in core but useful for custom serializers / experimentalSerializerHook
+  // Serializers read `unstable_liveBindings` from this. Otherwise unused in
+  // core, but useful for custom serializers / experimentalSerializerHook.
   transformOptions: TransformInputOptions,
 }>;
 
 export interface ReadOnlyGraph<T = MixedOutput> {
   readonly entryPoints: ReadonlySet<string>;
-  // Unused in core but useful for custom serializers / experimentalSerializerHook
+  // Serializers read `unstable_liveBindings` from this. Otherwise unused in
+  // core, but useful for custom serializers / experimentalSerializerHook.
   readonly transformOptions: Readonly<TransformInputOptions>;
   readonly dependencies: ReadOnlyDependencies<T>;
 }
