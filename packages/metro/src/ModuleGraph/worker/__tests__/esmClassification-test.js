@@ -153,6 +153,34 @@ describe('definesESModuleInterop', () => {
   });
 });
 
+describe('definesESModuleInterop with a runtime marker helper', () => {
+  const definesWithHelper = (code: string) =>
+    definesESModuleInterop(ast(code), 'linkExports');
+
+  test('detects a call that has the module system define the marker', () => {
+    const code = 'linkExports(exports); exports.a = 1;';
+    expect(definesWithHelper(code)).toBe(true);
+    expect(defines(code)).toBe(false);
+    expect(definesESModuleInterop(ast(code), 'importDefault')).toBe(false);
+  });
+
+  test('still detects a marker that the module defines itself', () => {
+    expect(definesWithHelper('exports.__esModule = true;')).toBe(true);
+  });
+
+  test.each([
+    ['linkExports(exports, 0);', 'another argument'],
+    ['linkExports(0, exports);', 'a re-export'],
+    ['linkExports(module.exports);', 'other exports'],
+    ['function f() { linkExports(exports); }', 'a nested call'],
+    ['linkExports(exports); module.exports = {};', 'replaced exports'],
+    ['linkExports(exports); Object.freeze(exports);', 'frozen exports'],
+    ['if (global.skip) { return; } linkExports(exports);', 'an early return'],
+  ])('rejects %s (%s)', code => {
+    expect(definesWithHelper(code)).toBe(false);
+  });
+});
+
 describe('canDefineESModuleInterop', () => {
   describe('rules a module out', () => {
     test('the generated Relay artifact shape', () => {

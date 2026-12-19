@@ -3308,6 +3308,94 @@ describe('require', () => {
       },
     );
 
+    describe('ES module marker', () => {
+      test.each([[true], [false]])(
+        'marks the exports given alone as an ES module (dev: %s)',
+        dev => {
+          createLiveModuleSystem(dev);
+
+          const seenInCycle = [];
+          createModule(
+            moduleSystem,
+            0,
+            'foo.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              expect(linkExports(exports)).toBe(undefined);
+              require(1);
+              exports.default = 'foo';
+              exports.named = 'named';
+            },
+          );
+
+          createModule(
+            moduleSystem,
+            1,
+            'bar.js',
+            (global, require, importDefault, importAll) => {
+              seenInCycle.push(
+                importDefault(0) === require(0),
+                importAll(0) === require(0),
+              );
+            },
+          );
+
+          const exports = moduleSystem.__r(0);
+          expect(seenInCycle).toEqual([true, true]);
+          expect(
+            Object.getOwnPropertyDescriptor(exports, '__esModule'),
+          ).toEqual({
+            configurable: false,
+            enumerable: false,
+            value: true,
+            writable: false,
+          });
+          expect(Object.keys(exports)).toEqual(['default', 'named']);
+
+          const {importDefault, importAll} = moduleSystem.__r;
+          expect(importDefault(0)).toBe('foo');
+          expect(importAll(0)).toBe(exports);
+        },
+      );
+
+      test.each([[true], [false]])(
+        'marks only the exports given when a module replaces them (dev: %s)',
+        dev => {
+          createLiveModuleSystem(dev);
+
+          createModule(
+            moduleSystem,
+            0,
+            'foo.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              linkExports(exports);
+              module.exports = {replaced: true};
+            },
+          );
+
+          expect(moduleSystem.__r(0).__esModule).toBe(undefined);
+          expect(moduleSystem.__r.importDefault(0)).toEqual({replaced: true});
+        },
+      );
+    });
+
     describe('re-exports', () => {
       const esModule = exports =>
         Object.defineProperty(exports, '__esModule', {value: true});

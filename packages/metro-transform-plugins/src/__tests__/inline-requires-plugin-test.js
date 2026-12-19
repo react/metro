@@ -505,9 +505,7 @@ describe('inline-requires', () => {
       expect(
         transformReexports(source, {linkExports: '_$$_LINK_EXPORTS'}),
       ).toEqual([
-        "Object.defineProperty(exports, '__esModule', {",
-        '  value: true',
-        '});',
+        '_$$_LINK_EXPORTS(exports);',
         'exports.x = exports.ns = exports.D = exports.c = exports.a = void 0;',
         '_$$_LINK_EXPORTS("foo", ["a", "c"], exports, ["a", "b"]);',
         '_$$_LINK_EXPORTS("foo", ["D"], exports, ["default"]);',
@@ -525,9 +523,7 @@ describe('inline-requires', () => {
           {resolve: true},
         ),
       ).toEqual([
-        "Object.defineProperty(exports, '__esModule', {",
-        '  value: true',
-        '});',
+        '_$$_LINK_EXPORTS(exports);',
         '_$$_LINK_EXPORTS(require.resolve("foo"), ["a"], exports);',
       ]);
     });
@@ -566,9 +562,7 @@ describe('inline-requires', () => {
           {linkExports: '_$$_LINK_EXPORTS'},
         ),
       ).toEqual([
-        "Object.defineProperty(exports, '__esModule', {",
-        '  value: true',
-        '});',
+        '_$$_LINK_EXPORTS(exports);',
         '_$$_LINK_EXPORTS("bar", ["x"], exports);',
         'const y = () => require("bar").x;',
         'exports.y = y;',

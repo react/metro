@@ -18,6 +18,7 @@ import type {
   Program,
 } from '@babel/types';
 
+import {isRuntimeMarkerCall} from './esmClassification';
 import traverseFile from './traverseFile';
 import invariant from 'invariant';
 import nullthrows from 'nullthrows';
@@ -154,7 +155,19 @@ export default function visitDependencyUses(
       visitOther(referencePath, dep);
     }
   }
+  const linkExportsName = linkExportsParamBinding?.identifier.name;
   for (const path of linkExportsParamBinding?.referencePaths ?? []) {
+    const call = path.parentPath?.node;
+    if (
+      linkExportsName != null &&
+      call != null &&
+      call.type === 'CallExpression' &&
+      call.callee === path.node &&
+      isRuntimeMarkerCall(call, linkExportsName)
+    ) {
+      // Marks the module's exports as an ES module's, and uses no dependency.
+      continue;
+    }
     const req = bindRequireCallElements(path, {depMapParamBinding});
     if (!req) {
       visitNonAnalyzableRequire(path);

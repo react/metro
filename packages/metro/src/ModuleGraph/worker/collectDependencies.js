@@ -27,6 +27,7 @@ import type {
   StringLiteral,
 } from '@babel/types';
 
+import {isRuntimeMarkerCall} from './esmClassification';
 import {traverse} from '@babel/core';
 import generate from '@babel/generator';
 import template from '@babel/template';
@@ -290,7 +291,14 @@ export default function collectDependencies(
         state.dependencyCalls.has(name) &&
         !path.scope.getBinding(name)
       ) {
-        processRequireCall(path, state);
+        // A call that marks the module's exports as an ES module's imports
+        // nothing.
+        if (
+          name !== state.linkExports ||
+          !isRuntimeMarkerCall(path.node, name)
+        ) {
+          processRequireCall(path, state);
+        }
         visited.add(path.node);
       }
     },

@@ -503,7 +503,7 @@ async function transformJS(
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
       // be ruled out.
-      if (definesESModuleInterop(ast)) {
+      if (definesESModuleInterop(ast, linkExports)) {
         isESModule = true;
         isESModuleReassigningExports =
           hasCachedRequires && reassignsModuleExports(ast);

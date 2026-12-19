@@ -32,8 +32,8 @@ export type FactoryFn = (
 export type InverseDependencyMap = {[key in ModuleID]: Array<ModuleID>};
 
 export type LinkExportsFn = (
-  moduleId: ModuleID,
-  exportTo: ExportsObject | ReadonlyArray<string>,
+  moduleId: ModuleID | ExportsObject,
+  exportTo?: ExportsObject | ReadonlyArray<string>,
   names?: ReadonlyArray<string> | ExportsObject | string,
   importedNames?: ReadonlyArray<string> | string,
 ) => void;

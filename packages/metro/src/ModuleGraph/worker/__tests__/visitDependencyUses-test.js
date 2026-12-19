@@ -176,6 +176,23 @@ describe.each([false, true])(
         );
       });
 
+      test('ignores a call that marks the exports as an ES module', () => {
+        const visitors = {
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(`_$$_LINK_EXPORTS(exports); require('foo');`, {
+            liveBindings: true,
+            staticHermesModuleFactory,
+          }),
+          visitors,
+        );
+        expect(visitors.visitNonAnalyzableRequire).not.toHaveBeenCalled();
+        expect(visitors.visitOther).toHaveBeenCalledTimes(1);
+      });
+
       test('reports any other use of the re-export function', () => {
         const visitors = {
           visitCall: jest.fn(),

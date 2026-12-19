@@ -51,8 +51,8 @@ type FactoryFn = (
 ) => void;
 type ExportsObject = {[key: string]: unknown};
 type LinkExportsFn = (
-  moduleId: ModuleID,
-  exportTo: ExportsObject | ReadonlyArray<string>,
+  moduleId: ModuleID | ExportsObject,
+  exportTo?: ExportsObject | ReadonlyArray<string>,
   names?: ReadonlyArray<string> | ExportsObject | string,
   importedNames?: ReadonlyArray<string> | string,
 ) => void;
@@ -1538,12 +1538,20 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     exportAllFrom(exportTo, source, isLoaded);
   };
 
-  // Passed to module factories as an eighth argument, for an ES module to
-  // re-export from the module `moduleId`. With the calling module's exports
-  // and then the names to export, as `exportFrom`. With the names first, they
-  // are lazy exports: reading any of them requires the module and redefines
-  // them all as `exportFrom` defines them, so only the first read of an export
-  // that can no longer change goes through an accessor.
+  // As a module defines it for itself: not enumerable, writable or
+  // configurable.
+  const ES_MODULE_MARKER: PropertyDescriptor = {value: true};
+
+  // Passed to module factories as an eighth argument, for what an ES module
+  // does to its exports.
+  //
+  // With only the calling module's exports, marks them as an ES module's.
+  //
+  // Otherwise re-exports from the module `moduleId`. With the calling module's
+  // exports and then the names to export, as `exportFrom`. With the names
+  // first, they are lazy exports: reading any of them requires the module and
+  // redefines them all as `exportFrom` defines them, so only the first read of
+  // an export that can no longer change goes through an accessor.
   //
   // In development, the module's name follows the last of these arguments, so
   // `names` or `importedNames` may be that instead.
@@ -1553,6 +1561,10 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     names,
     importedNames,
   ) => {
+    if (typeof moduleId === 'object') {
+      Object.defineProperty(moduleId, '__esModule', ES_MODULE_MARKER);
+      return;
+    }
     // $FlowFixMe[incompatible-type] Not exports, so a module ID
     const moduleIdReallyIsNumber: number = moduleId;
     if (Array.isArray(exportTo)) {
@@ -1571,7 +1583,15 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
         defineLazyExportOf(lazyExportTo, lazyNames[i], load);
       }
     } else {
-      exportFrom(moduleIdReallyIsNumber, exportTo, names, importedNames, false);
+      // $FlowFixMe[incompatible-type] The calling module's exports follow the module ID
+      const eagerExportTo: ExportsObject = exportTo;
+      exportFrom(
+        moduleIdReallyIsNumber,
+        eagerExportTo,
+        names,
+        importedNames,
+        false,
+      );
     }
   };
 

@@ -97,9 +97,34 @@ function isTruthyDescriptor(node: BabelNode): boolean {
 
 type Marker = Readonly<{key: BabelNode, target: MarkerTarget}>;
 
-// `Object.defineProperty(exports, '__esModule', {value: <truthy>})` or
-// `exports.__esModule = <truthy>`, on `exports` or `module.exports`.
-function getMarker(expr: BabelNode): ?Marker {
+/**
+ * Whether a call has the module system define the marker: `<helper>(exports)`,
+ * where the helper is the factory parameter that a module with live bindings
+ * also re-exports with. Metro's import-export-plugin emits it with live
+ * bindings.
+ */
+export function isRuntimeMarkerCall(
+  expr: BabelNode,
+  linkExportsName: string,
+): boolean {
+  if (expr.type !== 'CallExpression') {
+    return false;
+  }
+  const {callee, arguments: args} = expr;
+  return (
+    isIdentifierNamed(callee, linkExportsName) &&
+    args.length === 1 &&
+    isIdentifierNamed(args[0], 'exports')
+  );
+}
+
+// `Object.defineProperty(exports, '__esModule', {value: <truthy>})`,
+// `exports.__esModule = <truthy>`, on `exports` or `module.exports`, or a call
+// that has the module system define it.
+function getMarker(expr: BabelNode, linkExportsName: ?string): ?Marker {
+  if (linkExportsName != null && isRuntimeMarkerCall(expr, linkExportsName)) {
+    return {key: expr, target: 'exports'};
+  }
   if (expr.type === 'CallExpression') {
     const {callee, arguments: args} = expr;
     if (
@@ -143,11 +168,13 @@ function isObjectMethodCall(callee: BabelNode, name: string): boolean {
 // The markers in an expression statement, including each element of a
 // sequence, e.g. `module.exports = fn, module.exports.__esModule = true`, as
 // in every helper under `@babel/runtime/helpers/`.
-function getMarkers(expr: BabelNode): Array<Marker> {
+function getMarkers(expr: BabelNode, linkExportsName: ?string): Array<Marker> {
   if (types.isSequenceExpression(expr)) {
-    return expr.expressions.flatMap(getMarkers);
+    return expr.expressions.flatMap(expression =>
+      getMarkers(expression, linkExportsName),
+    );
   }
-  const marker = getMarker(expr);
+  const marker = getMarker(expr, linkExportsName);
   return marker != null ? [marker] : [];
 }
 
@@ -443,6 +470,9 @@ const SHADOWABLE_NAMES: ReadonlySet<string> = new Set([
  *     (Babel with `loose: true`, older tsc)
  *   module.exports = fn, module.exports.__esModule = true, ...
  *     (`@babel/runtime/helpers/`)
+ *   <linkExportsName>(exports)
+ *     (Metro's import-export-plugin with live bindings, where the helper is
+ *     the factory parameter that the module also re-exports with)
  *
  * The module only counts if nothing can undo the marker: `exports`, `module`
  * and `Object` are not shadowed at the top level, `exports` is never
@@ -454,10 +484,15 @@ const SHADOWABLE_NAMES: ReadonlySet<string> = new Set([
  * sequence expression. Writes under a computed key are assumed not to target
  * `__esModule`, as in Babel's and tsc's `export *`, which skip it.
  */
-export function definesESModuleInterop(ast: BabelNodeFile): boolean {
+export function definesESModuleInterop(
+  ast: BabelNodeFile,
+  linkExportsName?: string,
+): boolean {
   const body = ast.program.body;
   const statementMarkers = body.map(stmt =>
-    types.isExpressionStatement(stmt) ? getMarkers(stmt.expression) : [],
+    types.isExpressionStatement(stmt)
+      ? getMarkers(stmt.expression, linkExportsName)
+      : [],
   );
   if (
     !statementMarkers.some(markers => markers.length > 0) ||

@@ -308,3 +308,61 @@ test.each([
     });
   },
 );
+
+test.each([[true], [false]])(
+  'has the module system mark ES modules with unstable_liveBindings (dev: %s)',
+  async dev => {
+    const entry = 'import-export-marker/index.js';
+    const options = {dev, minify: false};
+    const live = await build(entry, {...options, liveBindings: true});
+    const snapshot = await build(entry, {...options, liveBindings: false});
+
+    // index.js, cycle-a.js, cycle-b.js and esm.js
+    const runtimeMarker = /^ *_\$\$_LINK_EXPORTS\(exports\);$/gm;
+    const inlineMarker = /Object\.defineProperty\(exports, '__esModule', \{/g;
+    expect(live.code.match(runtimeMarker)).toHaveLength(4);
+    expect(live.code.match(inlineMarker)).toBe(null);
+    expect(snapshot.code.match(runtimeMarker)).toBe(null);
+    expect(snapshot.code.match(inlineMarker)).toHaveLength(4);
+
+    // The bundle's objects are from another realm.
+    const exported = code => JSON.parse(JSON.stringify(execBundle(code)));
+    const descriptor = {
+      configurable: false,
+      enumerable: false,
+      value: true,
+      writable: false,
+    };
+    const expected = {
+      cjs: {
+        default: {named: 'cjs: NAMED'},
+        isMarked: false,
+        namespaceKeys: ['named', 'default'],
+      },
+      cycle: {
+        afterLoading: 'cycle-a: DEFAULT',
+        whileLoading: {defaultExport: 'undefined', isMarked: true},
+      },
+      esm: {
+        default: 'esm: DEFAULT',
+        descriptor,
+        namespaceKeys: ['named', 'default'],
+      },
+      marked: {
+        default: 'cjs-marked: DEFAULT',
+        descriptor: {
+          configurable: true,
+          enumerable: true,
+          value: true,
+          writable: true,
+        },
+      },
+    };
+    expect(exported(live.code).default).toEqual(expected);
+    // A snapshot of a default import in a cycle is taken before it's defined.
+    expect(exported(snapshot.code).default).toEqual({
+      ...expected,
+      cycle: {whileLoading: expected.cycle.whileLoading},
+    });
+  },
+);

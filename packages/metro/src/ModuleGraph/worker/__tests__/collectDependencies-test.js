@@ -1173,6 +1173,40 @@ test.each([
   ).toThrow(InvalidRequireCallError);
 });
 
+test('leaves a call that marks the exports as an ES module as it is', () => {
+  const ast = astFromCode(`
+    linkExports(exports);
+    linkExports('a', exports);
+  `);
+  const {dependencies, dependencyMapName} = collectDependencies(ast, {
+    ...opts,
+    dynamicRequires: 'reject',
+    linkExports: 'linkExports',
+  });
+  expect(dependencies.map(dependency => dependency.name)).toEqual(['a']);
+  expect(codeFromAst(ast)).toEqual(
+    comparableCode(`
+      linkExports(exports);
+      linkExports(${dependencyMapName}[0], exports, "a");
+    `),
+  );
+});
+
+test.each([['require(exports);'], ['importDefault(exports);']])(
+  'rejects %s, in the shape of an ES module marker',
+  code => {
+    const ast = astFromCode(code);
+    expect(() =>
+      collectDependencies(ast, {
+        ...opts,
+        dynamicRequires: 'reject',
+        inlineableCalls: ['importDefault'],
+        linkExports: 'linkExports',
+      }),
+    ).toThrow(InvalidRequireCallError);
+  },
+);
+
 test('does not collect live re-exports without linkExports', () => {
   const ast = astFromCode("linkExports('a', exports);");
   expect(collectDependencies(ast, opts).dependencies).toEqual([]);

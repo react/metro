@@ -342,6 +342,65 @@ test('gives exports live bindings with unstable_liveBindings', async () => {
   );
 });
 
+test.each([[true], [false]])(
+  'has the module system mark an ES module with unstable_liveBindings (dev: %s)',
+  async dev => {
+    const contents = [
+      'import a from "./a";',
+      'export * from "./b";',
+      'export const c = a;',
+    ].join('\n');
+
+    const transform = (options: Partial<JsTransformOptions>) =>
+      Transformer.transform(
+        baseConfig,
+        '/root',
+        'local/file.js',
+        Buffer.from(contents, 'utf8'),
+        {
+          ...baseTransformOptions,
+          dev,
+          experimentalImportSupport: true,
+          ...options,
+        },
+      );
+
+    const live = await transform({unstable_liveBindings: true});
+    const {code} = live.output[0].data;
+    expect(code).toContain('"use strict";\n\n  _$$_LINK_EXPORTS(exports);\n');
+    expect(code).not.toContain('__esModule');
+    expect(live.output[0].data.isESModule).toBe(true);
+    expect(live.dependencies.map(dependency => dependency.name)).toEqual([
+      './a',
+      './b',
+    ]);
+
+    const snapshot = await transform({});
+    expect(snapshot.output[0].data.code).toContain(
+      "Object.defineProperty(exports, '__esModule', {\n    value: true\n  });",
+    );
+    expect(snapshot.output[0].data.code).not.toContain('(exports)');
+    expect(snapshot.output[0].data.isESModule).toBe(true);
+  },
+);
+
+test('does not treat a marker that the exports lose as an ES module', async () => {
+  const result = await Transformer.transform(
+    baseConfig,
+    '/root',
+    'local/file.js',
+    Buffer.from('export const a = 1;\nmodule.exports = {};', 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+      unstable_liveBindings: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toContain('_$$_LINK_EXPORTS(exports);');
+  expect(result.output[0].data.isESModule).toBe(undefined);
+});
+
 test('inlines live imports with inline requires', async () => {
   // Inline requires must not inline `original`, which is assigned back later.
   const contents = [
@@ -507,9 +566,7 @@ test.each([
       '__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap, _$$_LINK_EXPORTS) {',
       '  "use strict";',
       '',
-      "  Object.defineProperty(exports, '__esModule', {",
-      '    value: true',
-      '  });',
+      '  _$$_LINK_EXPORTS(exports);',
       '  exports.D = exports.a = void 0;',
       '  _$$_LINK_EXPORTS(_dependencyMap[0], exports, ["a", "D"], ["a", "default"], "./m");',
       '  _$$_LINK_EXPORTS(_dependencyMap[1], exports, "./n");',
@@ -523,9 +580,7 @@ test.each([
       '__d(function (g, r, i, a, m, e, d, l) {',
       '  "use strict";',
       '',
-      "  Object.defineProperty(e, '__esModule', {",
-      '    value: true',
-      '  });',
+      '  l(e);',
       '  e.D = e.a = void 0;',
       '  l(d[0], e, ["a", "D"], ["a", "default"]);',
       '  l(d[1], e);',

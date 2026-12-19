@@ -39,8 +39,8 @@ export type Options = Readonly<{
   importDefault: string,
   importAll: string,
   // Give imports and exports ES module live bindings. The name of the function
-  // that the module system passes to a module with live bindings, to re-export
-  // from another module.
+  // that the module system passes to a module with live bindings, to mark its
+  // exports as an ES module's and to re-export from another module.
   linkExports?: string,
   resolve: boolean,
   out?: {isESModule: boolean, ...},
@@ -791,7 +791,16 @@ export default function importExportPlugin({
             state.reexported.length ||
             state.deferredExports.length
           ) {
-            body.unshift(esModuleExportTemplate());
+            body.unshift(
+              linkExports != null
+                ? // The module system defines the same property, in less code.
+                  t.expressionStatement(
+                    t.callExpression(t.identifier(linkExports), [
+                      t.identifier('exports'),
+                    ]),
+                  )
+                : esModuleExportTemplate(),
+            );
             if (state.opts.out) {
               state.opts.out.isESModule = true;
             }

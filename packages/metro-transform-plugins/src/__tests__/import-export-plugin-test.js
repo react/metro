@@ -832,7 +832,7 @@ test('export defer', () => {
     [markDeferred, importExportPlugin],
     "export {default as A} from 'foo';",
     `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       Object.defineProperty(exports, "A", {
         enumerable: true,
         get: function () { return _$$_IMPORT_DEFAULT('foo').default; }
@@ -861,9 +861,54 @@ describe('with live bindings', () => {
     const transformedCode = generate(
       transformToAst([importExportPlugin], code, liveOpts),
     ).code;
-    vm.runInNewContext('"use strict";\n' + transformedCode, {exports});
+    vm.runInNewContext('"use strict";\n' + transformedCode, {
+      exports,
+      _$$_LINK_EXPORTS: (target: unknown, ...rest: ReadonlyArray<unknown>) => {
+        expect([target, ...rest]).toEqual([exports]);
+      },
+    });
     return exports;
   }
+
+  test('has the module system mark the exports as an ES module, before anything else', () => {
+    const code = `
+      import {x} from 'foo';
+      export * from 'bar';
+      export function f() {}
+      export let count = x;
+      count++;
+    `;
+
+    const expected = `
+      _$$_LINK_EXPORTS(exports);
+      Object.defineProperty(exports, "count", {
+        enumerable: true,
+        get: function () { return count; }
+      });
+      exports.f = f;
+      var _foo = require('foo');
+      _$$_LINK_EXPORTS('bar', exports);
+      function f() {}
+      let count = _foo.x;
+      count++;
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('marks nothing in a module with no exports', () => {
+    const code = `
+      import {x} from 'foo';
+      x();
+    `;
+
+    const expected = `
+      var _foo = require('foo');
+      (0, _foo.x)();
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
 
   test('exports each declaration where it is defined', () => {
     const code = `
@@ -881,7 +926,7 @@ describe('with live bindings', () => {
     `;
 
     const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       exports.f = f;
       exports.default = _default;
       var _foo = require('foo');
@@ -919,7 +964,7 @@ describe('with live bindings', () => {
     `;
 
     const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       var _foo = _$$_IMPORT_DEFAULT('foo');
       var _foo2 = require('foo');
       var ns = _$$_IMPORT_ALL('bar');
@@ -973,7 +1018,7 @@ describe('with live bindings', () => {
     `;
 
     const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       _$$_LINK_EXPORTS('foo', exports, ["default", "a"]);
       var _bar = require('bar');
       _$$_LINK_EXPORTS('bar', exports, ["E", "c", "c2"], ["default", "b", "b"]);
@@ -993,7 +1038,7 @@ describe('with live bindings', () => {
     `;
 
     const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       require('first');
       _$$_LINK_EXPORTS('foo', exports, ["a", "c", "D"], ["a", "b", "default"]);
       _$$_LINK_EXPORTS('bar', exports, ["default"]);
@@ -1022,7 +1067,7 @@ describe('with live bindings', () => {
         export const os = Platform.OS;
       `,
       `
-        Object.defineProperty(exports, '__esModule', {value: true});
+        _$$_LINK_EXPORTS(exports);
         var _UtilitiesPlatfor = require('../Utilities/Platform');
         const os = "ios";
         exports.os = os;
@@ -1055,7 +1100,7 @@ describe('with live bindings', () => {
     `;
 
     const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       Object.defineProperty(exports, "count", {
         enumerable: true,
         get: function () { return count; }
@@ -1100,9 +1145,7 @@ describe('with live bindings', () => {
 
     expect(generate(folded).code).toBe(
       [
-        "Object.defineProperty(exports, '__esModule', {",
-        '  value: true',
-        '});',
+        '_$$_LINK_EXPORTS(exports);',
         'exports.f = f;',
         'function f() {}',
         'const g = () => 1;',
@@ -1125,7 +1168,7 @@ describe('with live bindings', () => {
     `;
 
     const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
+      _$$_LINK_EXPORTS(exports);
       exports.default = exports.later = exports.b = exports.a = void 0;
       Object.defineProperty(exports, "reassigned", {
         enumerable: true,
@@ -1153,7 +1196,7 @@ describe('with live bindings', () => {
       [importExportPlugin],
       "export * from 'foo'; export function f() {}",
       `
-        Object.defineProperty(exports, '__esModule', {value: true});
+        _$$_LINK_EXPORTS(exports);
         exports.f = f;
         _$$_LINK_EXPORTS('foo', exports);
         function f() {}
