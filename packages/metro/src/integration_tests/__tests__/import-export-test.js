@@ -59,7 +59,12 @@ test('builds a simple bundle', async () => {
   await expect(object.asyncImportESM).resolves.toMatchSnapshot();
 });
 
-async function build(entry, {dev = false, liveBindings}) {
+// Where `cachedRequires` is set, Hermes compiles a `require` of a literal
+// module ID to a lookup that caches the first result.
+async function build(
+  entry,
+  {cachedRequires, inlineRequires, liveBindings, transformer, ...buildOptions},
+) {
   const config = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });
@@ -67,14 +72,23 @@ async function build(entry, {dev = false, liveBindings}) {
   return await Metro.runBuild(
     {
       ...config,
+      serializer: {
+        ...config.serializer,
+        unstable_inlineDependencyMap: cachedRequires === true,
+      },
       transformer: {
         ...config.transformer,
+        ...transformer,
+        ...(cachedRequires === true
+          ? {unstable_dependencyMapReservedName: '_$$_DEPENDENCY_MAP'}
+          : null),
         getTransformOptions: async (...args) => {
           const options = await getTransformOptions(...args);
           return {
             ...options,
             transform: {
               ...options.transform,
+              ...(inlineRequires != null ? {inlineRequires} : null),
               unstable_liveBindings:
                 typeof liveBindings === 'function'
                   ? liveBindings(args[0])
@@ -84,8 +98,44 @@ async function build(entry, {dev = false, liveBindings}) {
         },
       },
     },
-    {dev, entry},
+    {
+      ...buildOptions,
+      ...(cachedRequires === true
+        ? {
+            customTransformOptions: {
+              unstable_staticHermesOptimizedRequire: true,
+            },
+          }
+        : null),
+      entry,
+    },
   );
+}
+
+// Runs a bundle built with `cachedRequires` as Hermes does: within a module
+// factory, a `require` returns what the first `require` of the same module
+// returned anywhere in the bundle.
+function execBundleWithCachedRequires(code) {
+  const cache = new Map();
+  return execBundle(code, {
+    $SHBuiltin: {
+      moduleFactory:
+        (id, factory) =>
+        (global, require, ...rest) => {
+          const cachedRequire = moduleId => {
+            if (!cache.has(moduleId)) {
+              cache.set(moduleId, require(moduleId));
+            }
+            return cache.get(moduleId);
+          };
+          return factory(
+            global,
+            Object.assign(cachedRequire, require),
+            ...rest,
+          );
+        },
+    },
+  });
 }
 
 test.each([[false], [true]])(
@@ -140,4 +190,97 @@ test('builds the module system with the transform options of the bundle', async 
     [require.resolve('../basic_bundle/import-export-cycle/index.js')],
   ]);
   expect(execBundle(result.code).default).toEqual(['a', 'D', 'a', 'D', 'a']);
+});
+
+const PADDED_REQUIRE = /\brequire +\(\d+ *\)/g;
+
+test('with unstable_liveBindings, requires default imports of ES modules where requires are cached', async () => {
+  const {code} = await build('import-export-default/index.js', {
+    cachedRequires: true,
+    dev: false,
+    liveBindings: true,
+    minify: false,
+  });
+
+  // The default imports of ./esm and ./cycle-a are rewritten, which leaves
+  // that of ./cjs.
+  expect(code.match(PADDED_REQUIRE)).toHaveLength(2);
+  expect(code.match(/_\$\$_IMPORT_DEFAULT\(\d+ *\)/g)).toHaveLength(1);
+  const {default: result, update} = execBundleWithCachedRequires(code);
+  expect(result).toEqual({
+    after: 'updated',
+    before: 'initial',
+    cjs: {default: 'not the default export', name: 'cjs'},
+    cycle: 'a',
+  });
+  expect(update).toEqual(expect.any(Function));
+});
+
+test.each([
+  ['where requires are not cached', {dev: false}],
+  ['when minifying', {cachedRequires: true, dev: false, minify: true}],
+  ['in development', {cachedRequires: true, dev: true}],
+])(
+  'with unstable_liveBindings, keeps the helper for default imports %s',
+  async (_, buildOptions) => {
+    const {code} = await build('import-export-default/index.js', {
+      minify: false,
+      ...buildOptions,
+      liveBindings: true,
+    });
+
+    expect(code.match(PADDED_REQUIRE)).toBe(null);
+    const execute =
+      buildOptions.cachedRequires === true
+        ? execBundleWithCachedRequires
+        : execBundle;
+    expect(execute(code).default).toMatchObject({
+      after: 'updated',
+      before: 'initial',
+      cycle: 'a',
+    });
+  },
+);
+
+test('with unstable_liveBindings, requires an ES module that replaces its exports and is on no import cycle', async () => {
+  const {code} = await build('import-export-default/mixed-acyclic-index.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  expect(code.match(PADDED_REQUIRE)).toHaveLength(1);
+  expect(execBundleWithCachedRequires(code).read()).toBe('helper');
+});
+
+test('with unstable_liveBindings, keeps the helper for an ES module that replaces its exports on an import cycle', async () => {
+  const {code} = await build('import-export-default/mixed-index.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  const {keys, readAll} = execBundleWithCachedRequires(code);
+  expect(keys).toEqual(['default']);
+  // A `require` gives the exports cached while ./mixed was loading.
+  expect(readAll()).toEqual(['early', 'replaced']);
+  expect(code.match(PADDED_REQUIRE)).toBe(null);
+});
+
+test('with unstable_liveBindings, keeps the helper where require may be a local binding', async () => {
+  const {code} = await build('import-export-default/shadowed-require.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  expect(code.match(PADDED_REQUIRE)).toBe(null);
+  const [read] = Object.values(execBundleWithCachedRequires(code));
+  expect(read(null)).toBe('initial');
 });

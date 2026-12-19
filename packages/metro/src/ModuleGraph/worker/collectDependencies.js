@@ -93,7 +93,9 @@ export type State = {
   dependencyTransformer: DependencyTransformer,
   dynamicRequires: DynamicRequiresBehavior,
   dependencyMapIdentifier: ?Identifier,
+  liveDefaultImportCalls: ?number,
   keepRequireNames: boolean,
+  liveDefaultImportCall: ?string,
   linkExports: ?string,
   allowOptionalDependencies: AllowOptionalDependencies,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
@@ -107,6 +109,12 @@ export type Options = Readonly<{
   dynamicRequires: DynamicRequiresBehavior,
   inlineableCalls: ReadonlyArray<string>,
   keepRequireNames: boolean,
+  /**
+   * The name of the function that a module calls to read a default import
+   * with live bindings, which `liveDefaultImportCalls` counts. It must also be
+   * one of `inlineableCalls`.
+   */
+  liveDefaultImportCall?: ?string,
   /**
    * The name of the function that a module calls to re-export from a
    * dependency with live bindings, e.g. `linkExports('m', exports, ['a'])`.
@@ -123,6 +131,11 @@ export type CollectedDependencies = Readonly<{
   ast: File,
   dependencyMapName: string,
   dependencies: ReadonlyArray<Dependency>,
+  // The number of calls to `liveDefaultImportCall`, i.e. default imports with
+  // live bindings (`importDefault(dependencyMap[0])`). Null when a binding
+  // named `require` is in scope at any of them, so that a `require` call in
+  // their place would not call the module's `require`.
+  liveDefaultImportCalls: ?number,
 }>;
 
 export interface DependencyTransformer {
@@ -174,7 +187,9 @@ export default function collectDependencies(
       options.dependencyTransformer ?? DefaultDependencyTransformer,
     dependencyMapIdentifier: null,
     dynamicRequires: options.dynamicRequires,
+    liveDefaultImportCalls: 0,
     keepRequireNames: options.keepRequireNames,
+    liveDefaultImportCall: options.liveDefaultImportCall,
     linkExports: options.linkExports,
     allowOptionalDependencies: options.allowOptionalDependencies,
     unstable_allowRequireContext: options.unstable_allowRequireContext,
@@ -336,6 +351,7 @@ export default function collectDependencies(
     ast,
     dependencies,
     dependencyMapName: nullthrows(state.dependencyMapIdentifier).name,
+    liveDefaultImportCalls: state.liveDefaultImportCalls,
   };
 }
 
@@ -612,6 +628,15 @@ function processRequireCall(
   if (linkExportsArguments.length > 0) {
     // After the module ID, and before the debug name in development.
     path.node.arguments.splice(1, 0, ...linkExportsArguments);
+  }
+  if (
+    callee.type === 'Identifier' &&
+    callee.name === state.liveDefaultImportCall
+  ) {
+    state.liveDefaultImportCalls =
+      state.liveDefaultImportCalls == null || path.scope.getBinding('require')
+        ? null
+        : state.liveDefaultImportCalls + 1;
   }
 }
 

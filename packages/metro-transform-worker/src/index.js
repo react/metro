@@ -62,6 +62,7 @@ import collectDependencies from 'metro/private/ModuleGraph/worker/collectDepende
 import {
   canDefineESModuleInterop,
   definesESModuleInterop,
+  reassignsModuleExports,
 } from 'metro/private/ModuleGraph/worker/esmClassification';
 import generateImportNames from 'metro/private/ModuleGraph/worker/generateImportNames';
 import {
@@ -215,6 +216,21 @@ export type JsOutput = Readonly<{
     // whether the runtime interop helpers treat it as an ES module. Unset when
     // that can't be determined statically.
     isESModule?: boolean,
+    // With `unstable_liveBindings`, where a `require` of a literal module ID
+    // compiles to a cached lookup in Hermes
+    // (`unstable_staticHermesOptimizedRequire` and
+    // `unstable_dependencyMapReservedName`): the number of
+    // `importDefault(<dependency>)` calls the module had before any
+    // minification, when there are any and each can be replaced with a call
+    // to the factory's `require` parameter, i.e. no other binding has its name
+    // at any of them. A serializer that looks for the calls by pattern can
+    // refuse a module where it finds a different number.
+    unstable_liveDefaultImportCalls?: number,
+    // Under the same options, set for an ES module (`isESModule`) that assigns
+    // to `module.exports`. Hermes caches the first result of such a `require`,
+    // which may be the exports that the module went on to replace, so a
+    // default import of this module must keep `importDefault`.
+    unstable_reassignsModuleExports?: boolean,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
@@ -437,6 +453,15 @@ async function transformJS(
   let dependencyMapName = '';
   let dependencies;
   let isESModule: ?boolean;
+  let liveDefaultImportCalls: ?number = null;
+  let isESModuleReassigningExports = false;
+  // Whether Hermes compiles a `require` in this module's output to a cached
+  // lookup, once the serializer has inlined the module ID.
+  const hasCachedRequires =
+    liveBindings &&
+    options.customTransformOptions?.unstable_staticHermesOptimizedRequire ===
+      true &&
+    config.unstable_dependencyMapReservedName != null;
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the
@@ -463,6 +488,7 @@ async function transformJS(
         ),
         inlineableCalls: [importDefault, importAll],
         keepRequireNames: options.dev,
+        liveDefaultImportCall: hasCachedRequires ? importDefault : null,
         linkExports,
         unstable_allowRequireContext: config.unstable_allowRequireContext,
         unstable_isESMImportAtSource:
@@ -471,12 +497,15 @@ async function transformJS(
                 importDeclarationLocs.has(locToKey(loc))
             : null,
       };
-      ({ast, dependencies, dependencyMapName} = collectDependencies(ast, opts));
+      ({ast, dependencies, dependencyMapName, liveDefaultImportCalls} =
+        collectDependencies(ast, opts));
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
       // be ruled out.
       if (definesESModuleInterop(ast)) {
         isESModule = true;
+        isESModuleReassigningExports =
+          hasCachedRequires && reassignsModuleExports(ast);
       } else if (dependencies.length === 0 && !canDefineESModuleInterop(ast)) {
         isESModule = false;
       }
@@ -532,11 +561,17 @@ async function transformJS(
     file.inputFileSize <= config.optimizationSizeLimit &&
     !config.unstable_disableNormalizePseudoGlobals
   ) {
-    reserved.push(
-      ...metroTransformPlugins.normalizePseudoGlobals(wrappedAst, {
-        reservedNames: reserved,
-      }),
+    const renamedParams = metroTransformPlugins.normalizePseudoGlobals(
+      wrappedAst,
+      {reservedNames: reserved},
     );
+    reserved.push(...renamedParams);
+  }
+  if (minify) {
+    // Nothing normalizes the parameters of a Static Hermes module factory, so
+    // the minifier names them, and may give the name of `require` to another
+    // binding.
+    liveDefaultImportCalls = null;
   }
 
   const result = generate(
@@ -585,6 +620,14 @@ async function transformJS(
         map,
         // $FlowFixMe[exponential-spread] two optional properties are only four cases
         ...(isESModule != null ? {isESModule} : null),
+        // $FlowFixMe[exponential-spread] three optional properties are only eight cases
+        ...(liveDefaultImportCalls != null && liveDefaultImportCalls > 0
+          ? {unstable_liveDefaultImportCalls: liveDefaultImportCalls}
+          : null),
+        // $FlowFixMe[exponential-spread] four optional properties are only sixteen cases
+        ...(isESModuleReassigningExports
+          ? {unstable_reassignsModuleExports: true}
+          : null),
         ...(moduleIRAnalysis != null
           ? {unstable_moduleIRAnalysis: moduleIRAnalysis}
           : null),

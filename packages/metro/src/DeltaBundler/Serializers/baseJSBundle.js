@@ -18,7 +18,38 @@ import type {
 import type {Bundle} from 'metro-runtime/src/modules/types';
 
 import getAppendScripts from '../../lib/getAppendScripts';
+import {isResolvedDependency} from '../../lib/isResolvedDependency';
+import {getJsOutput, isJsModule} from './helpers/js';
 import processModules from './helpers/processModules';
+
+/**
+ * Returns whether a module can reach itself through its dependencies, of any
+ * kind, so that it may be required while it is still loading.
+ */
+function isOnImportCycle(graph: ReadOnlyGraph<>, path: string): boolean {
+  const seen = new Set<string>();
+  // Grows as the loop finds modules to visit.
+  const queue = [path];
+  for (const next of queue) {
+    const module = graph.dependencies.get(next);
+    if (module == null) {
+      continue;
+    }
+    for (const dependency of module.dependencies.values()) {
+      if (!isResolvedDependency(dependency)) {
+        continue;
+      }
+      if (dependency.absolutePath === path) {
+        return true;
+      }
+      if (!seen.has(dependency.absolutePath)) {
+        seen.add(dependency.absolutePath);
+        queue.push(dependency.absolutePath);
+      }
+    }
+  }
+  return false;
+}
 
 export default function baseJSBundle(
   entryPoint: string,
@@ -29,6 +60,10 @@ export default function baseJSBundle(
   for (const module of graph.dependencies.values()) {
     options.createModuleId(module.path);
   }
+
+  // Whether each ES module that reassigns its exports may be required before
+  // it has done so.
+  const mayBeRequiredWhileLoading = new Map<string, boolean>();
 
   const processModulesOptions = {
     filter: options.processModuleFilter,
@@ -41,6 +76,28 @@ export default function baseJSBundle(
     sourceUrl: options.sourceUrl,
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
+    unstable_isKnownESModule: (absolutePath: string) => {
+      const dependency = graph.dependencies.get(absolutePath);
+      if (dependency == null || !isJsModule(dependency)) {
+        return false;
+      }
+      const {data} = getJsOutput(dependency);
+      if (data.isESModule !== true) {
+        return false;
+      }
+      if (data.unstable_reassignsModuleExports !== true) {
+        return true;
+      }
+      // Hermes caches the first result of a `require`, which is the exports
+      // that this module goes on to replace if the module is still loading.
+      // That takes a module that it depends on requiring it in turn.
+      let onCycle = mayBeRequiredWhileLoading.get(absolutePath);
+      if (onCycle == null) {
+        onCycle = isOnImportCycle(graph, absolutePath);
+        mayBeRequiredWhileLoading.set(absolutePath, onCycle);
+      }
+      return !onCycle;
+    },
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
   };
 

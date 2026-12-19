@@ -372,6 +372,133 @@ test('inlines live imports with inline requires', async () => {
   );
 });
 
+const LIVE_DEFAULT_IMPORT =
+  'import M from "./m"; import {n} from "./n"; export {x} from "./m"; M(M, n);';
+// With these, Hermes compiles a `require` of a literal module ID to a cached
+// lookup.
+const CACHED_REQUIRES_CONFIG = {unstable_dependencyMapReservedName: '_$$_DEPS'};
+const CACHED_REQUIRES_OPTIONS = {
+  customTransformOptions: {unstable_staticHermesOptimizedRequire: true},
+  unstable_transformProfile: 'hermes-stable',
+};
+
+test.each([
+  ['one per holder', CACHED_REQUIRES_CONFIG, CACHED_REQUIRES_OPTIONS, 1],
+  [
+    'one per inlined use',
+    CACHED_REQUIRES_CONFIG,
+    {...CACHED_REQUIRES_OPTIONS, inlineRequires: true},
+    2,
+  ],
+  [
+    'none without live bindings',
+    CACHED_REQUIRES_CONFIG,
+    {...CACHED_REQUIRES_OPTIONS, unstable_liveBindings: false},
+    undefined,
+  ],
+  [
+    'none without a Static Hermes module factory',
+    CACHED_REQUIRES_CONFIG,
+    {},
+    undefined,
+  ],
+  [
+    'none without a reserved dependency map name',
+    {},
+    CACHED_REQUIRES_OPTIONS,
+    undefined,
+  ],
+  // The minifier names the factory's parameters, and may reuse the name of
+  // `require`.
+  [
+    'none when minifying',
+    CACHED_REQUIRES_CONFIG,
+    {
+      ...CACHED_REQUIRES_OPTIONS,
+      minify: true,
+      unstable_transformProfile: 'default',
+    },
+    undefined,
+  ],
+])(
+  'counts default imports with live bindings: %s',
+  async (_, config, options, expected) => {
+    const result = await Transformer.transform(
+      {...baseConfig, ...config},
+      '/root',
+      'local/file.js',
+      Buffer.from(LIVE_DEFAULT_IMPORT, 'utf8'),
+      {
+        ...baseTransformOptions,
+        dev: false,
+        experimentalImportSupport: true,
+        unstable_liveBindings: true,
+        ...options,
+      },
+    );
+
+    expect(result.output[0].data.unstable_liveDefaultImportCalls).toBe(
+      expected,
+    );
+  },
+);
+
+const MARKER = "Object.defineProperty(exports, '__esModule', {value: true});";
+const MARKED_REASSIGNMENT =
+  'module.exports = {}; module.exports.__esModule = true;';
+
+test.each([
+  [
+    'an ES module that assigns to module.exports',
+    `${MARKER} ${MARKED_REASSIGNMENT}`,
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: true, unstable_reassignsModuleExports: true},
+  ],
+  [
+    'no ES module that keeps its exports',
+    `${MARKER} exports.default = 1; module.exports.a = 2;`,
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: true, unstable_reassignsModuleExports: undefined},
+  ],
+  [
+    'no module that is not an ES module',
+    'module.exports = {};',
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: false, unstable_reassignsModuleExports: undefined},
+  ],
+  [
+    'no module where requires are not cached',
+    `${MARKER} ${MARKED_REASSIGNMENT}`,
+    {},
+    {isESModule: true, unstable_reassignsModuleExports: undefined},
+  ],
+  [
+    'no module without live bindings',
+    `${MARKER} ${MARKED_REASSIGNMENT}`,
+    {...CACHED_REQUIRES_OPTIONS, unstable_liveBindings: false},
+    {isESModule: true, unstable_reassignsModuleExports: undefined},
+  ],
+])(
+  'marks %s as reassigning its exports',
+  async (_, contents, options, expected) => {
+    const result = await Transformer.transform(
+      {...baseConfig, ...CACHED_REQUIRES_CONFIG},
+      '/root',
+      'local/file.js',
+      Buffer.from(contents, 'utf8'),
+      {
+        ...baseTransformOptions,
+        dev: false,
+        unstable_liveBindings: true,
+        ...options,
+      },
+    );
+
+    const {isESModule, unstable_reassignsModuleExports} = result.output[0].data;
+    expect({isESModule, unstable_reassignsModuleExports}).toEqual(expected);
+  },
+);
+
 test.each([
   [
     'dev',

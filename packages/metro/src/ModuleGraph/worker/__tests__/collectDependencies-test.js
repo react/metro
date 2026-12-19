@@ -1172,6 +1172,42 @@ test('does not collect live re-exports without linkExports', () => {
   expect(collectDependencies(ast, opts).dependencies).toEqual([]);
 });
 
+const liveDefaultImportOpts: Options = {
+  ...opts,
+  inlineableCalls: ['importDefault', 'importAll'],
+  liveDefaultImportCall: 'importDefault',
+};
+
+test('counts the calls to liveDefaultImportCall', () => {
+  const ast = astFromCode(`
+    importDefault('a').default;
+    importDefault('a').default;
+    importAll('b');
+    require('c');
+  `);
+  expect(
+    collectDependencies(ast, liveDefaultImportOpts).liveDefaultImportCalls,
+  ).toBe(2);
+});
+
+test('counts no calls without liveDefaultImportCall', () => {
+  const ast = astFromCode("importDefault('a');");
+  expect(
+    collectDependencies(ast, {...opts, inlineableCalls: ['importDefault']})
+      .liveDefaultImportCalls,
+  ).toBe(0);
+});
+
+test('does not count the calls when a binding named require is in scope at one', () => {
+  const ast = astFromCode(`
+    importDefault("a");
+    function f(require) { return importDefault("a"); }
+  `);
+  expect(
+    collectDependencies(ast, liveDefaultImportOpts).liveDefaultImportCalls,
+  ).toBeNull();
+});
+
 test('ignores require functions defined by lower scopes', () => {
   const ast = astFromCode(`
     const a = require('b/lib/a');

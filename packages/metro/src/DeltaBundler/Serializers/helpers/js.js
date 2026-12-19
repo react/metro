@@ -46,6 +46,15 @@ export type Options = Readonly<{
   // references, instead of being appended as a dependency-map array argument.
   dependencyMapReservedName?: ?string,
   unstable_inlineDependencyMap?: boolean,
+  // Whether the dependency at a path is known to be an ES module whose
+  // `require` always returns the same object. When set, with inlined module
+  // IDs and not in dev, default imports of those modules skip the
+  // `importDefault` helper (see `inlineESModuleDefaultImports`), and Hermes
+  // caches the first result of each `require`. So this must return false for
+  // a module with `unstable_reassignsModuleExports` in its output, unless
+  // nothing can require that module while it is still loading, i.e. the
+  // module is not on an import cycle.
+  unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
   // `isResolvedDependency` has narrowed the dep. Default builds a `.bundle?`
@@ -69,15 +78,36 @@ export function wrapModule(module: Module<>, options: Options): string {
     return output.data.code;
   }
 
-  const code = inlineModuleIdPlaceholder(
+  let code = inlineModuleIdPlaceholder(
     output.data.code,
     options.createModuleId(module.path),
   );
 
-  if (
+  const liveDefaultImportCalls = output.data.unstable_liveDefaultImportCalls;
+  const isKnownESModule = options.unstable_isKnownESModule;
+  const inlinesDependencyIds =
     options.unstable_inlineDependencyMap === true &&
-    options.dependencyMapReservedName != null
+    options.dependencyMapReservedName != null;
+  // Only a `require` of a literal module ID is cheaper than the helper. In
+  // dev, an HMR update doesn't resend the importers of a module that changed
+  // between ES module and CommonJS.
+  if (
+    liveDefaultImportCalls != null &&
+    isKnownESModule != null &&
+    inlinesDependencyIds &&
+    !options.dev
   ) {
+    const dependencies = Array.from(module.dependencies.values());
+    code = inlineESModuleDefaultImports(code, liveDefaultImportCalls, index => {
+      const dependency = dependencies[index];
+      return (
+        isResolvedDependency(dependency) &&
+        isKnownESModule(dependency.absolutePath)
+      );
+    });
+  }
+
+  if (inlinesDependencyIds && options.dependencyMapReservedName != null) {
     return wrapModuleWithInlinedDependencyIds(
       module,
       code,
@@ -123,6 +153,61 @@ export function inlineModuleIdPlaceholder(
     idStr.padEnd(MODULE_ID_PLACEHOLDER.length) +
     code.slice(index + MODULE_ID_PLACEHOLDER.length)
   );
+}
+
+const FACTORY_PARAMS_REGEX = /^[^{]*?\bfunction[\t ]*\(([^)]*)\)/;
+
+/**
+ * Rewrites the default imports of known ES modules, which the transformer
+ * emits under `unstable_liveBindings` as `importDefault(<dependency>)`, to
+ * `require(<dependency>)`, which returns the same object for an ES module.
+ * Each remaining token keeps its position, so that the module's source map
+ * stays valid:
+ *
+ *   _$$_IMPORT_DEFAULT(_dependencyMap[0]).default
+ *   require           (_dependencyMap[0]).default
+ *
+ * Calls are found by pattern, with the names that the factory's parameters
+ * have after minification. Nothing is rewritten unless there are as many
+ * matches as the transformer counted calls (`expectedCalls`).
+ */
+export function inlineESModuleDefaultImports(
+  code: string,
+  expectedCalls: number,
+  isESModuleDependency: (dependencyIndex: number) => boolean,
+): string {
+  // In the order of `buildParameters` in `ModuleGraph/worker/JsFileWrapping`.
+  const [, requireParam, importDefaultParam, , , , dependencyMapParam] =
+    FACTORY_PARAMS_REGEX.exec(code)?.[1].split(',') ?? [];
+  if (dependencyMapParam == null) {
+    return code;
+  }
+  const requireName = requireParam.trim();
+  const importDefaultName = importDefaultParam.trim();
+  if (requireName.length > importDefaultName.length) {
+    return code;
+  }
+  const paddedRequireName = requireName.padEnd(importDefaultName.length);
+
+  const WS = '[\t ]*';
+  const liveDefaultImportRegex = new RegExp(
+    // Not a property or part of a longer name.
+    '(?<![\\w$.#])' +
+      escapeRegex(importDefaultName) +
+      `(${WS}\\(${WS}${escapeRegex(dependencyMapParam.trim())}${WS}\\[${WS}([0-9]+)${WS}\\]${WS}\\))`,
+    'g',
+  );
+  let calls = 0;
+  const inlinedCode = code.replace(
+    liveDefaultImportRegex,
+    (call, dependencyArgument, dependencyIndex) => {
+      calls++;
+      return isESModuleDependency(Number.parseInt(dependencyIndex, 10))
+        ? paddedRequireName + dependencyArgument
+        : call;
+    },
+  );
+  return calls === expectedCalls ? inlinedCode : code;
 }
 
 function getModuleVerboseName(module: Module<>, options: Options): string {

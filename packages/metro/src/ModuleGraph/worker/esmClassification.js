@@ -753,6 +753,24 @@ function isOpenWorld(path: NodePath<>): boolean {
 }
 
 /**
+ * Returns whether the module assigns to `module.exports` anywhere, so that
+ * the object it exports may not be the one it began with. A module that
+ * `definesESModuleInterop` accepts can replace its exports in no other way.
+ */
+export function reassignsModuleExports(ast: BabelNodeFile): boolean {
+  let reassigns = false;
+  traverse(ast, {
+    AssignmentExpression(path) {
+      if (getExportsObjectKind(path.node.left) === 'module.exports') {
+        reassigns = true;
+        path.stop();
+      }
+    },
+  });
+  return reassigns;
+}
+
+/**
  * Returns whether the module might define `exports.__esModule` anywhere,
  * i.e. whether `definesESModuleInterop` returning false could be a false
  * negative (e.g. a bundle handing its exports to webpack's

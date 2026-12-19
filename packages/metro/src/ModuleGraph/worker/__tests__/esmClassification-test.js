@@ -12,6 +12,7 @@
 import {
   canDefineESModuleInterop,
   definesESModuleInterop,
+  reassignsModuleExports,
 } from '../esmClassification';
 import {parse} from '@babel/parser';
 
@@ -333,5 +334,24 @@ describe('canDefineESModuleInterop', () => {
     test('when the exports object is returned from the module scope', () => {
       expect(canDefine('someRegistry.register(module.exports);')).toBe(true);
     });
+  });
+});
+
+describe('reassignsModuleExports', () => {
+  test.each([
+    ['module.exports = {};'],
+    ['function f() { return (module.exports = f), f; }'],
+    ['module.exports = f, module.exports.__esModule = true;'],
+  ])('detects %s', code => {
+    expect(reassignsModuleExports(ast(code))).toBe(true);
+  });
+
+  test.each([
+    ['exports.a = 1;'],
+    ['module.exports.a = 1;'],
+    ["Object.defineProperty(module.exports, '__esModule', {value: true});"],
+    ['const current = module.exports;'],
+  ])('ignores %s', code => {
+    expect(reassignsModuleExports(ast(code))).toBe(false);
   });
 });
