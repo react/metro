@@ -342,6 +342,63 @@ test('gives exports live bindings with unstable_liveBindings', async () => {
   );
 });
 
+test('inlines live imports with inline requires', async () => {
+  // Inline requires must not inline `original`, which is assigned back later.
+  const contents = [
+    'import M from "./m";',
+    'const original = M.connect;',
+    'export function restore() { M.connect = original; }',
+  ].join('\n');
+
+  const result = await Transformer.transform(
+    baseConfig,
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+      inlineRequires: true,
+      unstable_liveBindings: true,
+    },
+  );
+
+  const {code} = result.output[0].data;
+  expect(code).toContain(
+    'var original = _$$_IMPORT_DEFAULT(_dependencyMap[0], "./m").default.connect;',
+  );
+  expect(code).toContain(
+    '_$$_IMPORT_DEFAULT(_dependencyMap[0], "./m").default.connect = original;',
+  );
+});
+
+test('tells module IR analyzers about unstable_liveBindings', async () => {
+  jest.mock(
+    'live-bindings-analyzer',
+    () => ({analyze: file => file.liveBindings}),
+    {virtual: true},
+  );
+
+  const transform = (unstable_liveBindings: boolean) =>
+    Transformer.transform(
+      {
+        ...baseConfig,
+        unstable_moduleIRAnalyzers: {liveBindings: 'live-bindings-analyzer'},
+      },
+      '/root',
+      'local/file.js',
+      Buffer.from('arbitrary(code);', 'utf8'),
+      {...baseTransformOptions, unstable_liveBindings},
+    );
+
+  expect(
+    (await transform(true)).output[0].data.unstable_moduleIRAnalysis,
+  ).toEqual({liveBindings: true});
+  expect(
+    (await transform(false)).output[0].data.unstable_moduleIRAnalysis,
+  ).toEqual({liveBindings: false});
+});
+
 test.each([
   [
     'an ES module',

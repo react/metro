@@ -118,7 +118,36 @@ export default class IncrementalBundler {
       lazy: false,
     },
   ): Promise<OutputGraph> {
+    const {graph} = await this._buildGraphForEntries(
+      entryFiles,
+      transformOptions,
+      resolverOptions,
+      otherOptions,
+    );
+    return graph;
+  }
+
+  async _buildGraphForEntries(
+    entryFiles: ReadonlyArray<string>,
+    transformOptions: TransformInputOptions,
+    resolverOptions: ResolverInputOptions,
+    otherOptions: OtherOptions,
+  ): Promise<{
+    graph: OutputGraph,
+    // Whether the graph's modules are transformed with live bindings.
+    unstable_liveBindings: boolean,
+  }> {
     const absoluteEntryFiles = await this._getAbsoluteEntryFiles(entryFiles);
+
+    const {transform, unstable_liveBindings} =
+      await transformHelpers.getTransformFnAndOptions(
+        absoluteEntryFiles,
+        this._bundler,
+        this._deltaBundler,
+        this._config,
+        transformOptions,
+        resolverOptions,
+      );
 
     const graph = await this._deltaBundler.buildGraph(absoluteEntryFiles, {
       resolve: await transformHelpers.getResolveDependencyFn(
@@ -126,14 +155,7 @@ export default class IncrementalBundler {
         transformOptions.platform,
         resolverOptions,
       ),
-      transform: await transformHelpers.getTransformFn(
-        absoluteEntryFiles,
-        this._bundler,
-        this._deltaBundler,
-        this._config,
-        transformOptions,
-        resolverOptions,
-      ),
+      transform,
       transformOptions,
       onProgress: otherOptions.onProgress,
       lazy: otherOptions.lazy,
@@ -153,7 +175,7 @@ export default class IncrementalBundler {
       reset: true,
     });
 
-    return graph;
+    return {graph, unstable_liveBindings};
   }
 
   async getDependencies(
@@ -213,7 +235,7 @@ export default class IncrementalBundler {
     readonly graph: OutputGraph,
     readonly prepend: ReadonlyArray<Module<>>,
   }> {
-    const graph = await this.buildGraphForEntries(
+    const {graph, unstable_liveBindings} = await this._buildGraphForEntries(
       [entryFile],
       transformOptions,
       resolverOptions,
@@ -224,7 +246,8 @@ export default class IncrementalBundler {
 
     const prepend = await getPrependedScripts(
       this._config,
-      transformOptionsWithoutType,
+      // The module system is built for the modules that it will run.
+      {...transformOptionsWithoutType, unstable_liveBindings},
       resolverOptions,
       this._bundler,
       this._deltaBundler,

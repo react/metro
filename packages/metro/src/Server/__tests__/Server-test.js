@@ -98,7 +98,10 @@ describe('processRequest', () => {
 
     jest.doMock('../../lib/transformHelpers', () => ({
       ...jest.requireActual('../../lib/transformHelpers'),
-      getTransformFn,
+      getTransformFnAndOptions: async (...args) => ({
+        transform: getTransformFn(...args),
+        unstable_liveBindings: false,
+      }),
       getResolveDependencyFn,
     }));
 

@@ -16,6 +16,13 @@
 
 declare var __DEV__: boolean;
 declare var __METRO_GLOBAL_PREFIX__: string;
+// Whether to pass module factories what the output of
+// `transform.unstable_liveBindings` expects. Metro's transformer replaces this
+// with a boolean, and keeps only the code for that value. Built in any other
+// way this name is undeclared, so each use first checks that it's defined, and
+// modules run as they do without live bindings, in a module system that
+// carries the code for both.
+declare var __METRO_LIVE_BINDINGS__: boolean;
 
 // A simpler $ArrayLike<T>. Not iterable and doesn't have a `length`.
 // This is compatible with actual arrays as well as with objects that look like
@@ -524,15 +531,25 @@ function loadModuleImplementation(
     // keep args in sync with defineModuleCode in
     // metro/src/Resolver/index.js
     // and metro/src/ModuleGraph/worker.js
-    factory(
-      global,
-      metroRequire,
-      metroImportDefault,
-      metroImportAll,
-      moduleObject,
-      moduleObject.exports,
-      dependencyMap,
-    );
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+      ? factory(
+          global,
+          metroRequire,
+          metroImportLive,
+          metroImportAll,
+          moduleObject,
+          moduleObject.exports,
+          dependencyMap,
+        )
+      : factory(
+          global,
+          metroRequire,
+          metroImportDefault,
+          metroImportAll,
+          moduleObject,
+          moduleObject.exports,
+          dependencyMap,
+        );
 
     // avoid removing factory in DEV mode as it breaks HMR
     if (!__DEV__) {
@@ -1151,3 +1168,55 @@ if (__DEV__) {
     );
   };
 }
+
+// #region Live bindings
+
+// These declarations come after every use of them, so that no trace of them is
+// left when this is built without live bindings.
+if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
+  // Passed to module factories in place of `metroImportDefault`. Returns an
+  // object to read the module's default export from at each use: the exports
+  // of an ES module, which may still be loading, or `{default: exports}` for
+  // any other module. Cached once the module has loaded.
+  var metroImportLive = (
+    moduleId: ModuleID | VerboseModuleNameForDev,
+  ): any | Exports => {
+    if (__DEV__ && typeof moduleId === 'string') {
+      const verboseName = moduleId;
+      moduleId = getModuleIdForVerboseName(verboseName);
+    }
+
+    // $FlowFixMe[incompatible-type]: at this point we know that moduleId is a number
+    const moduleIdReallyIsNumber: number = moduleId;
+
+    const maybeInitializedModule = modules.get(moduleIdReallyIsNumber);
+
+    if (
+      maybeInitializedModule &&
+      maybeInitializedModule.importedDefault !== EMPTY
+    ) {
+      return maybeInitializedModule.importedDefault;
+    }
+
+    const exports: Exports = metroRequire(moduleIdReallyIsNumber);
+    const importedLive: any | Exports =
+      exports && exports.__esModule ? exports : {default: exports};
+
+    // $FlowFixMe[incompatible-type] `metroRequire` throws for an unknown module
+    const initializedModule: ModuleDefinition = modules.get(
+      moduleIdReallyIsNumber,
+    );
+    if (!isLoading(moduleIdReallyIsNumber, initializedModule)) {
+      initializedModule.importedDefault = importedLive;
+    }
+    return importedLive;
+  };
+
+  // The module record's `importedDefault` holds what `metroImportLive`
+  // returns, so `importDefault` is derived from that.
+  metroRequire.importDefault = (
+    moduleId: ModuleID | VerboseModuleNameForDev,
+  ): any | Exports => metroImportLive(moduleId).default;
+}
+
+// #endregion

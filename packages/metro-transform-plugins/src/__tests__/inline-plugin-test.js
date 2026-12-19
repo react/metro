@@ -119,6 +119,68 @@ describe('inline constants', () => {
     });
   });
 
+  describe('__METRO_LIVE_BINDINGS__', () => {
+    const code = `
+      var a = typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__;
+      var b = a.__METRO_LIVE_BINDINGS__ ? __METRO_LIVE_BINDINGS__ : null;
+      if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
+        var live = 1;
+        live();
+      }
+      if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) live();
+      else snapshot();
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__ ? live(1) : snapshot(1);
+    `;
+
+    test.each([[true], [false]])(
+      'keeps only the code for liveBindings: true (dev: %s)',
+      dev => {
+        compare(
+          [inlinePlugin],
+          code,
+          `
+            var a = true;
+            var b = a.__METRO_LIVE_BINDINGS__ ? true : null;
+            var live = 1;
+            live();
+            live();
+            live(1);
+          `,
+          {dev, liveBindings: true},
+        );
+      },
+    );
+
+    test.each([[true], [false]])(
+      'keeps only the code for liveBindings: false (dev: %s)',
+      dev => {
+        compare(
+          [inlinePlugin],
+          code,
+          `
+            var a = false;
+            var b = a.__METRO_LIVE_BINDINGS__ ? false : null;
+            snapshot();
+            snapshot(1);
+          `,
+          {dev, liveBindings: false},
+        );
+      },
+    );
+
+    test('leaves it alone without the liveBindings option', () => {
+      compare([inlinePlugin], code, code, {dev: false});
+    });
+
+    test("doesn't replace a local variable", () => {
+      const local = `
+        var __METRO_LIVE_BINDINGS__ = false;
+        var a = __METRO_LIVE_BINDINGS__ ? 1 : 2;
+      `;
+      compare([inlinePlugin], local, local, {dev: false, liveBindings: true});
+    });
+  });
+
   test('replaces Platform.OS in the code if Platform is a global', () => {
     const code = `
       function a() {
