@@ -103,6 +103,8 @@ describe('FallbackWatcher', () => {
         const error = new Error(`Cannot watch path '${String(dir)}'.`);
         // $FlowFixMe[prop-missing] code
         error.code = failure.code;
+        // $FlowFixMe[prop-missing] syscall
+        error.syscall = 'watch';
         throw error;
       }
       listeners.set(String(dir), listener);
@@ -1045,6 +1047,8 @@ function fsError(code: string, path: string): Error {
   const error = new Error(`${code}: ${path}`);
   // $FlowFixMe[prop-missing] code
   error.code = code;
+  // $FlowFixMe[prop-missing] syscall
+  error.syscall = 'watch';
   return error;
 }
 

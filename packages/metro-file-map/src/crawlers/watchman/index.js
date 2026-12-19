@@ -21,6 +21,7 @@ import type {
 import type {WatchmanQueryResponse, WatchmanWatchResponse} from 'fb-watchman';
 
 import canWatchmanSync from '../../lib/canWatchmanSync';
+import getResourceLimitAdvice from '../../lib/getResourceLimitAdvice';
 import hasIncludedExtension from '../../lib/hasIncludedExtension';
 import normalizePathSeparatorsToPosix from '../../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../../lib/normalizePathSeparatorsToSystem';
@@ -44,8 +45,10 @@ const watchmanURL = 'https://facebook.github.io/watchman/docs/troubleshooting';
 
 function makeWatchmanError(error: Error): Error {
   error.message =
-    `Watchman error: ${error.message.trim()}. Make sure watchman ` +
-    `is running for this project. See ${watchmanURL}.`;
+    `Watchman error: ${error.message.trim()}.` +
+    (getResourceLimitAdvice(error) != null
+      ? ''
+      : ` Make sure watchman is running for this project. See ${watchmanURL}.`);
   return error;
 }
 
@@ -82,6 +85,9 @@ export default async function watchmanCrawl({
   let clientError;
   client.on('error', error => {
     clientError = makeWatchmanError(error);
+    // fb-watchman doesn't answer the commands waiting on a connection that
+    // fails. Ending the client does, with an error.
+    client.end();
   });
 
   const cmd = async <T>(
@@ -330,7 +336,7 @@ export default async function watchmanCrawl({
     perfLogger?.point('watchmanCrawl_end');
     abortSignal?.throwIfAborted();
     throw (
-      queryError ?? clientError ?? new Error('Watchman file results missing')
+      clientError ?? queryError ?? new Error('Watchman file results missing')
     );
   }
 

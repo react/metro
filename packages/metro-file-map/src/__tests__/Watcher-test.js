@@ -466,17 +466,59 @@ describe('Watcher with a backend that fails', () => {
     await watcher.crawl(emptyState());
     await watcher.watch(() => {});
 
-    const cause = errnoError('EIO');
+    const cause = errnoError('EMFILE');
     mockStartedBackends[0].emitError(cause);
 
     expect(errors).toHaveLength(1);
     const [error] = errors;
     expect(error).toBeInstanceOf(WatchError);
     expect(error.root).toBe(path.resolve(rootDir));
-    expect(error.code).toBe('EIO');
+    expect(error.code).toBe('EMFILE');
     expect(error.cause).toBe(cause);
     expect(error.message).toContain(rootDir);
+    expect(error.message).toContain('too many files open');
     expect(mockStoppedRoots).toEqual([rootDir]);
+  });
+
+  test.each([
+    [
+      'opendir(/other/dir) -> Too many open files',
+      ['Watchman has run out of open files', 'watchman watch-del-all'],
+      ['.watchmanconfig'],
+    ],
+    [
+      'Socket not found',
+      ["Usually this happens when watchman isn't running", '.watchmanconfig'],
+      ['open files'],
+    ],
+  ])(
+    'explains why a Watchman crawl failed with "%s"',
+    async (message, included, excluded) => {
+      mockWatchmanCrawl.mockImplementation(async () => {
+        throw new Error(message);
+      });
+      mockNodeCrawl.mockImplementation(async () => crawlResult([]));
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      await createWatcher(true).crawl(emptyState());
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [warning] = warn.mock.calls[0];
+      expect(warning).toContain(message);
+      for (const text of included) {
+        expect(warning).toContain(text);
+      }
+      for (const text of excluded) {
+        expect(warning).not.toContain(text);
+      }
+      warn.mockRestore();
+    },
+  );
+
+  test("a WatchError has the code of an error wrapped by the node crawler's", () => {
+    const cause = new Error('Failed to read /dir', {
+      cause: errnoError('EMFILE'),
+    });
+    expect(new WatchError(rootDir, cause).code).toBe('EMFILE');
   });
 
   test('does not start the failed backend again on watch()', async () => {
@@ -593,6 +635,16 @@ describe('Watcher with a backend that fails to start', () => {
     await jest.advanceTimersByTimeAsync(0);
     expect(mockStartedBackends.map(b => b.root)).toEqual([rootDir]);
     expect(mockStoppedRoots).toEqual([otherRoot, rootDir]);
+  });
+
+  test('crawl() explains a resource limit that stops a backend starting', async () => {
+    const error = new Error('EMFILE: too many open files');
+    // $FlowFixMe[prop-missing] - Node's system errors carry a code.
+    error.code = 'EMFILE';
+    mockStartError = error;
+    await expect(
+      createWatcher(false, null, true).crawl(emptyState()),
+    ).rejects.toMatchObject({name: 'WatchError', code: 'EMFILE', cause: error});
   });
 });
 
