@@ -114,14 +114,14 @@ test.each([[false], [true]])(
 );
 
 test.each([[false], [true]])(
-  'reads imports in a cycle at each use with unstable_liveBindings (dev: %s)',
+  'reads imports and re-exports in a cycle at each use with unstable_liveBindings (dev: %s)',
   async dev => {
     const result = await build('import-export-cycle/index.js', {
       dev,
       liveBindings: true,
     });
 
-    expect(execBundle(result.code).default).toEqual(['a', 'D']);
+    expect(execBundle(result.code).default).toEqual(['a', 'D', 'a', 'D', 'a']);
   },
 );
 
@@ -139,5 +139,5 @@ test('builds the module system with the transform options of the bundle', async 
   expect(calls).toEqual([
     [require.resolve('../basic_bundle/import-export-cycle/index.js')],
   ]);
-  expect(execBundle(result.code).default).toEqual(['a', 'D']);
+  expect(execBundle(result.code).default).toEqual(['a', 'D', 'a', 'D', 'a']);
 });
