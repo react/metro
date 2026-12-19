@@ -162,6 +162,7 @@ export type JsTransformOptions = Readonly<{
   nonInlinedRequires?: ReadonlyArray<string>,
   platform: ?string,
   type: Type,
+  unstable_liveBindings?: boolean,
   unstable_memoizeInlineRequires?: boolean,
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string>,
   unstable_staticHermesOptimizedRequire?: boolean,
@@ -353,6 +354,7 @@ async function transformJS(
       {
         importAll,
         importDefault,
+        liveBindings: options.unstable_liveBindings === true,
         resolve: false,
       } as ImportExportPluginOptions,
     ]);
