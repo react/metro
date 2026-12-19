@@ -116,6 +116,7 @@ async function calcTransformerOptions(
     nonInlinedRequires:
       transform?.nonInlinedRequires || baseIgnoredInlineRequires,
     type: 'module',
+    unstable_liveBindings: transform?.unstable_liveBindings || false,
     unstable_memoizeInlineRequires:
       transform?.unstable_memoizeInlineRequires || false,
     unstable_nonMemoizedInlineRequires:

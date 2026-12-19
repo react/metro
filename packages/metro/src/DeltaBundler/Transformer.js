@@ -201,6 +201,7 @@ export default class Transformer {
       platform,
       type,
       unstable_transformProfile,
+      unstable_liveBindings,
       unstable_memoizeInlineRequires,
       unstable_nonMemoizedInlineRequires,
       ...extra
@@ -250,6 +251,7 @@ export default class Transformer {
       nonInlinedRequires,
       platform,
       type,
+      unstable_liveBindings,
       unstable_memoizeInlineRequires,
       unstable_nonMemoizedInlineRequires,
       unstable_transformProfile,

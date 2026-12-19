@@ -322,6 +322,26 @@ test('transforms import/export syntax when experimental flag is on', async () =>
   ]);
 });
 
+test('gives exports live bindings with unstable_liveBindings', async () => {
+  const contents = 'export let a = 1;\na++;';
+
+  const result = await Transformer.transform(
+    baseConfig,
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+      unstable_liveBindings: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toMatch(
+    /Object\.defineProperty\(exports, "a", \{[^]*return a;/,
+  );
+});
+
 test.each([
   [
     'an ES module',

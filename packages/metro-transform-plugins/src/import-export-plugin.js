@@ -36,6 +36,8 @@ import nullthrows from 'nullthrows';
 export type Options = Readonly<{
   importDefault: string,
   importAll: string,
+  // Give exports ES module live bindings.
+  liveBindings?: boolean,
   resolve: boolean,
   out?: {isESModule: boolean, ...},
 }>;
@@ -651,35 +653,18 @@ export default function importExportPlugin({
             body.unshift(e.node);
           });
 
-          state.exportNamed.forEach(
-            (e: {local: string, remote: string, loc: ?SourceLocation, ...}) => {
-              body.push(
-                withLocation(
-                  exportTemplate({
-                    LOCAL: t.identifier(e.local),
-                    REMOTE: t.identifier(e.remote),
-                  }),
-                  e.loc,
-                ),
-              );
-            },
-          );
-
-          body.push(...state.deferredExports);
-
-          state.exportDefault.forEach(
-            (e: {local: string, loc: ?SourceLocation, ...}) => {
-              body.push(
-                withLocation(
-                  exportTemplate({
-                    LOCAL: t.identifier(e.local),
-                    REMOTE: t.identifier('default'),
-                  }),
-                  e.loc,
-                ),
-              );
-            },
-          );
+          // `export *` overwrites the exports that are defined before it runs,
+          // so a module with one exports at the end.
+          if (
+            state.opts.liveBindings === true &&
+            state.exportAll.length === 0
+          ) {
+            // Imports and moved declarations aren't in the scope yet.
+            path.scope.crawl();
+            exportWhereDefined(path, state);
+          } else {
+            exportAtEnd(body, state);
+          }
 
           if (
             state.exportDefault.length ||
@@ -698,4 +683,98 @@ export default function importExportPlugin({
       },
     },
   };
+
+  function exportAtEnd(body: Array<Statement>, state: State): void {
+    state.exportNamed.forEach(
+      (e: {local: string, remote: string, loc: ?SourceLocation, ...}) => {
+        body.push(
+          withLocation(
+            exportTemplate({
+              LOCAL: t.identifier(e.local),
+              REMOTE: t.identifier(e.remote),
+            }),
+            e.loc,
+          ),
+        );
+      },
+    );
+
+    body.push(...state.deferredExports);
+
+    state.exportDefault.forEach(
+      (e: {local: string, loc: ?SourceLocation, ...}) => {
+        body.push(
+          withLocation(
+            exportTemplate({
+              LOCAL: t.identifier(e.local),
+              REMOTE: t.identifier('default'),
+            }),
+            e.loc,
+          ),
+        );
+      },
+    );
+  }
+
+  /**
+   * Exports each binding declared at the top level of the module as soon as
+   * it's defined: function declarations before any import is evaluated, and
+   * other declarations straight after they run. A binding that is ever
+   * reassigned is exported through an accessor instead, as is an `export defer`
+   * declaration, and those are defined before any import is evaluated.
+   */
+  function exportWhereDefined(path: NodePath<Program>, state: State): void {
+    const body = path.node.body;
+    const declarations = new Map<string, Statement>();
+    for (const statement of body) {
+      for (const name of Object.keys(t.getOuterBindingIdentifiers(statement))) {
+        declarations.set(name, statement);
+      }
+    }
+
+    const hoisted: Array<Statement> = [];
+    const afterStatement = new Map<Node, Array<Statement>>();
+    const atEnd: Array<Statement> = [];
+    [
+      ...state.exportNamed,
+      ...state.exportDefault.map(e => ({...e, remote: 'default'})),
+    ].forEach(({local, remote, loc}) => {
+      if ((path.scope.getBinding(local)?.constantViolations.length ?? 0) > 0) {
+        exportDeferred(remote, t.identifier(local), loc, state);
+        return;
+      }
+      const assignment = withLocation(
+        exportTemplate({
+          LOCAL: t.identifier(local),
+          REMOTE: t.identifier(remote),
+        }),
+        loc,
+      );
+      const declaration = declarations.get(local);
+      if (declaration == null) {
+        atEnd.push(assignment);
+      } else if (declaration.type === 'FunctionDeclaration') {
+        hoisted.push(assignment);
+      } else {
+        const assignments = afterStatement.get(declaration) ?? [];
+        assignments.push(assignment);
+        afterStatement.set(declaration, assignments);
+      }
+    });
+
+    body.splice(
+      0,
+      body.length,
+      ...state.deferredExports,
+      ...hoisted,
+      ...body.flatMap(statement => [
+        statement,
+        ...(afterStatement.get(statement) ?? []),
+      ]),
+      ...atEnd,
+    );
+    // Later passes, e.g. constant folding, reuse this scope, which must
+    // include the references that the exports now make.
+    path.scope.crawl();
+  }
 }

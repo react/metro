@@ -17,6 +17,7 @@ import collectDependencies from 'metro/private/ModuleGraph/worker/collectDepende
 import nullthrows from 'nullthrows';
 
 const {compare, transformToAst} = require('../__mocks__/test-helpers');
+const constantFoldingPlugin = require('../constant-folding-plugin');
 const importExportPlugin = require('../import-export-plugin');
 const generate = require('@babel/generator').default;
 const t = require('@babel/types');
@@ -830,6 +831,147 @@ test('export defer', () => {
       opts,
     ),
   ).toThrow('Module string names are not supported');
+});
+
+describe('with live bindings', () => {
+  const liveOpts = {...opts, liveBindings: true};
+
+  function run(
+    code: string,
+    modules: {[id: string]: (exports: {[key: string]: unknown}) => unknown},
+  ): {[key: string]: unknown} {
+    const exports: {[key: string]: unknown} = {};
+    const transformedCode = generate(
+      transformToAst([importExportPlugin], code, liveOpts),
+    ).code;
+    vm.runInNewContext('"use strict";\n' + transformedCode, {
+      exports,
+      require: (id: string) => nullthrows(modules[id])(exports),
+    });
+    return exports;
+  }
+
+  test('exports each declaration where it is defined', () => {
+    const code = `
+      import {x} from 'foo';
+      export {later as alias};
+      export const a = 1, {b, c: [d]} = x;
+      export function f() {}
+      export class C {}
+      export default function () {}
+      const later = 2;
+      if (x) {
+        var nested = 1;
+      }
+      export {nested};
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      exports.f = f;
+      exports.default = _default;
+      var x = require('foo').x;
+      const a = 1, {b, c: [d]} = x;
+      exports.a = a;
+      exports.b = b;
+      exports.d = d;
+      function f() {}
+      class C {}
+      exports.C = C;
+      function _default() {}
+      const later = 2;
+      exports.alias = later;
+      if (x) {
+        var nested = 1;
+      }
+      exports.nested = nested;
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('exports a reassigned binding through an accessor', () => {
+    const code = `
+      export let count = 0;
+      export {count as default};
+      export function increment() {
+        count++;
+      }
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      Object.defineProperty(exports, "count", {
+        enumerable: true,
+        get: function () { return count; }
+      });
+      Object.defineProperty(exports, "default", {
+        enumerable: true,
+        get: function () { return count; }
+      });
+      exports.increment = increment;
+      let count = 0;
+      function increment() {
+        count++;
+      }
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+
+    const exports = run(code, {});
+    // $FlowFixMe[not-a-function] The module exports `increment` as a function
+    exports.increment();
+    expect(exports.count).toBe(1);
+    expect(exports.default).toBe(1);
+  });
+
+  test('exports at the end of a module with export all', () => {
+    const code = `
+      export * from 'foo';
+      export function f() {}
+      export let count = 0;
+      count++;
+    `;
+
+    expect(
+      generate(transformToAst([importExportPlugin], code, liveOpts)).code,
+    ).toBe(generate(transformToAst([importExportPlugin], code, opts)).code);
+    expect(run(code, {foo: () => ({count: 'star', f: 'star'})})).toEqual({
+      count: 1,
+      f: expect.any(Function),
+    });
+  });
+
+  test('keeps exports when a later pass folds constants', () => {
+    const ast = transformToAst(
+      [importExportPlugin],
+      'export function f() {} export const g = () => 1;',
+      liveOpts,
+    );
+    // As in the transform worker, the next pass reuses the cached scope.
+    const folded = nullthrows(
+      transformFromAstSync(ast, '', {
+        ast: true,
+        babelrc: false,
+        cloneInputAst: false,
+        code: false,
+        configFile: false,
+        plugins: [constantFoldingPlugin],
+      }).ast,
+    );
+
+    expect(generate(folded).code).toBe(
+      [
+        "Object.defineProperty(exports, '__esModule', {",
+        '  value: true',
+        '});',
+        'exports.f = f;',
+        'function f() {}',
+        'const g = () => 1;',
+        'exports.g = g;',
+      ].join('\n'),
+    );
+  });
 });
 
 function showTransformedDeps(code: string) {
