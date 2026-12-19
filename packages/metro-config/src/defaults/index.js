@@ -75,6 +75,7 @@ const getDefaultValues = (projectRoot: ?string): ConfigT => ({
     customSerializer: null,
     isThirdPartyModule: module =>
       /(?:^|[/\\])node_modules[/\\]/.test(module.path),
+    unstable_hermesCompilerPath: null,
     unstable_inlineDependencyMap: false,
     unstable_lazilyDefineModules: false,
   },

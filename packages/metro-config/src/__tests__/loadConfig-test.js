@@ -41,6 +41,9 @@ describe('loadConfig', () => {
       config: path.resolve(FIXTURES, 'basic.config.js'),
     });
     expect(result.cacheVersion).toEqual('basic-config');
+    expect(result.serializer.unstable_hermesCompilerPath).toEqual(
+      '/path/to/hermesc',
+    );
   });
 
   test('can load config from function', async () => {
