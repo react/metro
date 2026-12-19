@@ -52,8 +52,8 @@ type FactoryFn = (
 type ExportsObject = {[key: string]: unknown};
 type LinkExportsFn = (
   moduleId: ModuleID,
-  exportTo: ExportsObject,
-  names?: ReadonlyArray<string> | string,
+  exportTo: ExportsObject | ReadonlyArray<string>,
+  names?: ReadonlyArray<string> | ExportsObject | string,
   importedNames?: ReadonlyArray<string> | string,
 ) => void;
 type HotModuleReloadingCallback = () => void;
@@ -1237,19 +1237,76 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
   // exports to complete them from (null for the loading module's own).
   var pendingExportAll: null | Map<number, Array<null | ExportsObject>> = null;
 
-  // Finds an accessor without creating a descriptor for each export, as
+  // These find an accessor without creating a descriptor for each export, as
   // `Object.getOwnPropertyDescriptor` does.
   // $FlowFixMe[prop-missing] Annex B
   const lookupGetter = Object.prototype.__lookupGetter__;
+  // $FlowFixMe[prop-missing] Annex B
+  const lookupSetter = Object.prototype.__lookupSetter__;
 
   const forward = (
     exportTo: ExportsObject,
     exported: string,
     get: () => unknown,
   ): void => {
-    Object.defineProperty(exportTo, exported, {enumerable: true, get});
+    // Without a setter, in case this redefines a lazy export.
+    Object.defineProperty(exportTo, exported, {
+      enumerable: true,
+      get,
+      set: undefined,
+    });
     if (__DEV__) {
       forwardingGetters.add(get);
+    }
+  };
+
+  const setLazyExport = (): void => {
+    throw new TypeError('Cannot assign to an export of an ES module');
+  };
+
+  // A lazy export is a configurable accessor, so that it can be redefined, and
+  // has `setLazyExport` as its setter, which is how `exportOneFrom` recognizes
+  // one.
+  const defineLazyExport = (
+    exportTo: ExportsObject,
+    exported: string,
+    get: () => unknown,
+  ): void => {
+    Object.defineProperty(exportTo, exported, {
+      configurable: true,
+      enumerable: true,
+      get,
+      set: setLazyExport,
+    });
+    if (__DEV__) {
+      forwardingGetters.add(get);
+    }
+  };
+
+  const defineLazyExportOf = (
+    exportTo: ExportsObject,
+    exported: string,
+    load: () => void,
+  ): void => {
+    defineLazyExport(exportTo, exported, () => {
+      load();
+      return exportTo[exported];
+    });
+  };
+
+  // With `isRedefinition`, `exportTo` already defines `exported` as a lazy
+  // export.
+  const defineFinalExport = (
+    exportTo: ExportsObject,
+    exported: string,
+    value: unknown,
+    isRedefinition: boolean,
+  ): void => {
+    if (isRedefinition) {
+      // Replaces an accessor, which can't be assigned to.
+      Object.defineProperty(exportTo, exported, {value, writable: true});
+    } else {
+      exportTo[exported] = value;
     }
   };
 
@@ -1259,11 +1316,25 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     source: Exports,
     imported: string,
     isFinal: boolean,
+    isRedefinition: boolean,
   ): void => {
+    const getter = lookupGetter.call(source, imported);
     // Loose equality (`== null`) is slower in Hermes.
     // eslint-disable-next-line lint/strictly-null
-    if (isFinal && lookupGetter.call(source, imported) === undefined) {
-      exportTo[exported] = source[imported];
+    if (getter === undefined) {
+      if (isFinal) {
+        defineFinalExport(exportTo, exported, source[imported], isRedefinition);
+      } else {
+        forward(exportTo, exported, () => source[imported]);
+      }
+    } else if (lookupSetter.call(source, imported) === setLazyExport) {
+      // Reading a lazy export loads the module it's from, so this export is
+      // lazy too. Once read, it's exported as whatever replaced it.
+      defineLazyExport(exportTo, exported, () => {
+        const value = source[imported];
+        exportOneFrom(exportTo, exported, source, imported, isFinal, true);
+        return value;
+      });
     } else {
       forward(exportTo, exported, () => source[imported]);
     }
@@ -1279,7 +1350,7 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       const key = keys[i];
       // An ES module's exports already have their own `__esModule`.
       if (key !== 'default' && !hasOwnProperty.call(exportTo, key)) {
-        exportOneFrom(exportTo, key, source, key, isLoaded);
+        exportOneFrom(exportTo, key, source, key, isLoaded, false);
       }
     }
   };
@@ -1345,26 +1416,27 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     });
   };
 
-  // Passed to module factories as an eighth argument. Defines exports of the
-  // module `moduleId` on `exportTo`, the exports of the calling ES module:
-  // those in `names`, as `importedNames` where any of them differ, or without
-  // `names` every export but `default` that `exportTo` doesn't define itself
-  // (`export *`). In development, the module's name follows the last of these
-  // arguments, so `names` or `importedNames` may be that instead.
+  // Defines exports of the module `moduleId` on `exportTo`, the exports of an
+  // ES module: those in `names`, as `importedNames` where any of them differ,
+  // or without `names` every export but `default` that `exportTo` doesn't
+  // define itself (`export *`).
   //
   // An export that can no longer change is copied. Otherwise it's forwarded
   // with a getter: while the module is loading, and where the module defines
   // an accessor, which may be lazy or read a binding that is reassigned.
-  var metroLinkExports: LinkExportsFn = (
-    moduleId,
-    exportTo,
-    names,
-    importedNames,
-  ) => {
-    const source: Exports = metroRequire(moduleId);
+  //
+  // With `isRedefinition`, `exportTo` already defines `names` as lazy exports.
+  const exportFrom = (
+    moduleIdReallyIsNumber: number,
+    exportTo: ExportsObject,
+    names: unknown,
+    importedNames: ?(ReadonlyArray<string> | string),
+    isRedefinition: boolean,
+  ): void => {
+    const source: Exports = metroRequire(moduleIdReallyIsNumber);
     // $FlowFixMe[incompatible-type] `metroRequire` throws for an unknown module
-    const module: ModuleDefinition = modules.get(moduleId);
-    const isLoaded = !isLoading(moduleId, module);
+    const module: ModuleDefinition = modules.get(moduleIdReallyIsNumber);
+    const isLoaded = !isLoading(moduleIdReallyIsNumber, module);
 
     // A loaded module still has exports to come while an `export *` of its own
     // is pending.
@@ -1383,17 +1455,28 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
 
     if (Array.isArray(names)) {
       for (let i = 0; i < names.length; i++) {
-        const exported = names[i];
-        const imported = Array.isArray(importedNames)
+        // $FlowFixMe[incompatible-type] Strings, written by the transformer
+        const exported: string = names[i];
+        // $FlowFixMe[incompatible-type] Strings, written by the transformer
+        const imported: string = Array.isArray(importedNames)
           ? importedNames[i]
           : exported;
         if (imported !== 'default' || (source && source.__esModule)) {
-          exportOneFrom(exportTo, exported, source, imported, isComplete);
+          exportOneFrom(
+            exportTo,
+            exported,
+            source,
+            imported,
+            isComplete,
+            isRedefinition,
+          );
         } else if (isLoaded) {
           // The default export of a CommonJS module is its exports.
-          exportTo[exported] = source;
+          defineFinalExport(exportTo, exported, source, isRedefinition);
         } else {
-          forward(exportTo, exported, () => metroRequire(moduleId));
+          forward(exportTo, exported, () =>
+            metroRequire(moduleIdReallyIsNumber),
+          );
         }
       }
       return;
@@ -1407,9 +1490,9 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       if (waiting == null) {
         waiting = pendingExportAll = new Map();
       }
-      const pending = waiting.get(moduleId);
+      const pending = waiting.get(moduleIdReallyIsNumber);
       if (pending == null) {
-        waiting.set(moduleId, [exportTo, null]);
+        waiting.set(moduleIdReallyIsNumber, [exportTo, null]);
       } else {
         pending.push(exportTo, null);
       }
@@ -1417,6 +1500,43 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     // What a loaded module has already exported is final, even if it has more
     // to come.
     exportAllFrom(exportTo, source, isLoaded);
+  };
+
+  // Passed to module factories as an eighth argument, for an ES module to
+  // re-export from the module `moduleId`. With the calling module's exports
+  // and then the names to export, as `exportFrom`. With the names first, they
+  // are lazy exports: reading any of them requires the module and redefines
+  // them all as `exportFrom` defines them, so only the first read of an export
+  // that can no longer change goes through an accessor.
+  //
+  // In development, the module's name follows the last of these arguments, so
+  // `names` or `importedNames` may be that instead.
+  var metroLinkExports: LinkExportsFn = (
+    moduleId,
+    exportTo,
+    names,
+    importedNames,
+  ) => {
+    // $FlowFixMe[incompatible-type] Not exports, so a module ID
+    const moduleIdReallyIsNumber: number = moduleId;
+    if (Array.isArray(exportTo)) {
+      const lazyNames = exportTo;
+      // $FlowFixMe[incompatible-type] The calling module's exports follow the names
+      const lazyExportTo: ExportsObject = names;
+      const load = () =>
+        exportFrom(
+          moduleIdReallyIsNumber,
+          lazyExportTo,
+          lazyNames,
+          importedNames,
+          true,
+        );
+      for (let i = 0; i < lazyNames.length; i++) {
+        defineLazyExportOf(lazyExportTo, lazyNames[i], load);
+      }
+    } else {
+      exportFrom(moduleIdReallyIsNumber, exportTo, names, importedNames, false);
+    }
   };
 
   if (__DEV__) {

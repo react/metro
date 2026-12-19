@@ -385,6 +385,7 @@ async function transformJS(
       {
         ignoredRequires: options.nonInlinedRequires,
         inlineableCalls: [importDefault, importAll],
+        linkExports,
         memoizeCalls:
           // $FlowFixMe[incompatible-type] is this always (?boolean)?
           options.customTransformOptions?.unstable_memoizeInlineRequires ??

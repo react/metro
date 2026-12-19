@@ -293,3 +293,27 @@ test('with unstable_liveBindings, keeps the helper where require may be a local 
   const {shadowed, unshadowed} = execBundleWithCachedRequires(code);
   expect([shadowed(null), unshadowed()]).toEqual(['initial', 'initial']);
 });
+
+test.each([
+  // With inline requires, a module is evaluated when a name that is
+  // re-exported from it is first read. `export *` is never deferred.
+  [true, ['star'], ['A', 'star', 'a']],
+  // Without, when the module that re-exports from it is.
+  [false, ['b', 'a', 'star'], ['A', 'b', 'a', 'star']],
+])(
+  'evaluates re-exported modules lazily with unstable_liveBindings only under inline requires (inlineRequires: %s)',
+  async (inlineRequires, afterBarrel, afterA) => {
+    const result = await build('import-export-lazy/index.js', {
+      inlineRequires,
+      liveBindings: true,
+    });
+
+    expect(execBundle(result.code).default).toEqual({
+      keys: ['a', 'defaultOfA', 'b', 'star'],
+      afterBarrel,
+      afterA,
+      values: ['default of a', 'B', 'STAR'],
+      afterAll: inlineRequires ? ['star', 'a', 'b'] : ['b', 'a', 'star'],
+    });
+  },
+);

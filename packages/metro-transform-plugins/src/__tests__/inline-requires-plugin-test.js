@@ -460,6 +460,160 @@ describe('inline-requires', () => {
     },
   );
 
+  describe('linkExports', () => {
+    const transformReexports = (
+      source: ReadonlyArray<string>,
+      options: PluginOptions,
+      {resolve}: {resolve: boolean} = {resolve: false},
+    ) =>
+      nullthrows(
+        babel.transformSync(source.join('\n'), {
+          babelrc: false,
+          configFile: false,
+          sourceType: 'module',
+          plugins: [
+            [
+              importExportPlugin,
+              {
+                importAll: '_$$_IMPORT_ALL',
+                importDefault: '_$$_IMPORT_DEFAULT',
+                linkExports: '_$$_LINK_EXPORTS',
+                resolve,
+              },
+            ],
+            [
+              inlineRequiresPlugin,
+              {
+                inlineableCalls: ['_$$_IMPORT_ALL', '_$$_IMPORT_DEFAULT'],
+                ...options,
+              },
+            ],
+          ],
+        })?.code,
+      ).split('\n');
+
+    const source = [
+      'export {a, b as c} from "foo";',
+      'export {default as D} from "foo";',
+      'import {x} from "bar";',
+      'export {x};',
+      'export * from "star";',
+      'export * as ns from "namespace";',
+    ];
+
+    test('defers named re-exports, and not `export *` or a namespace', () => {
+      expect(
+        transformReexports(source, {linkExports: '_$$_LINK_EXPORTS'}),
+      ).toEqual([
+        "Object.defineProperty(exports, '__esModule', {",
+        '  value: true',
+        '});',
+        'exports.x = exports.ns = exports.D = exports.c = exports.a = void 0;',
+        '_$$_LINK_EXPORTS("foo", ["a", "c"], exports, ["a", "b"]);',
+        '_$$_LINK_EXPORTS("foo", ["D"], exports, ["default"]);',
+        '_$$_LINK_EXPORTS("bar", ["x"], exports);',
+        '_$$_LINK_EXPORTS("star", exports);',
+        'exports.ns = _$$_IMPORT_ALL("namespace");',
+      ]);
+    });
+
+    test('defers a re-export from a resolved module', () => {
+      expect(
+        transformReexports(
+          ['export {a} from "foo";'],
+          {linkExports: '_$$_LINK_EXPORTS'},
+          {resolve: true},
+        ),
+      ).toEqual([
+        "Object.defineProperty(exports, '__esModule', {",
+        '  value: true',
+        '});',
+        '_$$_LINK_EXPORTS(require.resolve("foo"), ["a"], exports);',
+      ]);
+    });
+
+    test('leaves re-exports where they are without the option', () => {
+      const eager = transformReexports(source, {});
+      expect(eager).toContain(
+        '_$$_LINK_EXPORTS("foo", exports, ["a", "c"], ["a", "b"]);',
+      );
+      expect(eager).toContain('_$$_LINK_EXPORTS("bar", exports, ["x"]);');
+      expect(eager.join('\n')).not.toMatch(/\], exports/);
+    });
+
+    test('leaves re-exports from ignored requires where they are', () => {
+      const code = transformReexports(source, {
+        ignoredRequires: ['foo'],
+        linkExports: '_$$_LINK_EXPORTS',
+      });
+      expect(code).toContain(
+        '_$$_LINK_EXPORTS("foo", exports, ["a", "c"], ["a", "b"]);',
+      );
+      expect(code).toContain(
+        '_$$_LINK_EXPORTS("foo", exports, ["D"], ["default"]);',
+      );
+      expect(code).toContain('_$$_LINK_EXPORTS("bar", ["x"], exports);');
+    });
+
+    test('defers a re-export of an import that the module also uses', () => {
+      expect(
+        transformReexports(
+          [
+            'import {x} from "bar";',
+            'export {x};',
+            'export const y = () => x;',
+          ],
+          {linkExports: '_$$_LINK_EXPORTS'},
+        ),
+      ).toEqual([
+        "Object.defineProperty(exports, '__esModule', {",
+        '  value: true',
+        '});',
+        '_$$_LINK_EXPORTS("bar", ["x"], exports);',
+        'const y = () => require("bar").x;',
+        'exports.y = y;',
+      ]);
+    });
+
+    test.each([
+      [
+        'a call below the top level',
+        'function f() { linkExports("foo", exports, ["a"]); }',
+      ],
+      ['a call without names', 'linkExports("foo", exports);'],
+      [
+        'a call that is already deferred',
+        'linkExports("foo", ["a"], exports);',
+      ],
+      [
+        'a call to a local binding',
+        'const linkExports = f; linkExports("foo", exports, ["a"]);',
+      ],
+    ])('leaves %s as it is', (_, code) => {
+      // Compared as an AST, in which a missing argument shows.
+      const transformWith = (plugins: Plugins) =>
+        JSON.stringify(
+          babel.transformSync(code, {
+            ast: true,
+            babelrc: false,
+            configFile: false,
+            plugins,
+          })?.ast?.program,
+        );
+      expect(
+        transformWith([
+          [
+            inlineRequiresPlugin,
+            {
+              inlineableCalls: ['importDefault'],
+              linkExports: 'linkExports',
+            },
+          ],
+        ]),
+      ).toBe(transformWith([]));
+    });
+  });
+
   const transform = (
     source: ReadonlyArray<string>,
     plugins?: Plugins = [[inlineRequiresPlugin, {}]],
