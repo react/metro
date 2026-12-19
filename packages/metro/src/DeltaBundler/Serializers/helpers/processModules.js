@@ -27,6 +27,7 @@ export default function processModules(
     sourceUrl,
     dependencyMapReservedName,
     unstable_inlineDependencyMap,
+    unstable_liveBindings,
     unstable_isKnownESModule,
     unstable_getAsyncDependencyPath,
   }: Readonly<{
@@ -40,6 +41,7 @@ export default function processModules(
     sourceUrl: ?string,
     dependencyMapReservedName?: ?string,
     unstable_inlineDependencyMap?: boolean,
+    unstable_liveBindings?: boolean,
     unstable_isKnownESModule?: WrapModuleOptions['unstable_isKnownESModule'],
     unstable_getAsyncDependencyPath?: WrapModuleOptions['unstable_getAsyncDependencyPath'],
   }>,
@@ -59,6 +61,7 @@ export default function processModules(
         sourceUrl,
         dependencyMapReservedName,
         unstable_inlineDependencyMap,
+        unstable_liveBindings,
         unstable_isKnownESModule,
         unstable_getAsyncDependencyPath,
       }),

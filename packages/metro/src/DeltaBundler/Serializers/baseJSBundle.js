@@ -42,6 +42,7 @@ export default function baseJSBundle(
     sourceUrl: options.sourceUrl,
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
+    unstable_liveBindings: graph.transformOptions.unstable_liveBindings,
     unstable_isKnownESModule: (absolutePath: string) => {
       const dependency = graph.dependencies.get(absolutePath);
       if (dependency == null || !isJsModule(dependency)) {

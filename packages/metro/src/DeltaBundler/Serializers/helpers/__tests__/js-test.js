@@ -451,6 +451,108 @@ describe('wrapModule() with inlined module ids', () => {
   });
 });
 
+describe('wrapModule() with unstable_liveBindings', () => {
+  const NAME = 'DEPENDENCY_MAP';
+  const baseOptions = {
+    includeAsyncPaths: false,
+    projectRoot: p('/root'),
+    serverRoot: p('/root'),
+    sourceUrl: null,
+    unstable_liveBindings: true,
+  };
+  const inlineOptions = {
+    dependencyMapReservedName: NAME,
+    unstable_inlineDependencyMap: true,
+  };
+
+  test.each([
+    // In development the flags are always written, before the name.
+    [{dev: true}, {isMarked: true}, '0,[1,2],2,"foo.js"'],
+    [{dev: true}, {isMarked: false}, '0,[1,2],0,"foo.js"'],
+    [
+      {dev: true},
+      {isMarked: true, hasDependencies: false},
+      '0,null,2,"foo.js"',
+    ],
+    [{dev: true, ...inlineOptions}, {isMarked: true}, '0,null,2,"foo.js"'],
+    [{dev: true, ...inlineOptions}, {isMarked: false}, '0,null,0,"foo.js"'],
+    // In production they are left out when they are 0.
+    [{dev: false}, {isMarked: true}, '0,[1,2],2'],
+    [{dev: false}, {isMarked: false}, '0,[1,2]'],
+    [{dev: false}, {isMarked: true, hasDependencies: false}, '0,null,2'],
+    [{dev: false}, {isMarked: false, hasDependencies: false}, '0'],
+    [{dev: false, ...inlineOptions}, {isMarked: true}, '0,null,2'],
+    [{dev: false, ...inlineOptions}, {isMarked: false}, '0'],
+    // Without the option, a module that was transformed with live bindings
+    // keeps its flags, and flags of 0 are not written.
+    [
+      {dev: true, unstable_liveBindings: undefined},
+      {isMarked: true},
+      '0,[1,2],2,"foo.js"',
+    ],
+    [
+      {dev: true, unstable_liveBindings: undefined},
+      {isMarked: false},
+      '0,[1,2],"foo.js"',
+    ],
+    [
+      {dev: false, unstable_liveBindings: undefined},
+      {isMarked: true},
+      '0,[1,2],2',
+    ],
+    [
+      {dev: false, unstable_liveBindings: undefined},
+      {isMarked: false},
+      '0,[1,2]',
+    ],
+  ])(
+    'with %j, defines a module that has %j with %s',
+    (options, {isMarked, hasDependencies = true}, expected) => {
+      const factory = `function(g,r,i,a,m,e,${NAME}){}`;
+      const {data} = myModule.output[0];
+      data.code = `__d(${factory});`;
+      if (isMarked) {
+        // $FlowFixMe[prop-missing] Set by the transform worker.
+        data.unstable_isMarkedByModuleSystem = true;
+      }
+      if (!hasDependencies) {
+        myModule.dependencies.clear();
+      }
+      expect(
+        wrapModule(myModule, {
+          ...baseOptions,
+          ...options,
+          createModuleId: createModuleIdFactory(),
+        }),
+      ).toBe(`__d(${factory},${expected});`);
+    },
+  );
+
+  test('writes the flags after a paths object', () => {
+    const dep = nullthrows(myModule.dependencies.get('bar'));
+    myModule.dependencies.set('bar', {
+      ...dep,
+      data: {...dep.data, data: {...dep.data.data, asyncType: 'async'}},
+    });
+    // $FlowFixMe[prop-missing] Set by the transform worker.
+    myModule.output[0].data.unstable_isMarkedByModuleSystem = true;
+    myModule.output[0].data.code = `__d(function(g,r,i,a,m,e,${NAME}){});`;
+    expect(
+      wrapModule(myModule, {
+        ...baseOptions,
+        ...inlineOptions,
+        dev: false,
+        includeAsyncPaths: true,
+        sourceUrl: 'http://localhost/Main.bundle',
+        createModuleId: createModuleIdFactory(),
+      }),
+    ).toBe(
+      `__d(function(g,r,i,a,m,e,${NAME}){},0,` +
+        '{"paths":{"1":"/../bar.js.bundle?modulesOnly=true&runModule=false"}},2);',
+    );
+  });
+});
+
 describe('wrapModule() with a Static Hermes module factory', () => {
   const baseOptions = {
     dev: false,

@@ -31,6 +31,16 @@ import * as jscSafeUrl from 'jsc-safe-url';
 import {addParamsToDefineCall} from 'metro-transform-plugins';
 import path from 'node:path';
 
+// The flags that a module is defined with under `unstable_liveBindings`, as
+// the fourth argument of `__d`. The module system (`require.js` in
+// `metro-runtime`) can't import them, so it has the same values as literals,
+// and it keeps bit 0 (1) for itself.
+export const MODULE_FLAGS = {
+  // Bit 1: The module system marks the module's exports as an ES module's
+  // before the module runs.
+  IS_MARKED_ES_MODULE: 2,
+};
+
 export type Options = Readonly<{
   createModuleId: (absolutePath: string) => number | string,
   dev: boolean,
@@ -46,6 +56,12 @@ export type Options = Readonly<{
   // references, instead of being appended as a dependency-map array argument.
   dependencyMapReservedName?: ?string,
   unstable_inlineDependencyMap?: boolean,
+  // Whether the modules were transformed with `unstable_liveBindings`, as
+  // `transformOptions` of their graph has it. Each module is then defined with
+  // its flags after the dependency map: `__d(factory, id, deps, flags)`. In
+  // development the flags are always written, before the verbose name, which
+  // needs this option. Flags of 0 are otherwise left out.
+  unstable_liveBindings?: boolean,
   // Whether the dependency at a path is known to be an ES module whose
   // `require` always returns the same object. When set, with inlined module
   // IDs, default imports of those modules skip the `importDefault` helper in
@@ -294,6 +310,29 @@ function getModuleDependencies(
   return {moduleId, dependencyMapArray, paths, hasPaths};
 }
 
+// Adds the module's flags to the arguments of its define call, which end with
+// the dependency map when there is one. Flags of 0 are written only in
+// development with `unstable_liveBindings`.
+function pushModuleFlags(
+  params: Array<unknown>,
+  module: Module<>,
+  options: Options,
+): void {
+  // Only a transform with live bindings marks a module's output.
+  const flags =
+    getJsOutput(module).data.unstable_isMarkedByModuleSystem === true
+      ? MODULE_FLAGS.IS_MARKED_ES_MODULE
+      : 0;
+  if (flags === 0 && !(options.dev && options.unstable_liveBindings === true)) {
+    return;
+  }
+  if (params.length === 1) {
+    // The flags come after the dependency map.
+    params.push(null);
+  }
+  params.push(flags);
+}
+
 export function getModuleParams(
   module: Module<>,
   options: Options,
@@ -322,6 +361,8 @@ export function getModuleParams(
     // position.
     params.push(null);
   }
+
+  pushModuleFlags(params, module, options);
 
   if (options.dev) {
     params.push(getModuleVerboseName(module, options));
@@ -360,6 +401,7 @@ function wrapModuleWithInlinedDependencyIds(
   } else if (options.dev) {
     params.push(null);
   }
+  pushModuleFlags(params, module, options);
   if (options.dev) {
     params.push(getModuleVerboseName(module, options));
   }

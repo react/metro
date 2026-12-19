@@ -50,12 +50,16 @@ export default async function getRamBundleInfo(
 
   modules.forEach((module: Module<>) => options.createModuleId(module.path));
 
+  const wrapOptions = {
+    ...options,
+    unstable_liveBindings: graph.transformOptions.unstable_liveBindings,
+  };
   const ramModules: Array<RamModuleTransport> = modules
     .filter(isJsModule)
     .filter(options.processModuleFilter)
     .map((module: Module<>): RamModuleTransport => ({
       id: options.createModuleId(module.path),
-      code: wrapModule(module, options),
+      code: wrapModule(module, wrapOptions),
       map: sourceMapObject([module], {
         excludeSource: options.excludeSource,
         processModuleFilter: options.processModuleFilter,

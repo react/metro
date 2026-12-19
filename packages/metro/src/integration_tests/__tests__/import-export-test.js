@@ -317,3 +317,81 @@ test.each([
     });
   },
 );
+
+test.each([[true], [false]])(
+  'has the module system mark ES modules with unstable_liveBindings (dev: %s)',
+  async dev => {
+    const entry = 'import-export-marker/index.js';
+    const options = {dev, minify: false};
+    const live = await build(entry, {...options, liveBindings: true});
+    const snapshot = await build(entry, {...options, liveBindings: false});
+
+    // The arguments of each define call after the dependency map, which are
+    // the module's flags, then in development its name.
+    const defineCallEndings = code =>
+      Array.from(
+        code.matchAll(/^\},\d+(?:,(?:\[[\d,]*\]|null)(?:,(.*))?)?\);$/gm),
+        match => match[1],
+      );
+    const inlineMarker = /Object\.defineProperty\(exports, '__esModule', \{/g;
+    // The four that are ES modules have the flag.
+    const names = ['index', 'cjs', 'cjs-marked', 'cycle-a', 'cycle-b', 'esm'];
+    const flags = [2, 0, 0, 2, 2, 2];
+    expect(defineCallEndings(live.code)).toEqual(
+      names.map((name, i) =>
+        dev
+          ? `${flags[i]},"import-export-marker/${name}.js"`
+          : flags[i] === 0
+            ? undefined
+            : String(flags[i]),
+      ),
+    );
+    expect(live.code.match(inlineMarker)).toBe(null);
+    expect(defineCallEndings(snapshot.code)).toEqual(
+      names.map(name =>
+        dev ? `"import-export-marker/${name}.js"` : undefined,
+      ),
+    );
+    expect(snapshot.code.match(inlineMarker)).toHaveLength(4);
+
+    // The bundle's objects are from another realm.
+    const exported = code => JSON.parse(JSON.stringify(execBundle(code)));
+    const descriptor = {
+      configurable: false,
+      enumerable: false,
+      value: true,
+      writable: false,
+    };
+    const expected = {
+      cjs: {
+        default: {named: 'cjs: NAMED'},
+        isMarked: false,
+        namespaceKeys: ['named', 'default'],
+      },
+      cycle: {
+        afterLoading: 'cycle-a: DEFAULT',
+        whileLoading: {defaultExport: 'undefined', isMarked: true},
+      },
+      esm: {
+        default: 'esm: DEFAULT',
+        descriptor,
+        namespaceKeys: ['named', 'default'],
+      },
+      marked: {
+        default: 'cjs-marked: DEFAULT',
+        descriptor: {
+          configurable: true,
+          enumerable: true,
+          value: true,
+          writable: true,
+        },
+      },
+    };
+    expect(exported(live.code).default).toEqual(expected);
+    // A snapshot of a default import in a cycle is taken before it's defined.
+    expect(exported(snapshot.code).default).toEqual({
+      ...expected,
+      cycle: {whileLoading: expected.cycle.whileLoading},
+    });
+  },
+);

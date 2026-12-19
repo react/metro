@@ -156,7 +156,11 @@ export default class IncrementalBundler {
         resolverOptions,
       ),
       transform,
-      transformOptions,
+      // The graph records that its modules are transformed with live
+      // bindings, which a serializer needs to know to define them.
+      transformOptions: unstable_liveBindings
+        ? {...transformOptions, unstable_liveBindings}
+        : transformOptions,
       onProgress: otherOptions.onProgress,
       lazy: otherOptions.lazy,
       unstable_allowRequireContext:

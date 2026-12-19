@@ -523,9 +523,6 @@ test.each([
       '__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap, _$$_LINK_EXPORTS) {',
       '  "use strict";',
       '',
-      "  Object.defineProperty(exports, '__esModule', {",
-      '    value: true',
-      '  });',
       '  exports.D = exports.a = void 0;',
       '  _$$_LINK_EXPORTS(_dependencyMap[0], exports, ["a", "D"], ["a", "default"], "./m");',
       '  _$$_LINK_EXPORTS(_dependencyMap[1], exports, "./n");',
@@ -539,9 +536,6 @@ test.each([
       '__d(function (g, r, i, a, m, e, d, l) {',
       '  "use strict";',
       '',
-      "  Object.defineProperty(e, '__esModule', {",
-      '    value: true',
-      '  });',
       '  e.D = e.a = void 0;',
       '  l(d[0], e, ["a", "D"], ["a", "default"]);',
       '  l(d[1], e);',
@@ -572,6 +566,76 @@ test.each([
       './m',
       './n',
     ]);
+  },
+);
+
+const INLINE_MARKER = "Object.defineProperty(exports, '__esModule', {";
+
+test.each([
+  [
+    'reports an ES module as marked by the module system, without a marker',
+    'export const a = 1;',
+    {},
+    {hasInlineMarker: false, isESModule: true, isMarked: true},
+  ],
+  [
+    'does not report a module that it compiles to CommonJS',
+    'import "./m"; f();',
+    {},
+    {hasInlineMarker: false, isESModule: undefined, isMarked: undefined},
+  ],
+  [
+    'does not report a module that marks itself',
+    `${INLINE_MARKER} value: true }); exports.a = 1;`,
+    {},
+    {hasInlineMarker: true, isESModule: true, isMarked: undefined},
+  ],
+  [
+    'does not count a module that replaces the exports the module system marks',
+    'export const a = 1; module.exports = {};',
+    {},
+    {hasInlineMarker: false, isESModule: false, isMarked: true},
+  ],
+  [
+    'keeps the marker in an ES module without live bindings',
+    'export const a = 1;',
+    {unstable_liveBindings: false},
+    {hasInlineMarker: true, isESModule: true, isMarked: undefined},
+  ],
+  [
+    'keeps the marker in a module that is not wrapped',
+    'export const a = 1;',
+    {unstable_disableModuleWrapping: true},
+    {hasInlineMarker: true, isESModule: true, isMarked: undefined},
+  ],
+])(
+  'with unstable_liveBindings, %s',
+  async (_, contents, overrides, expected) => {
+    const {unstable_disableModuleWrapping = false, ...options} = overrides;
+    const result = await Transformer.transform(
+      {...baseConfig, unstable_disableModuleWrapping},
+      '/root',
+      'local/file.js',
+      Buffer.from(contents, 'utf8'),
+      {
+        ...baseTransformOptions,
+        experimentalImportSupport: true,
+        unstable_liveBindings: true,
+        ...options,
+      },
+    );
+
+    const {code, isESModule, unstable_isMarkedByModuleSystem} =
+      result.output[0].data;
+    // Wrapped or not, as without live bindings.
+    expect(code.slice(0, 4)).toBe(
+      unstable_disableModuleWrapping ? '"use' : '__d(',
+    );
+    expect({
+      hasInlineMarker: code.includes(INLINE_MARKER),
+      isESModule,
+      isMarked: unstable_isMarkedByModuleSystem,
+    }).toEqual(expected);
   },
 );
 

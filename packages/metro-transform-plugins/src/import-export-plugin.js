@@ -42,6 +42,11 @@ export type Options = Readonly<{
   // that the module system passes to a module with live bindings, to re-export
   // from another module.
   linkExports?: string,
+  // Whether the module system marks the exports of an ES module, as one built
+  // for live bindings does for a module that is defined with the flag for it.
+  // The module then doesn't define `__esModule` itself, and `out.isESModule`
+  // says whether to define it with that flag.
+  moduleSystemMarksESModule?: boolean,
   resolve: boolean,
   out?: {isESModule: boolean, ...},
 }>;
@@ -791,7 +796,9 @@ export default function importExportPlugin({
             state.reexported.length ||
             state.deferredExports.length
           ) {
-            body.unshift(esModuleExportTemplate());
+            if (state.opts.moduleSystemMarksESModule !== true) {
+              body.unshift(esModuleExportTemplate());
+            }
             if (state.opts.out) {
               state.opts.out.isESModule = true;
             }
