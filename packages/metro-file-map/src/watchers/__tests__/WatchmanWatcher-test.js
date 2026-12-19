@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {WatcherBackendChangeEvent} from '../../flow-types';
 import type {
   WatchmanClockResponse,
   WatchmanSubscribeResponse,
@@ -16,11 +17,13 @@ import type {
 } from 'fb-watchman';
 
 import WatchmanWatcher from '../WatchmanWatcher';
+import watchman from 'fb-watchman';
 import EventEmitter from 'node:events';
 import fs from 'node:fs';
 
 class MockClient extends EventEmitter {
   command: JestMockFn<ReadonlyArray<$FlowFixMe>, unknown> = jest.fn();
+  end: JestMockFn<[], void> = jest.fn();
 }
 const mockClient = new MockClient();
 
@@ -50,6 +53,10 @@ jest.mock('fb-watchman', () => ({
 describe('WatchmanWatcher', () => {
   beforeEach(() => {
     jest.spyOn(fs, 'accessSync').mockReturnValue(undefined);
+  });
+
+  afterEach(() => {
+    mockClient.removeAllListeners();
   });
 
   test('initializes with watch-project, clock, subscribe', () => {
@@ -425,5 +432,246 @@ describe('WatchmanWatcher', () => {
       ['clock', p('/project')],
       expect.any(Function),
     );
+  });
+
+  describe('when the connection to Watchman is lost', () => {
+    let clients: Array<MockClient>;
+    let watchmanWatcher: WatchmanWatcher;
+    let events: Array<WatcherBackendChangeEvent>;
+    let errors: Array<Error>;
+    let rootExists: boolean;
+
+    // Answer a client's latest command.
+    const respond = <T>(client: MockClient, result: Partial<T>) => {
+      client.command.mock.lastCall[1](null, result);
+    };
+    const lastCommand = (client: MockClient) => client.command.mock.lastCall[0];
+    // Let a reconnection attempt start, after its delay.
+    const runReconnect = async (delayMs: number = 0) => {
+      jest.advanceTimersByTime(delayMs);
+      await Promise.resolve();
+    };
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+    };
+    // Answer watch-project, then subscribe, as Watchman does.
+    const subscribe = (client: MockClient) => {
+      respond<WatchmanWatchResponse>(client, {
+        watch: wp('/project'),
+        relative_path: wp('subdir/js'),
+      });
+      if (lastCommand(client)[0] === 'clock') {
+        respond<WatchmanClockResponse>(client, {clock: 'c:1'});
+      }
+      expect(lastCommand(client)[0]).toBe('subscribe');
+      respond<WatchmanSubscribeResponse>(client, {});
+    };
+
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      rootExists = true;
+      jest.spyOn(fs.promises, 'stat').mockImplementation(async () => {
+        if (!rootExists) {
+          throw new Error('ENOENT');
+        }
+        return {dev: 1n, ino: 1n, birthtimeNs: 1n, isDirectory: () => true};
+      });
+      clients = [];
+      // $FlowFixMe[prop-missing] - jest.fn mocked by jest.mock above
+      watchman.Client.mockImplementation(() => {
+        const client = new MockClient();
+        clients.push(client);
+        return client;
+      });
+      watchmanWatcher = new WatchmanWatcher(p('/project/subdir/js'), {
+        ignored: null,
+        included: null,
+        watchmanDeferStates: [],
+      });
+      events = [];
+      errors = [];
+      watchmanWatcher.onFileEvent(event => {
+        events.push(event);
+      });
+      watchmanWatcher.onError(error => {
+        errors.push(error);
+      });
+      const started = watchmanWatcher.startWatching();
+      subscribe(clients[0]);
+      await started;
+    });
+
+    afterEach(async () => {
+      await watchmanWatcher.stopWatching();
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+      // $FlowFixMe[prop-missing] - jest.fn mocked by jest.mock above
+      watchman.Client.mockImplementation(() => mockClient);
+    });
+
+    test.each([
+      ['ends', (client: MockClient) => client.emit('end')],
+      [
+        'errors',
+        (client: MockClient) => client.emit('error', new Error('ECONNRESET')),
+      ],
+    ])(
+      'reconnects at once when it %s, and subscribes since the last clock seen',
+      async (_, loseConnection) => {
+        clients[0].emit('subscription', {
+          subscription: watchmanWatcher.subscriptionName,
+          is_fresh_instance: false,
+          files: [],
+          clock: 'c:2',
+        });
+
+        loseConnection(clients[0]);
+        expect(clients[0].end).toHaveBeenCalled();
+        await runReconnect();
+
+        expect(clients).toHaveLength(2);
+        respond<WatchmanWatchResponse>(clients[1], {
+          watch: wp('/project'),
+          relative_path: wp('subdir/js'),
+        });
+        // No fresh clock: changes since the last one seen are reported.
+        expect(lastCommand(clients[1])).toEqual([
+          'subscribe',
+          p('/project'),
+          watchmanWatcher.subscriptionName,
+          expect.objectContaining({since: 'c:2'}),
+        ]);
+        respond<WatchmanSubscribeResponse>(clients[1], {});
+        await flush();
+
+        expect(events).toEqual([]);
+        expect(errors).toEqual([]);
+      },
+    );
+
+    test('ignores events from a client it has stopped using', async () => {
+      clients[0].emit('end');
+      clients[0].emit('error', new Error('late'));
+      await runReconnect();
+      expect(clients).toHaveLength(2);
+      expect(errors).toEqual([]);
+    });
+
+    test('resumes since the clock of the last result, not of a state', async () => {
+      const deferStates = new WatchmanWatcher(p('/project/subdir/js'), {
+        ignored: null,
+        included: null,
+        watchmanDeferStates: ['hg.update'],
+      });
+      const started = deferStates.startWatching();
+      subscribe(clients[1]);
+      await started;
+      const emit = (event: {[key: string]: unknown}) =>
+        clients[1].emit('subscription', {
+          ...event,
+          subscription: deferStates.subscriptionName,
+          is_fresh_instance: false,
+        });
+      emit({files: [], clock: 'c:2'});
+      // Changes made during the state are deferred until it ends.
+      emit({'state-enter': 'hg.update', clock: 'c:3'});
+
+      clients[1].emit('end');
+      await runReconnect();
+      respond<WatchmanWatchResponse>(clients[2], {
+        watch: wp('/project'),
+        relative_path: wp('subdir/js'),
+      });
+      expect(lastCommand(clients[2])[3].since).toBe('c:2');
+      await deferStates.stopWatching();
+    });
+
+    test('retries with backoff, then reports the error', async () => {
+      clients[0].emit('end');
+      const delays = [0, 1000, 2000, 4000, 8000];
+      let lastError = new Error('unreachable');
+      for (const [attempt, delay] of delays.entries()) {
+        await runReconnect(delay);
+        expect(clients).toHaveLength(attempt + 2);
+        lastError = new Error(`attempt ${attempt} failed`);
+        clients[attempt + 1].emit('error', lastError);
+        await flush();
+        expect(errors).toEqual(attempt < delays.length - 1 ? [] : [lastError]);
+      }
+      await runReconnect(60000);
+      expect(clients).toHaveLength(delays.length + 1);
+    });
+
+    test('backs off from a connection that is lost as soon as it is made', async () => {
+      const delays = [0, 1000, 2000, 4000, 8000];
+      for (const [attempt, delay] of delays.entries()) {
+        clients[attempt].emit('end');
+        expect(clients).toHaveLength(attempt + 1);
+        await runReconnect(delay);
+        expect(clients).toHaveLength(attempt + 2);
+        subscribe(clients[attempt + 1]);
+        await flush();
+      }
+      expect(errors).toEqual([]);
+
+      clients[delays.length].emit('end');
+      expect(errors).toHaveLength(1);
+    });
+
+    test('reconnects at once again after a connection that lasted', async () => {
+      for (let i = 0; i < 10; i++) {
+        clients[i].emit('end');
+        await runReconnect();
+        expect(clients).toHaveLength(i + 2);
+        subscribe(clients[i + 1]);
+        await flush();
+        jest.advanceTimersByTime(10000);
+      }
+      expect(errors).toEqual([]);
+    });
+
+    test('resumes after a failed attempt', async () => {
+      clients[0].emit('end');
+      await runReconnect();
+      clients[1].emit('error', new Error('ECONNREFUSED'));
+      await flush();
+      await runReconnect(1000);
+      respond<WatchmanWatchResponse>(clients[2], {
+        watch: wp('/project'),
+        relative_path: wp('subdir/js'),
+      });
+      expect(lastCommand(clients[2])[0]).toBe('subscribe');
+      expect(lastCommand(clients[2])[3].since).toBe('c:1');
+      respond<WatchmanSubscribeResponse>(clients[2], {});
+      await flush();
+      expect(errors).toEqual([]);
+    });
+
+    test('reports the root lost if it was deleted in the meantime', async () => {
+      clients[0].emit('end');
+      rootExists = false;
+      await runReconnect();
+      clients[1].command.mock.lastCall[1](
+        new Error('No such file or directory'),
+      );
+      await flush();
+      await runReconnect(60000);
+
+      expect(events).toEqual([
+        {event: 'lost', relativePath: '', root: p('/project/subdir/js')},
+      ]);
+      expect(clients).toHaveLength(2);
+      expect(errors).toEqual([]);
+    });
+
+    test('stops reconnecting once stopped', async () => {
+      clients[0].emit('end');
+      await watchmanWatcher.stopWatching();
+      await runReconnect(60000);
+      expect(clients).toHaveLength(1);
+      expect(errors).toEqual([]);
+    });
   });
 });
