@@ -21,6 +21,7 @@ import type {
   WatchmanWatchResponse,
 } from 'fb-watchman';
 
+import canWatchmanSync from '../lib/canWatchmanSync';
 import normalizePathSeparatorsToPosix from '../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../lib/normalizePathSeparatorsToSystem';
 import {AbstractWatcher} from './AbstractWatcher';
@@ -37,6 +38,9 @@ const debug = debugModule('Metro:WatchmanWatcher');
 const DELETE_EVENT = common.DELETE_EVENT;
 const TOUCH_EVENT = common.TOUCH_EVENT;
 const SUB_PREFIX = 'metro-file-map';
+
+// How long Watchman may take to catch up with the disk before it gives a clock.
+const CLOCK_SYNC_TIMEOUT_MS = 10000;
 
 /**
  * Watches `dir`.
@@ -136,7 +140,10 @@ export default class WatchmanWatcher extends AbstractWatcher {
 
       // If the crawl gave us a clock for this watch root, subscribe `since`
       // it, so that changes made between the crawl and this subscription are
-      // reported rather than missed. Otherwise request a fresh clock.
+      // reported rather than missed. Otherwise request a fresh clock, once
+      // Watchman has caught up with the disk, so that a change already made,
+      // e.g. a file written just before addRoot(), is not reported against
+      // a state that predates it.
       const sinceClock = self.#clocks?.get(
         normalizePathSeparatorsToPosix(resp.watch),
       );
@@ -144,8 +151,28 @@ export default class WatchmanWatcher extends AbstractWatcher {
       if (sinceClock != null) {
         subscribe(sinceClock);
       } else {
-        self.#client.command(['clock', getWatchRoot()], onClock);
+        requestClock();
       }
+    }
+
+    function requestClock() {
+      const client = self.#client;
+      const watchRoot = getWatchRoot();
+      if (!canWatchmanSync(watchRoot)) {
+        client.command(['clock', watchRoot], onClock);
+        return;
+      }
+      client.command(
+        ['clock', watchRoot, {sync_timeout: CLOCK_SYNC_TIMEOUT_MS}],
+        (error, resp) => {
+          if (error) {
+            debug('Could not sync %s: %s', watchRoot, error.message);
+            client.command(['clock', watchRoot], onClock);
+          } else {
+            onClock(null, resp);
+          }
+        },
+      );
     }
 
     function onClock(error: ?Error, resp: WatchmanClockResponse) {
@@ -219,6 +246,13 @@ export default class WatchmanWatcher extends AbstractWatcher {
       this.subscriptionName,
       'Invalid subscription event.',
     );
+
+    // Watchman ends a subscription when its watch ends, e.g. when the watch
+    // root is deleted.
+    if (resp.canceled === true) {
+      this.emitRootLost();
+      return;
+    }
 
     if (Array.isArray(resp.files)) {
       resp.files.forEach(change => this.#handleFileChange(change, resp.clock));
@@ -364,7 +398,11 @@ function stopClient(client: Client): void {
   client.removeAllListeners();
   client.on('connect', () => client.end());
   client.on('error', () => client.end());
+  const {socket} = client;
   client.end();
+  // end() leaves the connection open until Watchman has answered any command
+  // under way, e.g. for as long as it takes to sync.
+  socket?.destroy();
 }
 
 /**
