@@ -641,14 +641,18 @@ function processRequireCall(
 }
 
 // Removes and returns the arguments that a re-export with live bindings takes
-// after the module name, which must be exactly as the import-export plugin
-// writes them: the module's exports, followed for named re-exports by one or
-// two lists of names (e.g. `linkExports('m', exports, ['a'], ['b'])`).
+// after the module name, which must be exactly as Metro's plugins write them:
+// the module's exports, followed for named re-exports by one or two lists of
+// names (e.g. `linkExports('m', exports, ['a'], ['b'])`). A lazy re-export
+// has the first list before the exports (e.g. `linkExports('m', ['a'],
+// exports)`).
 function takeLinkExportsArguments(
   path: NodePath<CallExpression>,
 ): Array<CallExpression['arguments'][number]> {
   const args = path.node.arguments;
-  const [, exportTo, ...lists] = args;
+  const isLazy = args.length >= 3 && args[1].type === 'ArrayExpression';
+  const exportTo = args[isLazy ? 2 : 1];
+  const lists = isLazy ? [args[1], ...args.slice(3)] : args.slice(2);
   if (
     args.length < 2 ||
     args.length > 4 ||

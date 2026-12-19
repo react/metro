@@ -1130,6 +1130,8 @@ test('keeps the arguments of a live re-export after the module ID', () => {
     linkExports('a', exports);
     linkExports('b', exports, ["x"]);
     linkExports('c', exports, ["x"], ["y"]);
+    linkExports('d', ["x"], exports);
+    linkExports('e', ["x"], exports, ["y"]);
   `);
   const {dependencies, dependencyMapName} = collectDependencies(ast, {
     ...opts,
@@ -1139,12 +1141,16 @@ test('keeps the arguments of a live re-export after the module ID', () => {
     'a',
     'b',
     'c',
+    'd',
+    'e',
   ]);
   expect(codeFromAst(ast)).toEqual(
     comparableCode(`
       linkExports(${dependencyMapName}[0], exports, "a");
       linkExports(${dependencyMapName}[1], exports, ["x"], "b");
       linkExports(${dependencyMapName}[2], exports, ["x"], ["y"], "c");
+      linkExports(${dependencyMapName}[3], ["x"], exports, "d");
+      linkExports(${dependencyMapName}[4], ["x"], exports, ["y"], "e");
     `),
   );
 });
