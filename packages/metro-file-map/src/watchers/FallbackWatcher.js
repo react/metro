@@ -257,8 +257,6 @@ export default class FallbackWatcher extends AbstractWatcher {
         },
       );
     } catch (error) {
-      // A directory we cannot watch is still worth crawling, so report the
-      // error and carry on rather than losing the subtree under it.
       this.#checkedEmitError(error);
       return false;
     }
@@ -537,6 +535,8 @@ function isIgnorableFileError(error: Error | {code: string}) {
     error.code === 'ENOENT' ||
     // A directory replaced by a file, which its parent's watch reports.
     error.code === 'ENOTDIR' ||
+    // A directory we may not read, which the crawler skips too.
+    error.code === 'EACCES' ||
     // Workaround Windows EPERM on watched folder deletion, and when
     // reading locked files (pending further writes or pending deletion).
     // In such cases, we'll receive a subsequent event when the file is
