@@ -381,6 +381,12 @@ async function transformJS(
       dev: options.dev,
       inlinePlatform: options.inlinePlatform,
       isWrapped: false,
+      // Only scripts, i.e. the module system, are built for one mode or the
+      // other.
+      liveBindings:
+        file.type === 'js/script'
+          ? options.unstable_liveBindings === true
+          : undefined,
       // $FlowFixMe[incompatible-type] expects a string if inlinePlatform
       platform: options.platform,
     } as InlinePluginOptions,
@@ -508,6 +514,7 @@ async function transformJS(
           dependencies,
           sourceCode: file.code,
           globalPrefix: config.globalPrefix,
+          liveBindings: options.unstable_liveBindings === true,
         })
       : null;
 

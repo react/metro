@@ -3130,6 +3130,184 @@ describe('require', () => {
       expect(Refresh.performFullRefresh).not.toHaveBeenCalled();
     });
   });
+
+  describe('live bindings', () => {
+    // As Metro's transformer builds the module system with, or without,
+    // `unstable_liveBindings`. Without the constant at all, as elsewhere in
+    // this file, the module system is the one built without.
+    // eslint-disable-next-line no-new-func
+    const createModuleSystemFor = new Function(
+      'global',
+      '__DEV__',
+      '__METRO_GLOBAL_PREFIX__',
+      '__METRO_LIVE_BINDINGS__',
+      moduleSystemCode,
+    );
+    const createLiveModuleSystem = dev =>
+      createModuleSystemFor(moduleSystem, dev, '', true);
+
+    describe.each([[false], [true]])(
+      'in the default import slot (dev: %s)',
+      dev => {
+        test('factories read the default export through an object', () => {
+          createLiveModuleSystem(dev);
+
+          createModule(
+            moduleSystem,
+            0,
+            'foo.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              const esModule = importDefault(1);
+              expect(esModule).toBe(require(1));
+              expect(esModule.default).toBe('bar');
+              esModule.setDefault('baz');
+              expect(esModule.default).toBe('baz');
+              expect(importDefault(1)).toBe(esModule);
+              expect(importDefault(2)).toEqual({default: {bar: 'bar'}});
+              expect(importDefault(2).default).toBe(require(2));
+              expect(importDefault(3)).toEqual({default: null});
+            },
+          );
+
+          createModule(
+            moduleSystem,
+            1,
+            'bar.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              exports.__esModule = true;
+              exports.default = 'bar';
+              exports.setDefault = value => {
+                exports.default = value;
+              };
+            },
+          );
+
+          createModule(
+            moduleSystem,
+            2,
+            'baz.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              module.exports = {bar: 'bar'};
+            },
+          );
+
+          createModule(
+            moduleSystem,
+            3,
+            'qux.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              module.exports = null;
+            },
+          );
+
+          expect.assertions(7);
+          moduleSystem.__r(0);
+        });
+
+        test('factories read the default export of a module that is still loading', () => {
+          createLiveModuleSystem(dev);
+          let readDefault;
+
+          createModule(
+            moduleSystem,
+            0,
+            'foo.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              exports.__esModule = true;
+              require(1);
+              exports.default = 'foo';
+            },
+          );
+
+          createModule(
+            moduleSystem,
+            1,
+            'bar.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              const foo = importDefault(0);
+              readDefault = () => foo.default;
+              expect(readDefault()).toBe(undefined);
+            },
+          );
+
+          moduleSystem.__r(0);
+          expect(readDefault?.()).toBe('foo');
+        });
+
+        test('importDefault on require returns the default export', () => {
+          createLiveModuleSystem(dev);
+
+          createModule(
+            moduleSystem,
+            0,
+            'foo.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              exports.__esModule = true;
+              exports.default = 'foo';
+            },
+          );
+
+          expect(moduleSystem.__r.importDefault(0)).toBe('foo');
+        });
+
+        test('caches what factories read once the module has loaded', () => {
+          createLiveModuleSystem(dev);
+
+          const reads = [];
+          createModule(
+            moduleSystem,
+            0,
+            'cjs.js',
+            (global, require, importDefault, importAll, module) => {
+              reads.push(importDefault(0));
+              module.exports = 'cjs';
+            },
+          );
+          createModule(
+            moduleSystem,
+            1,
+            'bar.js',
+            (global, require, importDefault) => {
+              reads.push(importDefault(0), importDefault(0));
+            },
+          );
+
+          moduleSystem.__r(1);
+          expect(reads).toEqual([
+            {default: {}},
+            {default: 'cjs'},
+            {default: 'cjs'},
+          ]);
+          expect(reads[2]).toBe(reads[1]);
+          // Not what factories read.
+          expect(moduleSystem.__r.importDefault(0)).toBe('cjs');
+          if (dev) {
+            expect(moduleSystem.__r.importDefault('cjs.js')).toBe('cjs');
+          }
+        });
+      },
+    );
+
+    test.each([[false], [true]])(
+      'factories get importDefault when built without (dev: %s)',
+      dev => {
+        createModuleSystemFor(moduleSystem, dev, '', false);
+
+        createModule(
+          moduleSystem,
+          0,
+          'foo.js',
+          (global, require, importDefault, ...rest) => {
+            expect(importDefault).toBe(require.importDefault);
+            expect(rest.length).toBe(4);
+          },
+        );
+
+        expect.assertions(2);
+        moduleSystem.__r(0);
+      },
+    );
+  });
 });
 
 function toThrowStrictEquals(received, expected) {

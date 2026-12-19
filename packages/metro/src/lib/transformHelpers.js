@@ -62,11 +62,13 @@ async function calcTransformerOptions(
 
   // When we're processing scripts, we don't need to calculate any
   // inlineRequires information, since scripts by definition don't have
-  // requires().
+  // requires(). The module system is a script, and is built for the modules
+  // that it will run, whose `unstable_liveBindings` the caller passes.
   if (options.type === 'script') {
     return {
       ...baseOptions,
       type: 'script',
+      unstable_liveBindings: options.unstable_liveBindings === true,
     };
   }
 
@@ -143,6 +145,32 @@ export async function getTransformFn(
   options: TransformInputOptions,
   resolverOptions: ResolverInputOptions,
 ): Promise<TransformFn<>> {
+  const {transform} = await getTransformFnAndLiveBindings(
+    entryFiles,
+    bundler,
+    deltaBundler,
+    config,
+    options,
+    resolverOptions,
+  );
+  return transform;
+}
+
+/**
+ * As `getTransformFn`, with the `unstable_liveBindings` that the function
+ * transforms with, which the module system must be built for too.
+ */
+export async function getTransformFnAndLiveBindings(
+  entryFiles: ReadonlyArray<string>,
+  bundler: Bundler,
+  deltaBundler: DeltaBundler<>,
+  config: ConfigT,
+  options: TransformInputOptions,
+  resolverOptions: ResolverInputOptions,
+): Promise<{
+  transform: TransformFn<>,
+  unstable_liveBindings: boolean,
+}> {
   const {inlineRequires, ...transformOptions} = await calcTransformerOptions(
     entryFiles,
     bundler,
@@ -153,7 +181,10 @@ export async function getTransformFn(
   );
   const assetExts = new Set(config.resolver.assetExts);
 
-  return async (modulePath: string, virtualSource: ?VirtualSource) => {
+  const transform = async (
+    modulePath: string,
+    virtualSource: ?VirtualSource,
+  ) => {
     let fileBuffer: ?Buffer;
 
     if (virtualSource?.type === 'buffer') {
@@ -194,6 +225,11 @@ export async function getTransformFn(
       },
       fileBuffer ?? undefined,
     );
+  };
+
+  return {
+    transform,
+    unstable_liveBindings: transformOptions.unstable_liveBindings === true,
   };
 }
 
