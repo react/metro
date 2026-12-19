@@ -192,7 +192,16 @@ export default function inlinePlugin(
         }
         const parentPath = path.parentPath;
         const parent = path.parent;
-        if (
+        if (parent.type === 'IfStatement') {
+          const branch = value ? parent.consequent : parent.alternate;
+          if (branch == null) {
+            parentPath?.remove();
+          } else if (branch.type === 'BlockStatement') {
+            parentPath?.replaceWithMultiple([...branch.body]);
+          } else {
+            parentPath?.replaceWith(branch);
+          }
+        } else if (
           parent.type === 'ConditionalExpression' &&
           parent.test === path.node
         ) {

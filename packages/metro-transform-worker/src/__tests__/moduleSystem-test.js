@@ -69,6 +69,10 @@ const SNAPSHOT_DEFAULT_IMPORT =
   'var importedDefault = exports && exports.__esModule ? exports.default : exports;';
 const LIVE_DEFAULT_IMPORT =
   'var importedDefault = exports && exports.__esModule ? exports : {';
+const SNAPSHOT_FACTORY_CALL =
+  'factory(global, metroRequire, metroImportDefault, metroImportAll, moduleObject, moduleObject.exports, dependencyMap);';
+const LIVE_FACTORY_CALL =
+  'factory(global, metroRequire, metroImportDefault, metroImportAll, moduleObject, moduleObject.exports, dependencyMap, metroLinkExports);';
 
 describe.each([[true], [false]])('with dev: %s', dev => {
   test.each([[false], [undefined]])(
@@ -77,6 +81,7 @@ describe.each([[true], [false]])('with dev: %s', dev => {
       const code = await transformModuleSystem({dev, unstable_liveBindings});
       expect(code).not.toMatch(/live/i);
       expect(code).toContain(SNAPSHOT_DEFAULT_IMPORT);
+      expect(code).toContain(SNAPSHOT_FACTORY_CALL);
       expect(code).toContain(
         'metroRequire.importDefault = metroImportDefault;',
       );
@@ -90,6 +95,8 @@ describe.each([[true], [false]])('with dev: %s', dev => {
     });
     expect(code).toContain(LIVE_DEFAULT_IMPORT);
     expect(code).not.toContain(SNAPSHOT_DEFAULT_IMPORT);
+    expect(code).toContain(LIVE_FACTORY_CALL);
+    expect(code).not.toContain(SNAPSHOT_FACTORY_CALL);
     expect(code).not.toContain('__METRO_LIVE_BINDINGS__');
   });
 });

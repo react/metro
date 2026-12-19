@@ -828,8 +828,6 @@ test('export defer', () => {
 
   // With live bindings, `importDefault` returns an object to read the default
   // export from.
-  // With live bindings, `importDefault` returns an object to read the default
-  // export from.
   compare(
     [markDeferred, importExportPlugin],
     "export {default as A} from 'foo';",
@@ -840,7 +838,7 @@ test('export defer', () => {
         get: function () { return _$$_IMPORT_DEFAULT('foo').default; }
       });
     `,
-    {...opts, liveBindings: true},
+    {...opts, linkExports: '_$$_LINK_EXPORTS'},
   );
 
   expect(() =>
@@ -853,20 +851,17 @@ test('export defer', () => {
 });
 
 describe('with live bindings', () => {
-  const liveOpts = {...opts, liveBindings: true};
+  const liveOpts = {
+    ...opts,
+    linkExports: '_$$_LINK_EXPORTS',
+  };
 
-  function run(
-    code: string,
-    modules: {[id: string]: (exports: {[key: string]: unknown}) => unknown},
-  ): {[key: string]: unknown} {
+  function run(code: string): {[key: string]: unknown} {
     const exports: {[key: string]: unknown} = {};
     const transformedCode = generate(
       transformToAst([importExportPlugin], code, liveOpts),
     ).code;
-    vm.runInNewContext('"use strict";\n' + transformedCode, {
-      exports,
-      require: (id: string) => nullthrows(modules[id])(exports),
-    });
+    vm.runInNewContext('"use strict";\n' + transformedCode, {exports});
     return exports;
   }
 
@@ -968,64 +963,42 @@ describe('with live bindings', () => {
     );
   });
 
-  test('copies an import that is exported, where it is imported', () => {
+  test('re-exports imports from where they are imported', () => {
     const code = `
       import D, {a} from 'foo';
+      import E, {b as c, d} from 'bar';
       export {a, D as default};
-      a();
+      export {c, c as c2, E};
+      c(d);
     `;
 
     const expected = `
       Object.defineProperty(exports, '__esModule', {value: true});
-      var _foo = _$$_IMPORT_DEFAULT('foo');
-      var D = _foo.default;
-      exports.default = D;
-      var _foo2 = require('foo');
-      var a = _foo2.a;
-      exports.a = a;
-      a();
-    `;
-
-    compare([importExportPlugin], code, expected, liveOpts);
-  });
-
-  test('copies re-exports where they are imported', () => {
-    const code = `
-      export {default as D, a} from 'foo';
-    `;
-
-    const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
-      var _default = _$$_IMPORT_DEFAULT('foo').default;
-      exports.D = _default;
-      var _a = require('foo').a;
-      exports.a = _a;
-    `;
-
-    compare([importExportPlugin], code, expected, liveOpts);
-  });
-
-  test('reads imports at each use in a module with export all', () => {
-    const code = `
-      import {a} from 'foo';
-      export * from 'bar';
-      export function f() {
-        return a;
-      }
-    `;
-
-    const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
-      var _foo = require('foo');
+      _$$_LINK_EXPORTS('foo', exports, ["default", "a"]);
       var _bar = require('bar');
-      for (var _key in _bar) {
-        if (_key === "default" || _key === "__esModule") continue;
-        exports[_key] = _bar[_key];
-      }
-      function f() {
-        return _foo.a;
-      }
-      exports.f = f;
+      _$$_LINK_EXPORTS('bar', exports, ["E", "c", "c2"], ["default", "b", "b"]);
+      (0, _bar.b)(_bar.d);
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('re-exports from other modules in source order', () => {
+    const code = `
+      import 'first';
+      export {a, b as c, default as D} from 'foo';
+      export {default} from 'bar';
+      export * as ns from 'baz';
+      import 'last';
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      require('first');
+      _$$_LINK_EXPORTS('foo', exports, ["a", "c", "D"], ["a", "b", "default"]);
+      _$$_LINK_EXPORTS('bar', exports, ["default"]);
+      exports.ns = _$$_IMPORT_ALL('baz');
+      require('last');
     `;
 
     compare([importExportPlugin], code, expected, liveOpts);
@@ -1072,19 +1045,6 @@ describe('with live bindings', () => {
     );
   });
 
-  test('names variables for imports apart from those for re-exports', () => {
-    const exports = run(
-      `
-        export {x} from 'm';
-        import {y} from 'x';
-        export const z = y;
-      `,
-      {m: () => ({x: 'x from m'}), x: () => ({y: 'y from x'})},
-    );
-    expect(exports.x).toBe('x from m');
-    expect(exports.z).toBe('y from x');
-  });
-
   test('exports a reassigned binding through an accessor', () => {
     const code = `
       export let count = 0;
@@ -1113,53 +1073,32 @@ describe('with live bindings', () => {
 
     compare([importExportPlugin], code, expected, liveOpts);
 
-    const exports = run(code, {});
+    const exports = run(code);
     // $FlowFixMe[not-a-function] The module exports `increment` as a function
     exports.increment();
     expect(exports.count).toBe(1);
     expect(exports.default).toBe(1);
   });
 
-  test('exports at the end of a module with export all', () => {
-    const code = `
-      export * from 'foo';
-      export function f() {}
-      export let count = 0;
-      count++;
-    `;
-
-    expect(
-      generate(transformToAst([importExportPlugin], code, liveOpts)).code,
-    ).toBe(generate(transformToAst([importExportPlugin], code, opts)).code);
-    expect(run(code, {foo: () => ({count: 'star', f: 'star'})})).toEqual({
-      count: 1,
-      f: expect.any(Function),
-    });
-  });
-
-  // As in the transform worker, the next pass reuses the cached scope.
-  const foldConstants = (code: string) =>
-    generate(
-      nullthrows(
-        transformFromAstSync(
-          transformToAst([importExportPlugin], code, liveOpts),
-          '',
-          {
-            ast: true,
-            babelrc: false,
-            cloneInputAst: false,
-            code: false,
-            configFile: false,
-            plugins: [constantFoldingPlugin],
-          },
-        ).ast,
-      ),
-    ).code;
-
   test('keeps exports when a later pass folds constants', () => {
-    expect(
-      foldConstants('export function f() {} export const g = () => 1;'),
-    ).toBe(
+    const ast = transformToAst(
+      [importExportPlugin],
+      'export function f() {} export const g = () => 1;',
+      liveOpts,
+    );
+    // As in the transform worker, the next pass reuses the cached scope.
+    const folded = nullthrows(
+      transformFromAstSync(ast, '', {
+        ast: true,
+        babelrc: false,
+        cloneInputAst: false,
+        code: false,
+        configFile: false,
+        plugins: [constantFoldingPlugin],
+      }).ast,
+    );
+
+    expect(generate(folded).code).toBe(
       [
         "Object.defineProperty(exports, '__esModule', {",
         '  value: true',
@@ -1172,10 +1111,55 @@ describe('with live bindings', () => {
     );
   });
 
-  test('keeps the exports of a module with export all when a later pass folds constants', () => {
-    expect(
-      foldConstants("export function f() {} export * from 'foo';"),
-    ).toContain('function f() {}');
+  test('export all follows declarations of the exports defined after it', () => {
+    const code = `
+      import 'foo';
+      export * from 'bar';
+      export * from 'baz';
+      export {a, b} from 'qux';
+      export function f() {}
+      export let reassigned = 1;
+      reassigned = 2;
+      export const later = 3;
+      export default 4;
+    `;
+
+    const expected = `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      exports.default = exports.later = exports.b = exports.a = void 0;
+      Object.defineProperty(exports, "reassigned", {
+        enumerable: true,
+        get: function () { return reassigned; }
+      });
+      exports.f = f;
+      require('foo');
+      _$$_LINK_EXPORTS('bar', exports);
+      _$$_LINK_EXPORTS('baz', exports);
+      _$$_LINK_EXPORTS('qux', exports, ["a", "b"]);
+      function f() {}
+      let reassigned = 1;
+      reassigned = 2;
+      const later = 3;
+      exports.later = later;
+      var _default = 4;
+      exports.default = _default;
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('export all alone declares nothing', () => {
+    compare(
+      [importExportPlugin],
+      "export * from 'foo'; export function f() {}",
+      `
+        Object.defineProperty(exports, '__esModule', {value: true});
+        exports.f = f;
+        _$$_LINK_EXPORTS('foo', exports);
+        function f() {}
+      `,
+      liveOpts,
+    );
   });
 });
 
