@@ -2830,10 +2830,8 @@ describe('FileMap', () => {
     });
 
     describe('recrawl events', () => {
-      // Recrawl events only come from non-Watchman watchers (NativeWatcher,
-      // FallbackWatcher), because Watchman handles its own recrawls internally.
-      // These tests use useWatchman: false to simulate a non-Watchman watcher,
-      // so we need to mock nodeCrawl for the initial build.
+      // These tests use useWatchman: false, so recrawls go through nodeCrawl,
+      // which is mocked for the initial build too.
       beforeEach(() => {
         mockNodeCrawler.mockImplementationOnce(async () => ({
           changedFiles: new Map([
@@ -3067,6 +3065,44 @@ describe('FileMap', () => {
 
           // Verify no change event was emitted (since no changes)
           expect(changeListener).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'recrawl event with a clock drops the clock of its watch root',
+        async ({fileMap}) => {
+          await fileMap.build();
+          const [[getSnapshot]] = mockCacheManager.write.mock.calls;
+          const getClock = () => getSnapshot().clocks.get('fruits');
+          const fruitsRoot = p('/project/fruits');
+          const e = mockEmitters[fruitsRoot];
+          const touch = async (name: string, clock: string) => {
+            mockFs[path.join(fruitsRoot, name)] = `// ${name}`;
+            e.emitFileEvent({
+              clock: [fruitsRoot, clock],
+              event: 'touch',
+              relativePath: name,
+              metadata: MOCK_CHANGE_FILE,
+            });
+            await waitForItToChange(fileMap);
+          };
+
+          await touch('Tomato.js', 'c:1');
+          expect(getClock()).toBe('c:1');
+
+          // As when a recrawl fails, or one for another root is still waiting.
+          jest.spyOn(console, 'error').mockImplementationOnce(() => {});
+          mockNodeCrawler.mockImplementationOnce(async () => {
+            throw new Error('recrawl failed');
+          });
+          e.emitFileEvent({
+            clock: [fruitsRoot, 'c:2'],
+            event: 'recrawl',
+            relativePath: '',
+          });
+          await touch('Lemon.js', 'c:3');
+          expect(getClock()).toBeUndefined();
         },
         {config: {useWatchman: false}},
       );
