@@ -45,6 +45,12 @@ type InternalEnqueuedEvent = Readonly<
       clock: ?ChangeEventClock,
       relativeFilePath: string,
       type: 'delete',
+    }
+  // A directory at the path, which may have replaced a file or symlink.
+  | {
+      clock: ?ChangeEventClock,
+      relativeFilePath: string,
+      type: 'directory',
     },
 >;
 
@@ -183,13 +189,11 @@ export class ChangeQueue {
     if (
       change.event !== 'recrawl' &&
       change.metadata &&
-      // Ignore all directory events
-      (change.metadata.type === 'd' ||
-        // Ignore regular files the map does not include
-        (change.metadata.type === 'f' &&
-          !extensions.some(ext => relativePath.endsWith(ext)) &&
-          !this.#additionalBasenames.has(path.basename(relativePath)) &&
-          !this.#additionalFiles.has(absoluteFilePath)) ||
+      // Ignore regular files the map does not include
+      ((change.metadata.type === 'f' &&
+        !extensions.some(ext => relativePath.endsWith(ext)) &&
+        !this.#additionalBasenames.has(path.basename(relativePath)) &&
+        !this.#additionalFiles.has(absoluteFilePath)) ||
         // Don't emit events relating to symlinks if enableSymlinks: false
         (!enableSymlinks && change.metadata.type === 'l'))
     ) {
@@ -221,11 +225,17 @@ export class ChangeQueue {
       latestEvents.set(event.relativeFilePath, event);
     };
 
+    if (change.event === 'touch' && change.metadata.type === 'd') {
+      enqueueEvent({clock: change.clock, relativeFilePath, type: 'directory'});
+      return;
+    }
+
     // Ignore an event that repeats the last one for the same file. An earlier
     // match may have been undone since, e.g. by a deletion.
     const latestEvent = this.#nextEmit?.latestEvents.get(relativeFilePath);
     if (
       latestEvent != null &&
+      // $FlowFixMe[invalid-compare] The types share 'touch' and 'delete'
       latestEvent.type === change.event &&
       (latestEvent.type === 'delete' ||
         (latestEvent.metadata[H.MTIME] != null &&
@@ -307,6 +317,12 @@ export class ChangeQueue {
       const {relativeFilePath, clock} = event;
       if (event.type === 'delete') {
         fileSystem.remove(relativeFilePath, changeAggregator);
+      } else if (event.type === 'directory') {
+        // Directories are mapped only as the paths of files, so the only
+        // change is a file or symlink that the directory replaced.
+        if (fileSystem.linkStats(relativeFilePath) != null) {
+          fileSystem.remove(relativeFilePath, changeAggregator);
+        }
       } else {
         fileSystem.addOrModify(
           relativeFilePath,
