@@ -18,6 +18,7 @@ import type {
   ExportDefaultDeclaration,
   ExportNamedDeclaration,
   Expression,
+  Identifier,
   ImportDeclaration,
   Node,
   Program,
@@ -36,7 +37,7 @@ import nullthrows from 'nullthrows';
 export type Options = Readonly<{
   importDefault: string,
   importAll: string,
-  // Give exports ES module live bindings.
+  // Give imports and exports ES module live bindings.
   liveBindings?: boolean,
   resolve: boolean,
   out?: {isESModule: boolean, ...},
@@ -482,6 +483,13 @@ export default function importExportPlugin({
           return;
         }
 
+        if (state.opts.liveBindings === true) {
+          // Lowered on exit, in this position among the imports, once every
+          // use of the imported bindings is known.
+          state.imports.push({node: path.node});
+          return;
+        }
+
         const file = path.node.source;
         const specifiers = path.node.specifiers;
         const loc = path.node.loc;
@@ -647,26 +655,42 @@ export default function importExportPlugin({
         exit(path: NodePath<Program>, state: State): void {
           const body = path.node.body;
 
-          // state.imports = [node1, node2, node3, ...nodeN]
-          state.imports.reverse().forEach((e: {node: Statement}) => {
-            // import nodes are added to the top of the program body
-            body.unshift(e.node);
-          });
-
-          // `export *` overwrites the exports that are defined before it runs,
-          // so a module with one exports at the end. A module with no export
-          // to place has no need for its scope.
+          // A module with no imports or exports has nothing to lower or place,
+          // and no need for its scope. Each `export *` adds an import.
           if (
             state.opts.liveBindings === true &&
-            state.exportAll.length === 0 &&
-            (state.exportNamed.length > 0 ||
+            (state.imports.length > 0 ||
+              state.exportNamed.length > 0 ||
               state.exportDefault.length > 0 ||
               state.deferredExports.length > 0)
           ) {
-            // Imports and moved declarations aren't in the scope yet.
+            // Import declarations are still in place. Move them to the top, in
+            // order, with the statements that visitors generated, so that the
+            // scope includes the names those statements declare.
+            const imports = new Set(state.imports.map(e => e.node));
+            body.splice(
+              0,
+              body.length,
+              ...imports,
+              ...body.filter(statement => !imports.has(statement)),
+            );
             path.scope.crawl();
-            exportWhereDefined(path, state);
+            lowerImports(path, state);
+            // `export *` overwrites the exports that are defined before it
+            // runs, so a module with one exports at the end.
+            if (state.exportAll.length === 0) {
+              exportWhereDefined(path, state);
+            } else {
+              exportAtEnd(body, state);
+              // Later passes reuse this scope.
+              path.scope.crawl();
+            }
           } else {
+            // state.imports = [node1, node2, node3, ...nodeN]
+            state.imports.reverse().forEach((e: {node: Statement}) => {
+              // import nodes are added to the top of the program body
+              body.unshift(e.node);
+            });
             exportAtEnd(body, state);
           }
 
@@ -718,6 +742,157 @@ export default function importExportPlugin({
         );
       },
     );
+  }
+
+  /**
+   * Replaces each use of a named import with a read of the imported module's
+   * exports, so that it reflects the exporting module's binding as it is at
+   * that time. Each import declaration declares one variable for its named
+   * imports. A default import is still declared with its value when the import
+   * is evaluated, because `importDefault(m)` returns the default export itself.
+   *
+   * An imported binding that the module exports is declared with its value
+   * when the import is evaluated, and is not read at each use.
+   */
+  function lowerImports(path: NodePath<Program>, state: State): void {
+    const {importAll, importDefault, resolve} = state.opts;
+    const exportedLocals = new Set(
+      [...state.exportNamed, ...state.exportDefault].map(e => e.local),
+    );
+    const lowered = new Map<Node, Array<Statement>>();
+
+    for (const {node} of state.imports) {
+      if (node.type !== 'ImportDeclaration') {
+        continue;
+      }
+      const {source, specifiers, loc} = node;
+      const declarations: Array<Statement> = [];
+      const declare = (id: Identifier, init: Expression): void => {
+        declarations.push(
+          withLocation(
+            t.variableDeclaration('var', [t.variableDeclarator(id, init)]),
+            loc,
+          ),
+        );
+      };
+      const call = (callee: string, ...args: Array<Expression>) =>
+        t.callExpression(t.identifier(callee), [
+          resolvePath(t.cloneNode(source), resolve),
+          ...args,
+        ]);
+      let holder: ?Identifier = null;
+      const getHolder = (): Identifier => {
+        if (holder != null) {
+          return holder;
+        }
+        const id = path.scope.generateUidIdentifierBasedOnNode(source);
+        declare(t.cloneNode(id), call('require'));
+        holder = id;
+        return id;
+      };
+
+      for (const specifier of specifiers) {
+        const local = specifier.local.name;
+        const binding = nullthrows(path.scope.getBinding(local));
+        if (binding.constantViolations.length > 0) {
+          throw binding.constantViolations[0].buildCodeFrameError<$FlowFixMe>(
+            `Cannot assign to the import "${local}"`,
+          );
+        }
+        if (specifier.type === 'ImportNamespaceSpecifier') {
+          declare(t.identifier(local), call(importAll));
+          continue;
+        }
+        const imported =
+          specifier.type === 'ImportDefaultSpecifier'
+            ? 'default'
+            : specifier.imported.type === 'StringLiteral'
+              ? specifier.imported.value
+              : specifier.imported.name;
+        if (imported === 'default') {
+          declare(t.identifier(local), call(importDefault));
+          continue;
+        }
+        if (binding.referencePaths.length === 0 && !exportedLocals.has(local)) {
+          continue;
+        }
+        const id = getHolder();
+        const read = () =>
+          // $FlowFixMe[extra-arg] Babel's types omit `reserved`, which allows `default`
+          t.isValidIdentifier(imported, false)
+            ? t.memberExpression(t.cloneNode(id), t.identifier(imported))
+            : t.memberExpression(
+                t.cloneNode(id),
+                t.stringLiteral(imported),
+                true,
+              );
+        if (exportedLocals.has(local)) {
+          declare(t.identifier(local), read());
+          continue;
+        }
+        binding.referencePaths.forEach(reference =>
+          replaceImportReference(reference, read, id.name, imported),
+        );
+      }
+
+      if (declarations.length === 0) {
+        if (specifiers.length > 0) {
+          // Declared, though unused, so that inline requires can remove the
+          // import, as it does without live bindings.
+          declare(
+            path.scope.generateUidIdentifierBasedOnNode(source),
+            call('require'),
+          );
+        } else {
+          declarations.push(
+            withLocation(t.expressionStatement(call('require')), loc),
+          );
+        }
+      }
+      lowered.set(node, declarations);
+    }
+
+    const body = path.node.body;
+    body.splice(
+      0,
+      body.length,
+      ...body.flatMap(statement => lowered.get(statement) ?? [statement]),
+    );
+  }
+
+  function replaceImportReference(
+    reference: NodePath<>,
+    read: () => Expression,
+    holder: string,
+    imported: string,
+  ): void {
+    const parent = nullthrows(reference.parentPath);
+    const {node} = parent;
+    // Each read keeps the location, and so the name, of the reference.
+    const {loc} = reference.node;
+    if (reference.isJSXIdentifier()) {
+      reference.replaceWith(
+        withLocation(
+          t.jsxMemberExpression(
+            t.jsxIdentifier(holder),
+            t.jsxIdentifier(imported),
+          ),
+          loc,
+        ),
+      );
+    } else if (
+      ((node.type === 'CallExpression' ||
+        node.type === 'OptionalCallExpression') &&
+        node.callee === reference.node) ||
+      (node.type === 'TaggedTemplateExpression' && node.tag === reference.node)
+    ) {
+      // Called with an undefined `this`, as a function binding is.
+      reference.replaceWith(
+        t.sequenceExpression([t.numericLiteral(0), withLocation(read(), loc)]),
+      );
+    } else {
+      reference.replaceWith(withLocation(read(), loc));
+    }
   }
 
   /**
@@ -778,7 +953,7 @@ export default function importExportPlugin({
       ...atEnd,
     );
     // Later passes, e.g. constant folding, reuse this scope, which must
-    // include the references that the exports now make.
+    // include the references that the exports and imports now make.
     path.scope.crawl();
   }
 }
