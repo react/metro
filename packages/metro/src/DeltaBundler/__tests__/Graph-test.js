@@ -607,7 +607,11 @@ test('should retry traversing dependencies after a transform error', async () =>
 
   const localOptions = {
     ...options,
-    transform(path: string, context: ?VirtualSource) {
+    transform(
+      this: unknown,
+      path: string,
+      context: ?VirtualSource,
+    ): Promise<TransformResultWithSource<MixedOutput>> {
       if (path === '/bad') {
         throw new BadError();
       }
