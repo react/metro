@@ -132,9 +132,6 @@ export default function constantFoldingPlugin(context: {
     const varScope =
       declarationScope.getFunctionParent() ??
       declarationScope.getProgramParent();
-    if (declarationScope === varScope) {
-      return false;
-    }
     const outerBinding = varScope.getBinding(name);
     return outerBinding != null
       ? outerBinding.referenced
