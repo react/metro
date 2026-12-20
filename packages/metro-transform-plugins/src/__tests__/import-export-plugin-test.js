@@ -943,6 +943,25 @@ describe('with live bindings', () => {
     );
   });
 
+  test('copies an import used in JSX whose imported name is not an identifier', () => {
+    const {code} = nullthrows(
+      transformSync('import {"d-e" as E, "f g" as F} from "foo"; <E />; F();', {
+        babelrc: false,
+        configFile: false,
+        parserOpts: {plugins: ['jsx']},
+        plugins: [[importExportPlugin, liveOpts]],
+      }),
+    );
+    expect(code).toBe(
+      [
+        'var _foo = require("foo");',
+        'var E = _foo["d-e"];',
+        '<E />;',
+        '(0, _foo["f g"])();',
+      ].join('\n'),
+    );
+  });
+
   test('reads each import at the location of its reference', () => {
     const ast = nullthrows(
       transformSync(

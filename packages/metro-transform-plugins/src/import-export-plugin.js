@@ -752,7 +752,9 @@ export default function importExportPlugin({
    * is evaluated, because `importDefault(m)` returns the default export itself.
    *
    * An imported binding that the module exports is declared with its value
-   * when the import is evaluated, and is not read at each use.
+   * when the import is evaluated, and is not read at each use. So is one used
+   * as a JSX element name where the imported name isn't an identifier, because
+   * JSX has no computed member expression.
    */
   function lowerImports(path: NodePath<Program>, state: State): void {
     const {importAll, importDefault, resolve} = state.opts;
@@ -775,10 +777,9 @@ export default function importExportPlugin({
           ),
         );
       };
-      const call = (callee: string, ...args: Array<Expression>) =>
+      const call = (callee: string) =>
         t.callExpression(t.identifier(callee), [
           resolvePath(t.cloneNode(source), resolve),
-          ...args,
         ]);
       let holder: ?Identifier = null;
       const getHolder = (): Identifier => {
@@ -817,16 +818,23 @@ export default function importExportPlugin({
           continue;
         }
         const id = getHolder();
+        // $FlowFixMe[extra-arg] Babel's types omit `reserved`, which allows `default`
+        const isIdentifier = t.isValidIdentifier(imported, false);
         const read = () =>
-          // $FlowFixMe[extra-arg] Babel's types omit `reserved`, which allows `default`
-          t.isValidIdentifier(imported, false)
+          isIdentifier
             ? t.memberExpression(t.cloneNode(id), t.identifier(imported))
             : t.memberExpression(
                 t.cloneNode(id),
                 t.stringLiteral(imported),
                 true,
               );
-        if (exportedLocals.has(local)) {
+        if (
+          exportedLocals.has(local) ||
+          (!isIdentifier &&
+            binding.referencePaths.some(reference =>
+              reference.isJSXIdentifier(),
+            ))
+        ) {
           declare(t.identifier(local), read());
           continue;
         }
