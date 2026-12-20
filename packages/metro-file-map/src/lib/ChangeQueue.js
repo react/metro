@@ -87,8 +87,6 @@ export class ChangeQueue {
     events: Array<InternalEnqueuedEvent>,
     firstEventTimestamp: number,
     firstEnqueuedTimestamp: number,
-    // The last of `events` for each path.
-    latestEvents: Map<string, InternalEnqueuedEvent>,
   } = null;
   readonly #options: ChangeQueueOptions;
   readonly #pathUtils: RootPathUtils;
@@ -214,22 +212,21 @@ export class ChangeQueue {
         events: [],
         firstEnqueuedTimestamp: performance.timeOrigin + performance.now(),
         firstEventTimestamp: eventTimestamp,
-        latestEvents: new Map(),
       };
-      const {events, latestEvents} = this.#nextEmit;
-      events.push(event);
-      latestEvents.set(event.relativeFilePath, event);
+      this.#nextEmit.events.push(event);
     };
 
-    // Ignore an event that repeats the last one for the same file. An earlier
-    // match may have been undone since, e.g. by a deletion.
-    const latestEvent = this.#nextEmit?.latestEvents.get(relativeFilePath);
+    // Ignore an event that repeats the one before it. An earlier match may
+    // have been undone since, by an event for the same path or for a path
+    // above or below it.
+    const lastEvent = this.#nextEmit?.events.at(-1);
     if (
-      latestEvent != null &&
-      latestEvent.type === change.event &&
-      (latestEvent.type === 'delete' ||
-        (latestEvent.metadata[H.MTIME] != null &&
-          latestEvent.metadata[H.MTIME] === change.metadata?.modifiedTime))
+      lastEvent != null &&
+      lastEvent.relativeFilePath === relativeFilePath &&
+      lastEvent.type === change.event &&
+      (lastEvent.type === 'delete' ||
+        (lastEvent.metadata[H.MTIME] != null &&
+          lastEvent.metadata[H.MTIME] === change.metadata?.modifiedTime))
     ) {
       return;
     }

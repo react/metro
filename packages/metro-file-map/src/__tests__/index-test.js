@@ -2170,24 +2170,34 @@ describe('FileMap', () => {
     });
 
     test.each([
-      ['deleted', ['delete', 'touch', 'delete'], false],
-      ['present', ['touch', 'delete', 'touch'], true],
+      [['delete Banana.js', 'touch Banana.js', 'delete Banana.js'], false],
+      [['touch Banana.js', 'delete Banana.js', 'touch Banana.js'], true],
+      [['delete nuts', 'touch nuts/Pecan.js', 'delete nuts'], false],
+      [['touch nuts/Pecan.js', 'delete nuts', 'touch nuts/Pecan.js'], true],
     ])(
-      'a file is %s after a batch of %j',
-      async (_, events, expectedExists) => {
+      'after a batch of %j, the touched file exists: %s',
+      async (events, expectedExists) => {
+        mockFs[p('/project/fruits/nuts/Pecan.js')] = '// Pecan';
         const {fileMap, fileSystem} = await buildNewFileMap({watch: true});
         try {
           const e = mockEmitters[p('/project/fruits')];
           const changed = waitForItToChange(fileMap);
-          for (const event of events) {
-            e.emitFileEvent(
-              event === 'touch'
-                ? {event, relativePath: 'Banana.js', metadata: MOCK_CHANGE_FILE}
-                : {event: 'delete', relativePath: 'Banana.js'},
-            );
+          let touched = '';
+          for (const description of events) {
+            const [event, relativePath] = description.split(' ');
+            if (event === 'touch') {
+              touched = relativePath;
+              e.emitFileEvent({
+                event,
+                relativePath: p(relativePath),
+                metadata: MOCK_CHANGE_FILE,
+              });
+            } else {
+              e.emitFileEvent({event: 'delete', relativePath: p(relativePath)});
+            }
           }
           await changed;
-          expect(fileSystem.exists(p('/project/fruits/Banana.js'))).toBe(
+          expect(fileSystem.exists(p(`/project/fruits/${touched}`))).toBe(
             expectedExists,
           );
         } finally {
