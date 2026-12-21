@@ -241,7 +241,7 @@ describe('HmrServer', () => {
     for (const [client, app, platform] of [
       [ios, 'dev.example.ios', 'ios'],
       [android, 'dev.example.android', 'android'],
-      [unidentified, null, null],
+      [unidentified, null, null] as [Client, null, null],
     ]) {
       await message(client, {type: 'log', level: 'error', data: ['Oops']});
       expect(report).toHaveBeenLastCalledWith({
