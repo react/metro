@@ -446,6 +446,12 @@ export default class FallbackWatcher extends AbstractWatcher {
       }
     }
     if (crawlDirectory) {
+      // A handle already open here may be of a directory deleted since, as when
+      // one is deleted and created again before either is reported. It reports
+      // nothing more, and keeps the new one from being watched: watch afresh.
+      if (this.#watched[fullPath] != null) {
+        await this.#stopWatchingTree(fullPath);
+      }
       await recReaddir(
         path.resolve(this.root, relativePath),
         dir => (this.#watchdir(dir) ? this.#touch(dir, 'd') : null),
