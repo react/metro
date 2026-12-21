@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  *
  * @format
+ * @check-jsdoc
  * @flow strict
  */
 
@@ -14,7 +15,7 @@
 'use strict';
 
 const NOT_A_DOT = '(?<!\\.\\s*)';
-const CAPTURE_STRING_LITERAL = (pos /*: number */) =>
+const CAPTURE_STRING_LITERAL = (/** @type {number} */ pos) =>
   `([\`'"])([^'"\`]*?)(?:\\${pos})`;
 const WORD_SEPARATOR = '\\b';
 const LEFT_PARENTHESIS = '\\(';
@@ -22,15 +23,18 @@ const RIGHT_PARENTHESIS = '\\)';
 const WHITESPACE = '\\s*';
 const OPTIONAL_COMMA = '(:?,\\s*)?';
 
-function createRegExp(parts /*: ReadonlyArray<string> */, flags /*: string */) {
+function createRegExp(
+  /** @type {ReadonlyArray<string>} */ parts,
+  /** @type {string} */ flags,
+) {
   return new RegExp(parts.join(''), flags);
 }
 
-function alternatives(...parts /*: ReadonlyArray<string> */) {
+function alternatives(.../** @type {ReadonlyArray<string>} */ parts) {
   return `(?:${parts.join('|')})`;
 }
 
-function functionCallStart(...names /*: ReadonlyArray<string> */) {
+function functionCallStart(.../** @type {ReadonlyArray<string>} */ names) {
   return [
     NOT_A_DOT,
     WORD_SEPARATOR,
@@ -76,13 +80,15 @@ const JEST_EXTENSIONS_RE = createRegExp(
   'g',
 );
 
-function extract(code /*: string */) /*: Set<string> */ {
-  const dependencies /*: Set<string> */ = new Set();
+/** @type {(code: string) => Set<string>} */
+function extract(code) {
+  /** @type {Set<string>} */
+  const dependencies = new Set();
 
   const addDependency = (
-    match /*: string */,
-    _ /*: string */,
-    dep /*: string */,
+    /** @type {string} */ match,
+    /** @type {string} */ _,
+    /** @type {string} */ dep,
   ) => {
     dependencies.add(dep);
     return match;
