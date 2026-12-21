@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow
  * @format
  * @oncall react_native
@@ -45,7 +46,7 @@ const IGNORE_PATTERNS = [
 ];
 const PACKAGES_DIR = path.resolve(__dirname, '../packages');
 
-const fixedWidth = function (str /*: string*/) {
+const fixedWidth = function (/** @type {string} */ str) {
   const WIDTH = 80;
   const strs = str.match(new RegExp(`(.{1,${WIDTH}})`, 'g')) || [str];
   let lastString = strs[strs.length - 1];
@@ -55,11 +56,14 @@ const fixedWidth = function (str /*: string*/) {
   return strs.slice(0, -1).concat(lastString).join('\n');
 };
 
-function getPackageName(file /*: string */) {
+function getPackageName(/** @type {string} */ file) {
   return path.relative(PACKAGES_DIR, file).split(path.sep)[0];
 }
 
-function getBuildPath(file /*: string */, buildFolder /*: string */) {
+function getBuildPath(
+  /** @type {string} */ file,
+  /** @type {string} */ buildFolder,
+) {
   const pkgName = getPackageName(file);
   const pkgSrcPath = path.resolve(PACKAGES_DIR, pkgName, SRC_DIR);
   const pkgBuildPath =
@@ -73,7 +77,8 @@ function getBuildPath(file /*: string */, buildFolder /*: string */) {
 // `X.js` beside `X.flow.js` only registers Babel and re-exports `X.flow.js`, so
 // that Metro can run from source (see `scripts/__tests__/subpackages-test.js`).
 // A built package needs no registration, so `X.flow.js` is built as `X.js`.
-function getFlowImplementationPath(file /*: string */) /*: ?string */ {
+/** @type {(file: string) => string | null | undefined} */
+function getFlowImplementationPath(file) {
   if (!file.endsWith('.js') || file.endsWith('.flow.js')) {
     return null;
   }
@@ -81,24 +86,29 @@ function getFlowImplementationPath(file /*: string */) /*: ?string */ {
   return fs.existsSync(flowFile) ? flowFile : null;
 }
 
-function isFlowImplementation(file /*: string */) /*: boolean */ {
+/** @type {(file: string) => boolean} */
+function isFlowImplementation(file) {
   return (
     file.endsWith('.flow.js') &&
     fs.existsSync(file.slice(0, -'.flow.js'.length) + '.js')
   );
 }
 
-function buildPackage(p /*: string */) {
+function buildPackage(/** @type {string} */ p) {
   const srcDir = path.resolve(p, SRC_DIR);
   const typesDir = path.resolve(p, TYPES_DIR);
   const buildDir = path.resolve(p, BUILD_DIR);
   const files = fs
-    .globSync(path.join(srcDir, '**/*'), {withFileTypes: true /*:: as true */})
+    .globSync(path.join(srcDir, '**/*'), {
+      /** @type {true} */
+      withFileTypes: true,
+    })
     .filter(d => d.isFile())
     .map(d => path.join(d.parentPath, d.name.toString()));
   const typescriptDefs = fs
     .globSync(path.join(typesDir, '**/*.d.ts'), {
-      withFileTypes: true /*:: as true */,
+      /** @type {true} */
+      withFileTypes: true,
     })
     .filter(d => d.isFile())
     .map(d => path.join(d.parentPath, d.name.toString()));
@@ -113,7 +123,10 @@ function buildPackage(p /*: string */) {
   process.stdout.write(`[  ${styleText('green', 'OK')}  ]\n`);
 }
 
-async function buildFile(file /*: string */, silent /*: number | boolean */) {
+async function buildFile(
+  /** @type {string} */ file,
+  /** @type {number | boolean} */ silent,
+) {
   const destPath = isFlowImplementation(file)
     ? getBuildPath(file, BUILD_DIR).slice(0, -'.flow.js'.length) + '.js'
     : getBuildPath(file, BUILD_DIR);

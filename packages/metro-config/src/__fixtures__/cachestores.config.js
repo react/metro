@@ -4,15 +4,13 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  */
 
-/*::
-import type {InputConfigT} from '../types';
-*/
-
-const config /*:  InputConfigT */ = {
+/** @type {import('../types').InputConfigT} */
+const config = {
   cacheStores: ({FileStore}) => {
     return [new FileStore({root: __dirname})];
   },
