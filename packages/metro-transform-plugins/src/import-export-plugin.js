@@ -746,15 +746,10 @@ export default function importExportPlugin({
 
   /**
    * Replaces each use of a named import with a read of the imported module's
-   * exports, so that it reflects the exporting module's binding as it is at
-   * that time. Each import declaration declares one variable for its named
-   * imports. A default import is still declared with its value when the import
-   * is evaluated, because `importDefault(m)` returns the default export itself.
-   *
-   * An imported binding that the module exports is declared with its value
-   * when the import is evaluated, and is not read at each use. So is one used
-   * as a JSX element name where the imported name isn't an identifier, because
-   * JSX has no computed member expression.
+   * exports, so that it sees the binding's current value. Default imports
+   * (`importDefault` returns the value itself), imports that the module
+   * exports, and string-named imports used as JSX element names (JSX has no
+   * computed member access) are still copied.
    */
   function lowerImports(path: NodePath<Program>, state: State): void {
     const {importAll, importDefault, resolve} = state.opts;
