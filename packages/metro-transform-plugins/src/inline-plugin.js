@@ -27,12 +27,9 @@ export type Options = Readonly<{
   dev: boolean,
   inlinePlatform: boolean,
   isWrapped: boolean,
-  // Replaces the guard `typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
-  // __METRO_LIVE_BINDINGS__` with this value, in development too, so that a
-  // script such as Metro's module system can be built for live bindings or
-  // not. Left alone when unset. Where the guard is the test of an `if` statement or a
-  // conditional expression, only the branch taken is kept, so that the code
-  // for the other mode leaves no trace, even without constant folding.
+  // Replaces the live bindings guard (`isLiveBindingsGuard`) with this value,
+  // even in development, and keeps only the `if` or conditional branch that it
+  // selects. Left alone when unset.
   liveBindings?: boolean,
   requireName?: string,
   platform: string,
