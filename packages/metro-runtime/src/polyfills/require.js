@@ -16,12 +16,9 @@
 
 declare var __DEV__: boolean;
 declare var __METRO_GLOBAL_PREFIX__: string;
-// Whether to pass module factories what the output of
-// `transform.unstable_liveBindings` expects. Metro's transformer replaces this
-// with a boolean, and keeps only the code for that value. Built in any other
-// way this name is undeclared, so each use first checks that it's defined, and
-// modules run as they do without live bindings, in a module system that
-// carries the code for both.
+// Whether modules have live bindings. Metro's transformer replaces each use
+// with a boolean and keeps only the code for it. Built any other way, the name
+// is undeclared, so each use checks `typeof` first and reads it as false.
 declare var __METRO_LIVE_BINDINGS__: boolean;
 
 // A simpler $ArrayLike<T>. Not iterable and doesn't have a `length`.
