@@ -721,11 +721,9 @@ export default function importExportPlugin({
   }
 
   /**
-   * Exports each binding declared at the top level of the module as soon as
-   * it's defined: function declarations before any import is evaluated, and
-   * other declarations straight after they run. A binding that is ever
-   * reassigned is exported through an accessor instead, as is an `export defer`
-   * declaration, and those are defined before any import is evaluated.
+   * Exports each top-level binding as soon as it's defined. Function
+   * declarations, and bindings exported through an accessor because they are
+   * reassigned or `export defer`, are exported before any import is evaluated.
    */
   function exportWhereDefined(path: NodePath<Program>, state: State): void {
     const body = path.node.body;
