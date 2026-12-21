@@ -5011,7 +5011,7 @@ describe('reorderGraph', () => {
       transformOptions: options.transformOptions,
     });
     // prettier-ignore
-    const deps = [
+    const deps: Array<[string, Module<>]> = [
       ['/2', mod({path: '/2', dependencies: new Map()})],
       ['/0', mod({path: '/0', dependencies: new Map([['/1', dep('/1')], ['/2', dep('/2')]])})],
       ['/1', mod({path: '/1', dependencies: new Map([['/2', dep('/2')]])})],
