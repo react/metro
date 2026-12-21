@@ -37,7 +37,6 @@ export type ExtraTransformOptions = Readonly<{
           | boolean
           | undefined;
         nonInlinedRequires?: ReadonlyArray<string> | undefined;
-        unstable_liveBindings?: boolean | undefined;
         unstable_memoizeInlineRequires?: boolean | undefined;
         unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
       }>

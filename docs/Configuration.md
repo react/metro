@@ -637,7 +637,6 @@ type ExtraTransformOptions = {
     experimentalImportSupport?: boolean,
     inlineRequires?: {blockList: {[string]: true}} | boolean,
     nonInlinedRequires?: $ReadOnlyArray<string>,
-    unstable_liveBindings?: boolean,
   },
 };
 ```
@@ -648,7 +647,6 @@ type ExtraTransformOptions = {
   - **`experimentalImportSupport`**: Whether to transform ES module `import`/`export` statements with Metro's own import/export plugin.
   - **`inlineRequires`**: A boolean enables or disables inline requires in this bundle. An object enables them in all modules except those whose absolute paths are keys of `inlineRequires.blockList`. Inline requires replace a top-level `require` assigned to a variable with the `require` call at each use, e.g. `const Foo = require('foo'); f(Foo);` becomes `f(require('foo'));`. This also applies to a property access (`const Bar = require('foo').bar`) and to destructuring (`const {Baz, qux: Qux} = require('foo')`), but not to destructuring with defaults, rest elements, nesting or computed keys.
   - **`nonInlinedRequires`**: Unresolved module specifiers (e.g. `react`, `react-native`) to never inline, even when inline requires are enabled. Defaults to `['React', 'react', 'react/jsx-dev-runtime', 'react/jsx-runtime', 'react-compiler-runtime', 'react-native']`.
-  - **`unstable_liveBindings`**: With `experimentalImportSupport`, defines each export as soon as its declaration runs, and reflects later reassignments of it, as an ES module's [live bindings](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/import#imported_values_can_only_be_modified_by_the_exporter) do: each use of a named import reads the export's current value. This matters in import cycles and for exports that are reassigned. Defaults to `false`.
 
 #### `minifierPath`
 

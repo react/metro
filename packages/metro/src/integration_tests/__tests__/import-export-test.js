@@ -63,31 +63,16 @@ async function build(entry, {liveBindings}) {
   const config = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });
-  const {getTransformOptions} = config.transformer;
-  return await Metro.runBuild(
-    {
-      ...config,
-      transformer: {
-        ...config.transformer,
-        getTransformOptions: async (...args) => {
-          const options = await getTransformOptions(...args);
-          return {
-            ...options,
-            transform: {
-              ...options.transform,
-              unstable_liveBindings: liveBindings,
-            },
-          };
-        },
-      },
-    },
-    {entry},
-  );
+  return await Metro.runBuild(config, {
+    entry,
+    customTransformOptions: {unstable_liveBindings: liveBindings},
+  });
 }
 
 test('builds the same bundle with unstable_liveBindings', async () => {
   const snapshot = await build('import-export/index.js', {liveBindings: false});
   const live = await build('import-export/index.js', {liveBindings: true});
+  expect(live.code).not.toBe(snapshot.code);
 
   // The bundles' functions are distinct, so compare them by name.
   const named = value =>
