@@ -784,14 +784,12 @@ describe('FileMap.addRoot', () => {
       });
 
       const failOnce = {
-        watched: () =>
+        watched: (error: Error) =>
           jest
             .spyOn(MockWatcher.prototype, 'startWatching')
-            .mockRejectedValueOnce(new Error('EACCES')),
-        crawled: () =>
-          mockNodeCrawler.mockImplementationOnce(() =>
-            Promise.reject(new Error('EACCES')),
-          ),
+            .mockRejectedValueOnce(error),
+        crawled: (error: Error) =>
+          mockNodeCrawler.mockImplementationOnce(() => Promise.reject(error)),
       };
 
       test.each(['watched', 'crawled'])(
@@ -803,7 +801,7 @@ describe('FileMap.addRoot', () => {
           await fileMap.addRoot(MISSING_DIR);
           const file = path.join(MISSING_DIR, 'index.js');
           mockFiles.set(file, 1);
-          failOnce[step]();
+          failOnce[step](new Error('EACCES'));
           mockPollers.get(MISSING_DIR)?.onDirectory();
           await until(() => fileMap.getRoots()[1].status === 'live');
 
@@ -822,8 +820,14 @@ describe('FileMap.addRoot', () => {
           const poller = mockPollers.get(MISSING_DIR);
           const file = path.join(MISSING_DIR, 'index.js');
           mockFiles.set(file, 1);
+          // A resource limit, which the watcher reports as a WatchError itself.
+          const error = new Error('ENOSPC');
+          // $FlowFixMe[prop-missing] - Node's system errors carry a code
+          error.code = 'ENOSPC';
+          // $FlowFixMe[prop-missing] - and the syscall that failed
+          error.syscall = 'watch';
           for (let i = 0; i < 6; i++) {
-            failOnce[step]();
+            failOnce[step](error);
           }
           const stopWatching = jest.spyOn(
             MockWatcher.prototype,
@@ -834,7 +838,11 @@ describe('FileMap.addRoot', () => {
 
           expect(mockDelays).toEqual([0, 1000, 2000, 4000, 8000]);
           expect(onError).toHaveBeenCalledWith(
-            expect.objectContaining({name: 'WatchError', root: MISSING_DIR}),
+            expect.objectContaining({
+              name: 'WatchError',
+              root: MISSING_DIR,
+              cause: error,
+            }),
           );
           expect(rootStatuses(fileMap)[1]).toEqual([MISSING_DIR, 'pending']);
           expect(mockPollers.get(MISSING_DIR)?.reportExisting).toBe(false);

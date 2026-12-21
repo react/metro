@@ -22,8 +22,10 @@ import type {
 } from 'fb-watchman';
 
 import canWatchmanSync from '../lib/canWatchmanSync';
+import getResourceLimitAdvice from '../lib/getResourceLimitAdvice';
 import normalizePathSeparatorsToPosix from '../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../lib/normalizePathSeparatorsToSystem';
+import relativePathWithin from '../lib/relativePathWithin';
 import {AbstractWatcher} from './AbstractWatcher';
 import * as common from './common';
 import RecrawlWarning from './RecrawlWarning';
@@ -42,6 +44,10 @@ const SUB_PREFIX = 'metro-file-map';
 
 // How long Watchman may take to catch up with the disk before it gives a clock.
 const CLOCK_SYNC_TIMEOUT_MS = 10000;
+
+// The path Watchman was handling when it hit an error it can't recover from,
+// in the error it then answers every command with.
+const POISONED_PATH = /^The triggering condition was at .*?: \w+\((.*)\) -> /m;
 
 // Delays before each attempt to reconnect after the connection to Watchman is
 // lost. The first is immediate, since a clean shutdown (e.g. an upgrade) is
@@ -65,6 +71,7 @@ export default class WatchmanWatcher extends AbstractWatcher {
   }>;
   readonly #watchmanDeferStates: ReadonlyArray<string>;
   #deferringStates: ?Set<string> = null;
+  #didWarnPoisoned: boolean = false;
   // Clocks captured by the crawl, keyed by absolute (posix-separated) Watchman
   // watch root. Consumed by the initial subscription only.
   #clocks: ?Map<string, WatchmanClockSpec>;
@@ -316,6 +323,14 @@ export default class WatchmanWatcher extends AbstractWatcher {
       this.emitFileEvent({event: RECRAWL_EVENT, clock, relativePath: ''});
     } else if (Array.isArray(resp.files)) {
       resp.files.forEach(change => this.#handleFileChange(change, clock));
+      if (
+        resp.files.some(
+          ({exists, new: isNew, type}) =>
+            exists === true && isNew === true && type === 'd',
+        )
+      ) {
+        this.#checkNewDirectoriesWatched();
+      }
     }
     // A state's clock can be ahead of changes deferred until it ends, so
     // record only the clocks of results.
@@ -343,6 +358,44 @@ export default class WatchmanWatcher extends AbstractWatcher {
         stateLeave,
       );
     }
+  }
+
+  /**
+   * If Watchman runs out of inotify watches or open files when it finds a new
+   * directory, it doesn't watch that directory, and reports nothing to
+   * subscribers. From then on it answers every command with an error, so send
+   * one to find out.
+   */
+  #checkNewDirectoriesWatched() {
+    const client = this.#client;
+    const watchRoot = this.#watchProjectInfo?.root;
+    if (client == null || watchRoot == null) {
+      return;
+    }
+    client.command(['clock', watchRoot], (error: ?Error) => {
+      const failedPath = error?.message.match(POISONED_PATH)?.[1];
+      if (error == null || failedPath == null) {
+        // Any other failure is of the connection, which is handled elsewhere.
+        return;
+      }
+      if (
+        relativePathWithin(
+          watchRoot,
+          normalizePathSeparatorsToSystem(failedPath),
+        ) != null
+      ) {
+        this.emitError(error);
+      } else if (!this.#didWarnPoisoned) {
+        // Watchman only reports the first directory it failed to watch, so
+        // there may be others in this root.
+        this.#didWarnPoisoned = true;
+        console.warn(
+          `metro-file-map: Watchman failed to watch ${failedPath}, so it may ` +
+            `also miss changes to new directories in ${watchRoot}.` +
+            (getResourceLimitAdvice(error) ?? ''),
+        );
+      }
+    });
   }
 
   /**

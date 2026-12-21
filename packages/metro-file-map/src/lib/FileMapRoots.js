@@ -208,7 +208,11 @@ export class FileMapRoots {
         if (this.#abortSignal.aborted) {
           return;
         }
-        this.#onError(new WatchError(record.absolutePath, error));
+        this.#onError(
+          error instanceof WatchError
+            ? error
+            : new WatchError(record.absolutePath, error),
+        );
         this.#release(record);
         // Wait for the directory to be replaced before trying again.
         this.#setPending(record, true);
