@@ -13,6 +13,9 @@ import type {JsTransformerConfig, JsTransformOptions} from '../index';
 
 import * as Transformer from '../index';
 import {Buffer} from 'node:buffer';
+import fs from 'node:fs';
+
+const moduleSystemPath = require.resolve('metro-runtime/src/polyfills/require');
 
 const config: JsTransformerConfig = {
   allowOptionalDependencies: false,
@@ -63,8 +66,15 @@ async function transform(
   return result.output[0].data.code;
 }
 
+const transformModuleSystem = (options: Partial<JsTransformOptions>) =>
+  transform(fs.readFileSync(moduleSystemPath, 'utf8'), options);
+
 const LIVE_BINDINGS_GUARD =
   "typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__";
+const SNAPSHOT_DEFAULT_IMPORT =
+  'var importedDefault = exports && exports.__esModule ? exports.default : exports;';
+const LIVE_DEFAULT_IMPORT =
+  'var importedDefault = exports && exports.__esModule ? exports : {';
 
 describe.each([[true], [false]])('with dev: %s', dev => {
   test.each([[true], [false], [undefined]])(
@@ -78,6 +88,28 @@ describe.each([[true], [false]])('with dev: %s', dev => {
       ).toContain(`var live = ${String(unstable_liveBindings === true)};`);
     },
   );
+
+  test.each([[false], [undefined]])(
+    'builds a module system with no trace of live bindings for unstable_liveBindings: %s',
+    async unstable_liveBindings => {
+      const code = await transformModuleSystem({dev, unstable_liveBindings});
+      expect(code).not.toMatch(/live/i);
+      expect(code).toContain(SNAPSHOT_DEFAULT_IMPORT);
+      expect(code).toContain(
+        'metroRequire.importDefault = metroImportDefault;',
+      );
+    },
+  );
+
+  test('builds a module system for live bindings alone', async () => {
+    const code = await transformModuleSystem({
+      dev,
+      unstable_liveBindings: true,
+    });
+    expect(code).toContain(LIVE_DEFAULT_IMPORT);
+    expect(code).not.toContain(SNAPSHOT_DEFAULT_IMPORT);
+    expect(code).not.toContain('__METRO_LIVE_BINDINGS__');
+  });
 });
 
 test('builds only scripts for the value of unstable_liveBindings', async () => {

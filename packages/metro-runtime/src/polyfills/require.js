@@ -16,6 +16,13 @@
 
 declare var __DEV__: boolean;
 declare var __METRO_GLOBAL_PREFIX__: string;
+// Whether to pass module factories what the output of
+// `transform.unstable_liveBindings` expects. Metro's transformer replaces this
+// with a boolean, and keeps only the code for that value. Built in any other
+// way this name is undeclared, so each use first checks that it's defined, and
+// modules run as they do without live bindings, in a module system that
+// carries the code for both.
+declare var __METRO_LIVE_BINDINGS__: boolean;
 
 // A simpler $ArrayLike<T>. Not iterable and doesn't have a `length`.
 // This is compatible with actual arrays as well as with objects that look like
@@ -279,8 +286,17 @@ function metroImportDefault(
   }
 
   const exports: Exports = metroRequire(moduleIdReallyIsNumber);
+  // With live bindings, an object to read the default export from at each
+  // use: the exports of an ES module, which may still be loading, or
+  // `{default: exports}` for any other module.
   const importedDefault: any | Exports =
-    exports && exports.__esModule ? exports.default : exports;
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+      ? exports && exports.__esModule
+        ? exports
+        : {default: exports}
+      : exports && exports.__esModule
+        ? exports.default
+        : exports;
 
   // $FlowFixMe[incompatible-type] The `metroRequire` call above would have thrown if modules[id] was null
   const initializedModule: ModuleDefinition = modules.get(
@@ -291,7 +307,11 @@ function metroImportDefault(
   }
   return importedDefault;
 }
-metroRequire.importDefault = metroImportDefault;
+metroRequire.importDefault =
+  typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+    ? (moduleId: ModuleID | VerboseModuleNameForDev): any | Exports =>
+        metroImportDefault(moduleId).default
+    : metroImportDefault;
 
 function metroImportAll(
   moduleId: ModuleID | VerboseModuleNameForDev | number,

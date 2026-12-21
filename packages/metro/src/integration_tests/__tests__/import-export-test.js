@@ -109,6 +109,18 @@ test.each([[false], [true]])(
 );
 
 test.each([[false], [true]])(
+  'reads imports in a cycle at each use with unstable_liveBindings (dev: %s)',
+  async dev => {
+    const result = await build('import-export-cycle/index.js', {
+      dev,
+      liveBindings: true,
+    });
+
+    expect(execBundle(result.code).default).toEqual(['a', 'D']);
+  },
+);
+
+test.each([[false], [true]])(
   'builds the module system and polyfills with the unstable_liveBindings of the bundle (%s)',
   async liveBindings => {
     const result = await build('import-export/index.js', {

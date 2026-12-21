@@ -19,6 +19,7 @@ import nullthrows from 'nullthrows';
 const {compare, transformToAst} = require('../__mocks__/test-helpers');
 const constantFoldingPlugin = require('../constant-folding-plugin');
 const importExportPlugin = require('../import-export-plugin');
+const inlinePlugin = require('../inline-plugin');
 const inlineRequiresPlugin = require('../inline-requires-plugin');
 const generate = require('@babel/generator').default;
 const t = require('@babel/types');
@@ -825,6 +826,21 @@ test('export defer', () => {
 
   compare([markDeferred, importExportPlugin], code, expected, opts);
 
+  // With live bindings, `importDefault` returns an object to read the default
+  // export from.
+  compare(
+    [markDeferred, importExportPlugin],
+    "export {default as A} from 'foo';",
+    `
+      Object.defineProperty(exports, '__esModule', {value: true});
+      Object.defineProperty(exports, "A", {
+        enumerable: true,
+        get: function () { return _$$_IMPORT_DEFAULT('foo').default; }
+      });
+    `,
+    {...opts, liveBindings: true},
+  );
+
   expect(() =>
     transformToAst(
       [markDeferred, importExportPlugin],
@@ -907,19 +923,26 @@ describe('with live bindings', () => {
 
     const expected = `
       Object.defineProperty(exports, '__esModule', {value: true});
-      var D = _$$_IMPORT_DEFAULT('foo');
-      var _foo = require('foo');
-      var D2 = _$$_IMPORT_DEFAULT('foo');
+      var _foo = _$$_IMPORT_DEFAULT('foo');
+      var _foo2 = require('foo');
       var ns = _$$_IMPORT_ALL('bar');
-      var Unused = _$$_IMPORT_DEFAULT('baz');
+      var _baz = require('baz');
       var _qux = require('qux');
-      const all = [D, _foo.a, _foo.b, _foo["d-e"], D2, ns, {a: _foo.a}];
+      const all = [
+        _foo.default,
+        _foo2.a,
+        _foo2.b,
+        _foo2["d-e"],
+        _foo.default,
+        ns,
+        {a: _foo2.a},
+      ];
       exports.all = all;
       (0, _qux.f)(1);
       (0, _qux.f)?.();
       (0, _qux.tag)\`t\`;
       new _qux.f();
-      _foo.a.b();
+      _foo2.a.b();
     `;
 
     compare([importExportPlugin], code, expected, liveOpts);
@@ -936,9 +959,9 @@ describe('with live bindings', () => {
     );
     expect(code).toBe(
       [
-        'var D = _$$_IMPORT_DEFAULT("foo");',
-        'var _foo = require("foo");',
-        '<D><_foo.C /></D>;',
+        'var _foo = _$$_IMPORT_DEFAULT("foo");',
+        'var _foo2 = require("foo");',
+        '<_foo.default><_foo2.C /></_foo.default>;',
       ].join('\n'),
     );
   });
@@ -1007,10 +1030,11 @@ describe('with live bindings', () => {
 
     const expected = `
       Object.defineProperty(exports, '__esModule', {value: true});
-      var D = _$$_IMPORT_DEFAULT('foo');
+      var _foo = _$$_IMPORT_DEFAULT('foo');
+      var D = _foo.default;
       exports.default = D;
-      var _foo = require('foo');
-      var a = _foo.a;
+      var _foo2 = require('foo');
+      var a = _foo2.a;
       exports.a = a;
       a();
     `;
@@ -1025,7 +1049,7 @@ describe('with live bindings', () => {
 
     const expected = `
       Object.defineProperty(exports, '__esModule', {value: true});
-      var _default = _$$_IMPORT_DEFAULT('foo');
+      var _default = _$$_IMPORT_DEFAULT('foo').default;
       exports.D = _default;
       var _a = require('foo').a;
       exports.a = _a;
@@ -1066,6 +1090,23 @@ describe('with live bindings', () => {
   ])('rejects assignment to an import: %s', (code, local) => {
     expect(() => transformToAst([importExportPlugin], code, liveOpts)).toThrow(
       `Cannot assign to the import "${local}"`,
+    );
+  });
+
+  test('keeps inlining Platform.OS', () => {
+    compare(
+      [importExportPlugin, inlinePlugin],
+      `
+        import Platform from '../Utilities/Platform';
+        export const os = Platform.OS;
+      `,
+      `
+        Object.defineProperty(exports, '__esModule', {value: true});
+        var _UtilitiesPlatfor = require('../Utilities/Platform');
+        const os = "ios";
+        exports.os = os;
+      `,
+      {...liveOpts, inlinePlatform: true, platform: 'ios'},
     );
   });
 

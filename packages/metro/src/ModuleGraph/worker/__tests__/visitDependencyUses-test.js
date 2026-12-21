@@ -18,14 +18,17 @@ import {parse} from '@babel/parser';
 
 function fileFromCode(
   code: string,
-  {staticHermesModuleFactory}: {staticHermesModuleFactory: boolean},
+  {
+    liveBindings = false,
+    staticHermesModuleFactory,
+  }: {liveBindings?: boolean, staticHermesModuleFactory: boolean},
 ): IRFile {
   const {ast, dependencies, dependencyMapName} = collectDependencies(
     parse(code, {sourceType: 'unambiguous'}),
     {
       asyncRequireModulePath: 'asyncRequire',
       dynamicRequires: 'reject',
-      inlineableCalls: [],
+      inlineableCalls: ['_$$_IMPORT_DEFAULT', '_$$_IMPORT_ALL'],
       keepRequireNames: true,
       allowOptionalDependencies: false,
       dependencyMapName: null,
@@ -40,7 +43,13 @@ function fileFromCode(
     '',
     {unstable_useStaticHermesModuleFactory: staticHermesModuleFactory},
   );
-  return {ast: wrappedAst, dependencies, sourceCode: code, globalPrefix: ''};
+  return {
+    ast: wrappedAst,
+    dependencies,
+    sourceCode: code,
+    globalPrefix: '',
+    liveBindings,
+  };
 }
 
 describe.each([false, true])(
@@ -76,6 +85,96 @@ describe.each([false, true])(
       );
       expect(visitors.visitOther).toHaveBeenCalledTimes(1);
       expect(visitors.visitNonAnalyzableRequire).not.toHaveBeenCalled();
+    });
+
+    test('visits a call to a default import', () => {
+      const visitors = {
+        visitCall: jest.fn(),
+        visitOther: jest.fn(),
+        visitNonAnalyzableRequire: jest.fn(),
+      };
+      visitDependencyUses(
+        fileFromCode(`_$$_IMPORT_DEFAULT('foo')();`, {
+          staticHermesModuleFactory,
+        }),
+        visitors,
+      );
+      expect(visitors.visitCall).toHaveBeenCalledTimes(1);
+      expect(visitors.visitOther).not.toHaveBeenCalled();
+    });
+
+    describe('with live bindings', () => {
+      test.each([
+        [`(0, _$$_IMPORT_DEFAULT('foo').default)();`],
+        [`const _foo = _$$_IMPORT_DEFAULT('foo'); (0, _foo.default)();`],
+        [
+          `const _foo = _$$_IMPORT_DEFAULT('foo'); const g = _foo.default; g();`,
+        ],
+      ])('visits a call to a default import: %s', code => {
+        const visitors = {
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(code, {liveBindings: true, staticHermesModuleFactory}),
+          visitors,
+        );
+        expect(visitors.visitCall).toHaveBeenCalledTimes(1);
+        expect(visitors.visitCall.mock.calls[0][1].name).toBe('foo');
+        expect(visitors.visitOther).not.toHaveBeenCalled();
+        expect(visitors.visitNonAnalyzableRequire).not.toHaveBeenCalled();
+      });
+
+      test.each([
+        [
+          `_$$_IMPORT_DEFAULT('foo').default.bar();`,
+          `_$$_IMPORT_DEFAULT(_dependencyMap[0], "foo").default`,
+        ],
+        [
+          `_$$_IMPORT_DEFAULT('foo')();`,
+          `_$$_IMPORT_DEFAULT(_dependencyMap[0], "foo")`,
+        ],
+        [
+          `_$$_IMPORT_DEFAULT('foo').other();`,
+          `_$$_IMPORT_DEFAULT(_dependencyMap[0], "foo")`,
+        ],
+        [
+          `(_$$_IMPORT_DEFAULT('foo').default, 0)();`,
+          `_$$_IMPORT_DEFAULT(_dependencyMap[0], "foo").default`,
+        ],
+      ])('visits any other use of a default import: %s', (code, use) => {
+        const visitors = {
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(code, {liveBindings: true, staticHermesModuleFactory}),
+          visitors,
+        );
+        expect(visitors.visitCall).not.toHaveBeenCalled();
+        expect(visitors.visitNonAnalyzableRequire).not.toHaveBeenCalled();
+        expect(visitors.visitOther).toHaveBeenCalledTimes(1);
+        expect(visitors.visitOther.mock.calls[0][0].toString()).toBe(use);
+      });
+
+      test('visits a call to a required dependency', () => {
+        const visitors = {
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(`require('foo')();`, {
+            liveBindings: true,
+            staticHermesModuleFactory,
+          }),
+          visitors,
+        );
+        expect(visitors.visitCall).toHaveBeenCalledTimes(1);
+        expect(visitors.visitOther).not.toHaveBeenCalled();
+      });
     });
   },
 );
