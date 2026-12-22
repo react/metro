@@ -562,11 +562,10 @@ var D = {
 
       ↓ ↓ ↓ ↓ ↓ ↓
 
-var tmp;
-var a = (tmp || (tmp = require(\\"./a\\"))).a;
+var a;
 var D = {
   b: function (c) {
-    c ? a(c.toString()) : a(\\"No c!\\");
+    c ? (a || (a = require(\\"./a\\").a))(c.toString()) : (a || (a = require(\\"./a\\").a))(\\"No c!\\");
   }
 };
 "

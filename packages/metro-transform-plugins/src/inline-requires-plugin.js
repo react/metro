@@ -280,14 +280,30 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
 
               const memoVarName = parseResult.identifierName;
 
+              // In a top-level `var b = foo.b` that can be inlined, `foo` is
+              // replaced with its require rather than memoized, so that `b` is
+              // inlined, and memoized, in turn.
+              const memberAliasReferences = new Set(
+                memoizeCalls
+                  ? binding.referencePaths.filter(referencePath =>
+                      isInlineableMemberAliasObject(
+                        t,
+                        referencePath,
+                        moduleName,
+                        state,
+                      ),
+                    )
+                  : [],
+              );
+
               // Whether the module has a "var foo" at program scope, used to
               // store the result of a require call if memoizeCalls is true.
               let hasMemoVar = false;
               if (
                 memoizeCalls &&
                 // Don't add a var init statement if there are no references to
-                // the lvalue of the require assignment.
-                binding.referencePaths.length > 0 &&
+                // the lvalue of the require assignment, other than aliases.
+                binding.referencePaths.length > memberAliasReferences.size &&
                 // Some modules should never be memoized even though they
                 // may be inlined.
                 !nonMemoizedModules.has(moduleName)
@@ -322,7 +338,7 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
               const scopesWithInlinedRequire = new Set<Scope>();
               for (const referencePath of binding.referencePaths) {
                 referencePath.scope.rename(requireFnName);
-                if (hasMemoVar) {
+                if (hasMemoVar && !memberAliasReferences.has(referencePath)) {
                   referencePath.scope.rename(memoVarName);
                   // Swap the local reference with (v || v = require(m)),
                   // unless it is directly enclosed.
@@ -363,6 +379,41 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
     },
   },
 });
+
+// Whether `path` is `foo` in a top-level `var b = foo.b`, where `b` can be
+// inlined as `require('foo').b`.
+function isInlineableMemberAliasObject(
+  t: Types,
+  path: NodePath<>,
+  moduleName: string,
+  state: State,
+): boolean {
+  const member = path.parent;
+  const declaratorPath = path.parentPath?.parentPath;
+  if (
+    member.type !== 'MemberExpression' ||
+    member.object !== path.node ||
+    declaratorPath == null ||
+    declaratorPath.parentPath?.parent.type !== 'Program'
+  ) {
+    return false;
+  }
+  const declarator = declaratorPath.node;
+  if (declarator.type !== 'VariableDeclarator' || declarator.init !== member) {
+    return false;
+  }
+  const {id} = declarator;
+  const propertyName = getMemberPropertyName(member);
+  const alias =
+    id.type === 'Identifier' ? declaratorPath.scope.getBinding(id.name) : null;
+  return (
+    propertyName != null &&
+    !isExcludedMemberAssignment(moduleName, propertyName, state) &&
+    alias != null &&
+    alias.constantViolations.length === 0 &&
+    alias.referencePaths.every(referencePath => canInlineAt(t, referencePath))
+  );
+}
 
 function excludeMemberAssignment(
   moduleName: string,

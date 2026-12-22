@@ -428,6 +428,48 @@ describe('inline-requires', () => {
     },
   );
 
+  test.each([[false], [true]])(
+    'inlines names that the import-export plugin reads from one require (memoizeCalls=%s)',
+    memoizeCalls => {
+      // The import-export plugin binds them as `var _foo = require('foo'),
+      // a = _foo.a, b = _foo.b`.
+      const code = nullthrows(
+        babel.transformSync(
+          ['import {a, b} from "foo";', 'export const f = () => a + b;'].join(
+            '\n',
+          ),
+          {
+            babelrc: false,
+            configFile: false,
+            sourceType: 'module',
+            plugins: [
+              [
+                importExportPlugin,
+                {
+                  importAll: '_$$_IMPORT_ALL',
+                  importDefault: '_$$_IMPORT_DEFAULT',
+                  resolve: false,
+                },
+              ],
+              [inlineRequiresPlugin, {memoizeCalls}],
+            ],
+          },
+        )?.code,
+      );
+      const required: Array<string> = [];
+      const exports: {f?: () => unknown} = {};
+      vm.runInNewContext(code, {
+        require: (name: string) => {
+          required.push(name);
+          return {a: 1, b: 2};
+        },
+        exports,
+      });
+      expect(required).toEqual([]);
+      expect(nullthrows(exports.f)()).toBe(3);
+    },
+  );
+
   test.each([
     ['an optional call', 'cb?.(foo.a);'],
     ['an optional member', 'cb?.[foo.a];'],
