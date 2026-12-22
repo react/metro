@@ -15,6 +15,7 @@ format.bracket_spacing=false
 
 munge_underscores=true
 experimental.definite_assignment_assertions=true
+experimental.strict_property_initialization=true
 
 module.name_mapper='\(metro-[^/]*\)' -> '<PROJECT_ROOT>/packages/\1/src/index.js'
 
