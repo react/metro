@@ -719,6 +719,40 @@ describe('constant expressions', () => {
     compare([constantFoldingPlugin], code, expected);
   });
 
+  test('keeps a bare var for a function in a dropped branch used outside it', () => {
+    // Outside strict mode the name is declared even when the block never
+    // runs, so reading it gives undefined instead of a ReferenceError.
+    const code = `
+      if ('production' !== 'production') {
+        function warn() {}
+      }
+      function go() {
+        if (false) {
+          function inner() {}
+          inner();
+        }
+        if (warn) warn();
+        return 'ok';
+      }
+      if (false) {
+        function onlyInside() {}
+        onlyInside();
+      }
+      module.exports = go();
+    `;
+
+    const expected = `
+      var warn;
+      function go() {
+        if (warn) warn();
+        return 'ok';
+      }
+      module.exports = go();
+    `;
+
+    compare([constantFoldingPlugin], code, expected);
+  });
+
   test('still removes an unused function declared in a block', () => {
     const code = `
       if (true) {

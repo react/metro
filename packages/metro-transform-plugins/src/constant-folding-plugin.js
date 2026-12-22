@@ -224,6 +224,35 @@ export default function constantFoldingPlugin(context: {
               }
             }
           };
+          // A function declared in the dropped branch also declares its name
+          // in the enclosing function outside strict mode (Annex B), so a read
+          // of it as a global outside the branch gives `undefined` rather
+          // than throwing. Keep a bare `var` for those too.
+          const collectFunction = (declaration: NodePath<>) => {
+            const node = declaration.node;
+            if (node.type !== 'FunctionDeclaration' || node.id == null) {
+              return;
+            }
+            const name = node.id.name;
+            const varScope =
+              declaration.scope.parent.getFunctionParent() ??
+              declaration.scope.parent.getProgramParent();
+            if (hoisted.has(name) || varScope.getBinding(name) != null) {
+              return;
+            }
+            varScope.path.traverse({
+              ReferencedIdentifier(ref: NodePath<>) {
+                if (
+                  ref.node.name === name &&
+                  ref.scope.getBinding(name) == null &&
+                  outside(ref)
+                ) {
+                  hoisted.add(name);
+                  ref.stop();
+                }
+              },
+            });
+          };
           if (dropped.node != null) {
             state.droppedNodes.add(dropped.node);
             collect(dropped);
@@ -231,6 +260,7 @@ export default function constantFoldingPlugin(context: {
               // Vars in nested functions and static blocks are scoped to
               // them, so there is nothing to collect there.
               FunctionParent(p: NodePath<>) {
+                collectFunction(p);
                 p.skip();
               },
               VariableDeclaration: collect,
