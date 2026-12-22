@@ -1695,7 +1695,7 @@ class FSWatcher extends EventEmitter {
   _encoding: Encoding;
   _node: EntityNode;
   _nodeWatcher: NodeWatcher;
-  _persistIntervalId: ReturnType<typeof setInterval>;
+  _persistIntervalId: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     node: EntityNode,
