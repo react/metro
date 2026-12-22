@@ -183,15 +183,20 @@ function getModuleDependencies(
   dependencyMapArray: Array<number | string | null>,
   paths: {[moduleID: number | string]: ReadonlyJsonData},
   hasPaths: boolean,
+  hasAsyncDependencies: boolean,
 } {
   const moduleId = options.createModuleId(module.path);
 
   const paths: {[moduleID: number | string]: ReadonlyJsonData} = {};
   let hasPaths = false;
+  let hasAsyncDependencies = false;
   const getAsyncDependencyPath =
     options.unstable_getAsyncDependencyPath ?? getDefaultAsyncDependencyPath;
   const dependencyMapArray = Array.from(module.dependencies.values()).map(
     dependency => {
+      if (dependency.data.data.asyncType != null) {
+        hasAsyncDependencies = true;
+      }
       if (!isResolvedDependency(dependency)) {
         // An unresolved dependency, which should cause a runtime error
         // when required.
@@ -209,7 +214,7 @@ function getModuleDependencies(
     },
   );
 
-  return {moduleId, dependencyMapArray, paths, hasPaths};
+  return {moduleId, dependencyMapArray, paths, hasPaths, hasAsyncDependencies};
 }
 
 export function getModuleParams(
@@ -252,19 +257,18 @@ export function getModuleParams(
 // `inlineModuleIdReferences`). Because synchronous `<dependencyMap>[i]`
 // references are replaced with literal IDs, the dependency-map array argument is
 // redundant and dropped. Async requires still read `<dependencyMap>.paths`, so a
-// `{paths}` object is passed in the dependency-map argument slot when needed. In
-// dev, an empty array keeps that slot occupied so the verbose-name argument
-// stays in position.
+// module with an async dependency is passed an object in the dependency-map
+// argument slot: `{paths}` with async paths, else `{}`, where `paths` is
+// undefined as it is on the array. In dev, a `null` keeps that slot occupied so
+// the verbose-name argument stays in position.
 function wrapModuleWithInlinedDependencyIds(
   module: Module<>,
   code: string,
   dependencyMapReservedName: string,
   options: Options,
 ): string {
-  const {moduleId, dependencyMapArray, paths, hasPaths} = getModuleDependencies(
-    module,
-    options,
-  );
+  const {moduleId, dependencyMapArray, paths, hasPaths, hasAsyncDependencies} =
+    getModuleDependencies(module, options);
 
   const inlinedCode = inlineModuleIdReferences(
     code,
@@ -273,8 +277,8 @@ function wrapModuleWithInlinedDependencyIds(
   );
 
   const params: Array<unknown> = [moduleId];
-  if (hasPaths) {
-    params.push({paths});
+  if (hasAsyncDependencies) {
+    params.push(hasPaths ? {paths} : {});
   } else if (options.dev) {
     params.push(null);
   }

@@ -159,7 +159,10 @@ export default class HttpStore<T> {
       maxAttempts: options.maxAttempts ?? 1,
       module: uri.protocol === 'http:' ? http : https,
       params: new URLSearchParams(options.params),
-      path: uri.pathname,
+      // Requests go to `${path}/${key}`. Drop trailing slashes, including the
+      // pathname '/' of an endpoint with no path, so keys aren't requested at
+      // '//<key>'.
+      path: uri.pathname.replace(/\/+$/, ''),
       port: +uri.port,
       retryNetworkErrors: options.retryNetworkErrors ?? false,
       retryStatuses: new Set(options.retryStatuses ?? []),

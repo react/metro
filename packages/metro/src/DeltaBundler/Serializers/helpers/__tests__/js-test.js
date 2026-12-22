@@ -434,6 +434,62 @@ describe('wrapModule() with inlined module ids', () => {
     );
   });
 
+  describe('for an async import without async paths', () => {
+    // `import('bar')`, with baz as the async require module.
+    const factory = (barRef: string, bazRef: string) =>
+      `function(g,r,i,a,m,e,${NAME}){r(${bazRef})(${barRef},${NAME}.paths)}`;
+
+    beforeEach(() => {
+      myModule.output[0].data.code = `__d(${factory(ref(0), ref(1))});`;
+    });
+
+    test.each([
+      [false, '0,{}'],
+      [true, '0,{},"foo.js"'],
+    ])(
+      'passes an object on which paths is undefined (dev: %s)',
+      (dev, params) => {
+        const dep = nullthrows(myModule.dependencies.get('bar'));
+        myModule.dependencies.set('bar', {
+          ...dep,
+          data: {...dep.data, data: {...dep.data.data, asyncType: 'async'}},
+        });
+        expect(
+          wrapModule(myModule, {
+            ...baseInlineOptions,
+            dev,
+            createModuleId: createModuleIdFactory(),
+          }),
+        ).toBe(
+          `__d(${factory(
+            '1'.padEnd(ref(0).length),
+            '2'.padEnd(ref(1).length),
+          )},${params});`,
+        );
+      },
+    );
+
+    test('passes an object on which paths is undefined when the import is unresolved', () => {
+      const dep = nullthrows(myModule.dependencies.get('bar'));
+      myModule.dependencies.set('bar', {
+        data: {...dep.data, data: {...dep.data.data, asyncType: 'async'}},
+      });
+      expect(
+        wrapModule(myModule, {
+          ...baseInlineOptions,
+          includeAsyncPaths: true,
+          sourceUrl: 'http://localhost/Main.bundle?param1=true',
+          createModuleId: createModuleIdFactory(),
+        }),
+      ).toBe(
+        `__d(${factory(
+          'null'.padEnd(ref(0).length),
+          '1'.padEnd(ref(1).length),
+        )},0,{});`,
+      );
+    });
+  });
+
   test('does not inline when the flag is off, even with a reserved name', () => {
     expect(
       wrapModule(myModule, {
