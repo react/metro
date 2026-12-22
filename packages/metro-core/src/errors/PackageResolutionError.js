@@ -14,8 +14,11 @@ import type {InvalidPackageError} from 'metro-resolver';
 import {formatFileCandidates} from 'metro-resolver';
 
 export default class PackageResolutionError extends Error {
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   originModulePath: string;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   packageError: InvalidPackageError;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   targetModuleName: string;
 
   constructor(opts: {
