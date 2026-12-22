@@ -1110,5 +1110,5 @@ describe('HmrServer', () => {
 
 class TransformError extends SyntaxError {
   readonly type: string = 'TransformError';
-  filename: string;
+  filename: string | undefined;
 }
