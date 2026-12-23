@@ -72,7 +72,14 @@ type ModuleDefinition = {
   dependencyMap: ?DependencyMap,
   error?: any,
   factory: FactoryFn,
+  // Without live bindings.
   hasError: boolean,
+  // With live bindings, in place of `hasError`. Bit 0 (1) is set while the
+  // module is in error. The other bits are the flags that the module was
+  // defined with, which the serializer writes (`MODULE_FLAGS` in
+  // `metro/src/DeltaBundler/Serializers/helpers/js.js`):
+  //   2: the module system marks the module's exports as an ES module's.
+  flags: number,
   hot?: HotModuleReloadingData,
   importedAll: any,
   importedDefault: any,
@@ -144,15 +151,50 @@ function define(
   moduleId: number,
   dependencyMap?: DependencyMap,
 ): void {
+  if (
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+    __METRO_LIVE_BINDINGS__
+  ) {
+    // With live bindings, the fourth argument is the module's flags, which a
+    // development bundle always has, before the arguments that only
+    // development has.
+    if (__DEV__) {
+      if (typeof arguments[3] !== 'number') {
+        throw new Error(
+          // A serializer that writes no flags has the name in their place.
+          `Module ${typeof arguments[3] === 'string' ? arguments[3] : moduleId} was defined without flags. ` +
+            'With `unstable_liveBindings`, the fourth argument of `__d` must ' +
+            'be a number, which comes before the name of the module. A custom ' +
+            'serializer has to write it, as `wrapModule` in Metro does.',
+        );
+      }
+    }
+  }
   if (modules.has(moduleId)) {
     if (__DEV__) {
       // (We take `inverseDependencies` from `arguments` to avoid an unused
       // named parameter in `define` in production.
-      const inverseDependencies = arguments[4];
+      const inverseDependencies =
+        typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+        __METRO_LIVE_BINDINGS__
+          ? arguments[5]
+          : arguments[4];
 
       // If the module has already been defined and the define method has been
       // called with inverseDependencies, we can hot reload it.
       if (inverseDependencies) {
+        if (
+          typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+          __METRO_LIVE_BINDINGS__
+        ) {
+          // The module takes the flags that it is defined with now. Whether it
+          // is in error decides if the update runs it, as without live
+          // bindings.
+          const existing = modules.get(moduleId);
+          if (existing != null) {
+            existing.flags = (existing.flags & 1) | arguments[3];
+          }
+        }
         global[`${GLOBAL_PREFIX}__accept`](
           moduleId,
           factory,
@@ -167,15 +209,30 @@ function define(
     return;
   }
 
-  const mod: ModuleDefinition = {
-    dependencyMap,
-    factory,
-    hasError: false,
-    importedAll: EMPTY,
-    importedDefault: EMPTY,
-    isInitialized: false,
-    publicModule: {exports: {}},
-  };
+  const mod: ModuleDefinition =
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+      ? // $FlowFixMe[incompatible-type] A record has `flags` in place of `hasError` with live bindings.
+        {
+          dependencyMap,
+          factory,
+          // Production output omits flags of 0. Hermes allocates to read an
+          // argument that wasn't passed, and not to read how many were.
+          flags: arguments.length > 3 ? arguments[3] : 0,
+          importedAll: EMPTY,
+          importedDefault: EMPTY,
+          isInitialized: false,
+          publicModule: {exports: {}},
+        }
+      : // $FlowFixMe[incompatible-type] A record has no `flags` without live bindings.
+        {
+          dependencyMap,
+          factory,
+          hasError: false,
+          importedAll: EMPTY,
+          importedDefault: EMPTY,
+          isInitialized: false,
+          publicModule: {exports: {}},
+        };
 
   modules.set(moduleId, mod);
 
@@ -186,7 +243,10 @@ function define(
     // DEBUGGABLE MODULES NAMES
     // we take `verboseName` from `arguments` to avoid an unused named parameter
     // in `define` in production.
-    const verboseName: string | void = arguments[3];
+    const verboseName: string | void =
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+        ? arguments[4]
+        : arguments[3];
     if (verboseName) {
       mod.verboseName = verboseName;
       verboseNamesToModuleIds.set(verboseName, moduleId);
@@ -503,7 +563,28 @@ function loadModuleImplementation(
     throw unknownModuleError(moduleId);
   }
 
-  if (module.hasError) {
+  if (
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+    __METRO_LIVE_BINDINGS__
+  ) {
+    // A module that has no flags and isn't in error, as most CommonJS modules,
+    // needs neither check.
+    const flags = module.flags;
+    if (flags !== 0) {
+      if (flags & 1) {
+        throw module.error;
+      }
+      // The module system marks the exports of a module with this flag before
+      // the module runs, so the module doesn't define `__esModule` itself.
+      if (flags & 2) {
+        Object.defineProperty(
+          module.publicModule.exports,
+          '__esModule',
+          ES_MODULE_MARKER,
+        );
+      }
+    }
+  } else if (module.hasError) {
     throw module.error;
   }
 
@@ -608,7 +689,9 @@ function loadModuleImplementation(
 
     return moduleObject.exports;
   } catch (e) {
-    module.hasError = true;
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+      ? (module.flags |= 1)
+      : (module.hasError = true);
     module.error = e;
     module.isInitialized = false;
     module.publicModule.exports = undefined;
@@ -728,7 +811,13 @@ if (__DEV__) {
       return;
     }
 
-    if (!mod.hasError && !mod.isInitialized) {
+    if (
+      !(typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+      __METRO_LIVE_BINDINGS__
+        ? mod.flags & 1
+        : mod.hasError) &&
+      !mod.isInitialized
+    ) {
       // The module hasn't actually been executed yet,
       // so we can always safely replace it.
       mod.factory = factory;
@@ -997,7 +1086,9 @@ if (__DEV__) {
     if (dependencyMap) {
       mod.dependencyMap = dependencyMap;
     }
-    mod.hasError = false;
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+      ? (mod.flags &= ~1)
+      : (mod.hasError = false);
     mod.error = undefined;
     mod.importedAll = EMPTY;
     mod.importedDefault = EMPTY;
@@ -1009,14 +1100,20 @@ if (__DEV__) {
     hot._disposeCallback = null;
     metroRequire(id);
 
-    if (mod.hasError) {
+    if (
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+        ? mod.flags & 1
+        : mod.hasError
+    ) {
       // This error has already been reported via a redbox.
       // We know it's likely a typo or some mistake that was just introduced.
       // Our goal now is to keep the rest of the application working so that by
       // the time user fixes the error, the app isn't completely destroyed
       // underneath the redbox. So we'll revert the module object to the last
       // successful export and stop propagating this update.
-      mod.hasError = false;
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+        ? (mod.flags &= ~1)
+        : (mod.hasError = false);
       mod.isInitialized = true;
       mod.error = null;
       mod.publicModule.exports = prevExports;
@@ -1529,6 +1626,10 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       exportFrom(moduleIdReallyIsNumber, exportTo, names, importedNames, false);
     }
   };
+
+  // As a module defines it for itself: not enumerable, writable or
+  // configurable.
+  var ES_MODULE_MARKER: PropertyDescriptor = {value: true};
 
   if (__DEV__) {
     // The getters of exports that forward to another module's. Fast Refresh
