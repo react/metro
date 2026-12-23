@@ -3699,6 +3699,47 @@ describe('require', () => {
         expect(evaluated).toEqual(['source']);
       });
 
+      test('copies the lazy exports of a module that has loaded at once', () => {
+        createLiveModuleSystem(false);
+
+        createLiveModule(
+          moduleSystem,
+          0,
+          'barrel.js',
+          (
+            global,
+            require,
+            importDefault,
+            importAll,
+            module,
+            exports,
+            dependencyMap,
+            linkExports,
+          ) => {
+            esModule(exports);
+            linkExports(1, ['Component', 'D'], exports, [
+              'Component',
+              'default',
+            ]);
+          },
+        );
+        createLiveModule(
+          moduleSystem,
+          1,
+          'source.js',
+          (global, require, importDefault, importAll, module, exports) => {
+            esModule(exports);
+            exports.Component = 'Component';
+            exports.default = 'default';
+          },
+        );
+
+        moduleSystem.__r(1);
+        const barrel = moduleSystem.__r(0);
+        expect(isAccessor(barrel, 'Component')).toBe(false);
+        expect({...barrel}).toEqual({Component: 'Component', D: 'default'});
+      });
+
       test.each([[true], [false]])(
         'exports all but the default export and those already defined (dev: %s)',
         dev => {
