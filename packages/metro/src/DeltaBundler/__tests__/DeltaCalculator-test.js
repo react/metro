@@ -886,14 +886,34 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
       expect(traverseDependencies).toHaveBeenCalledTimes(1);
     });
 
-    test('revisits only the modules that a package.json change invalidates', async () => {
-      getInvalidatedModules.mockReturnValueOnce([p('/foo')]);
-      traverseDependencies.mockResolvedValueOnce(noChange);
-      emitChange({modifiedFiles: ['node_modules/foo/package.json']});
-      await deltaCalculator.getDelta({reset: false, shallow: false});
+    test.each([
+      [
+        'a package.json change',
+        {modifiedFiles: ['node_modules/foo/package.json']},
+        ['/foo'],
+      ],
+      // And entry points, whose paths aren't resolved
+      [
+        'a symlink added',
+        {addedFiles: [['link', {isSymlink: true}]]},
+        ['/bundle', '/foo'],
+      ],
+      [
+        'a symlink removed',
+        {removedFiles: [['link', {isSymlink: true}]]},
+        ['/bundle', '/foo'],
+      ],
+    ])(
+      'revisits only the modules that %s invalidates',
+      async (_, changes, expected) => {
+        getInvalidatedModules.mockReturnValueOnce([p('/foo')]);
+        traverseDependencies.mockResolvedValueOnce(noChange);
+        emitChange(changes);
+        await deltaCalculator.getDelta({reset: false, shallow: false});
 
-      expect(traverseDependencies.mock.calls[0][0]).toEqual([p('/foo')]);
-    });
+        expect(traverseDependencies.mock.calls[0][0]).toEqual(expected.map(p));
+      },
+    );
 
     test('revisits every module after a package.json change if what it invalidates is unknown', async () => {
       getInvalidatedModules.mockReturnValueOnce(null);
