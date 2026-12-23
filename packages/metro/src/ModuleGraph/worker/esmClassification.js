@@ -942,19 +942,12 @@ function hasFunctionAssigningModuleExports(node: BabelNode): boolean {
 }
 
 /**
- * For a module that `definesESModuleInterop` accepts: returns whether another
- * module may get the module's exports before the module replaces them, by
- * requiring it while it is loading or, where a function replaces them,
- * afterwards. Hermes caches the first result of a `require`, so a later one
- * then returns the exports that were replaced.
- *
- * Other code can only run while the module loads if the module runs it. So
- * this returns false for a module that never assigns to `module.exports`, and
- * for one that only does so at its top level, where every statement is
- * self-contained: it makes no call, and no read or write that an accessor can
- * intercept. Where the top level is self-contained apart from requires, it
- * returns `'during-its-requires'`: only code that those requires run can get
- * the exports that are replaced (see `loadRunsOnlyRequires`).
+ * For a module that `definesESModuleInterop` accepts: whether another module
+ * may `require` it before it replaces its exports, while it loads or, where a
+ * function replaces them, afterwards. False when it never assigns
+ * `module.exports`, or only does so at a self-contained top level (see
+ * `isSelfContainedExpression`), and `'during-its-requires'` when the top
+ * level is self-contained apart from requires (see `loadRunsOnlyRequires`).
  */
 export function mayReplaceRequiredExports(
   ast: BabelNodeFile,
