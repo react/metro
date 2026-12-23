@@ -1107,7 +1107,7 @@ describe('with live bindings', () => {
     const code = `
       import {jsx as _jsx, Fragment as _Fragment, other} from 'react/jsx-runtime';
       import {jsxDEV as _jsxDEV} from 'react/jsx-dev-runtime';
-      import {jsx} from 'react';
+      import {jsx} from 'other';
       _jsx(_Fragment, {});
       _jsxDEV('a', {});
       other();
@@ -1120,14 +1120,42 @@ describe('with live bindings', () => {
       var _Fragment = _reactJsxRuntime.Fragment;
       var _reactJsxDevRuntim = require('react/jsx-dev-runtime');
       var _jsxDEV = _reactJsxDevRuntim.jsxDEV;
-      var _react = require('react');
+      var _other = require('other');
       _jsx(_Fragment, {});
       _jsxDEV('a', {});
       (0, _reactJsxRuntime.other)();
-      (0, _react.jsx)();
+      (0, _other.jsx)();
     `;
 
     compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('copies imports from React', () => {
+    const code = `
+      import React, {Fragment, useState as state} from 'react';
+      import * as ReactNamespace from 'react';
+      function Component() {
+        state(React.version);
+        return ReactNamespace.createElement(Fragment);
+      }
+    `;
+
+    const expected = `
+      var _react = _$$_IMPORT_DEFAULT('react');
+      var React = _react.default;
+      var _react2 = require('react');
+      var Fragment = _react2.Fragment;
+      var state = _react2.useState;
+      var ReactNamespace = _$$_IMPORT_ALL('react');
+      function Component() {
+        state(React.version);
+        return ReactNamespace.createElement(Fragment);
+      }
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+    // Not checked, because code can test for an export that React may not have.
+    compare([importExportPlugin], code, expected, {...liveOpts, dev: true});
   });
 
   test('checks in development that copies from a JSX runtime are defined', () => {
