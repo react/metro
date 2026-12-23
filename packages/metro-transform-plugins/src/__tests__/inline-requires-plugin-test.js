@@ -460,6 +460,120 @@ describe('inline-requires', () => {
     },
   );
 
+  describe('`this` of inlined calls', () => {
+    const transformWith = (
+      source: string,
+      {
+        esm = false,
+        ...pluginOptions
+      }: Readonly<{...PluginOptions, esm?: boolean}>,
+    ): string =>
+      nullthrows(
+        babel.transformSync(source, {
+          babelrc: false,
+          compact: true,
+          configFile: false,
+          plugins: [
+            ...(esm
+              ? [
+                  [
+                    importExportPlugin,
+                    {
+                      importAll: '_$$_IMPORT_ALL',
+                      importDefault: '_$$_IMPORT_DEFAULT',
+                      resolve: false,
+                    },
+                  ],
+                ]
+              : []),
+            [
+              inlineRequiresPlugin,
+              {
+                inlineableCalls: ['_$$_IMPORT_DEFAULT', '_$$_IMPORT_ALL'],
+                ...pluginOptions,
+              },
+            ],
+          ],
+        })?.code,
+      );
+
+    const DECLARATIONS = [
+      ['a named import', 'import {f} from "x";', true],
+      ['a destructured require', 'const {f} = require("x");', false],
+      ['a property of a require', 'const f = require("x").f;', false],
+    ];
+
+    describe.each(DECLARATIONS)('with %s', (_, declaration, esm) => {
+      test.each([
+        ['f(1);', '(0,require("x").f)(1);'],
+        ['f?.(1);', '(0,require("x").f)?.(1);'],
+        ['f`t`;', '(0,require("x").f)`t`;'],
+        ['f().g();', '(0,require("x").f)().g();'],
+      ])('inlines the callee of `%s` without a receiver', (use, expected) => {
+        expect(transformWith(declaration + use, {esm})).toBe(expected);
+      });
+
+      test.each([
+        ['new f();', 'new(require("x").f)();'],
+        ['g(f);', 'g(require("x").f);'],
+        ['f.g();', 'require("x").f.g();'],
+        ['f?.g();', 'require("x").f?.g();'],
+        ['g`${f}`;', 'g`${require("x").f}`;'],
+      ])('inlines `%s` as a plain member expression', (use, expected) => {
+        expect(transformWith(declaration + use, {esm})).toBe(expected);
+      });
+
+      test.each([[false], [true]])(
+        'calls with an undefined `this` (memoizeCalls=%s)',
+        memoizeCalls => {
+          const code = transformWith(
+            declaration +
+              'out.push(f(), f(), f?.(), f`t`); (() => out.push(f()))();',
+            {esm, memoizeCalls},
+          );
+          const out: Array<unknown> = [];
+          vm.runInNewContext(
+            'const require = () => ({f() { "use strict"; return this; }});' +
+              code,
+            {out},
+          );
+          expect(out).toEqual(Array(5).fill(undefined));
+        },
+      );
+    });
+
+    test('wraps each form of a memoized, destructured require', () => {
+      expect(
+        transformWith('const {f} = require("x"); f(); f(); c && f();', {
+          memoizeCalls: true,
+        }),
+      ).toBe(
+        'var _x;(0,(_x||(_x=require("x"))).f)();(0,_x.f)();' +
+          'c&&(0,(_x||(_x=require("x"))).f)();',
+      );
+    });
+
+    test('does not wrap a callee that has no receiver', () => {
+      const source =
+        'const m = require("m"); const d = _$$_IMPORT_DEFAULT("d"); m(); d();';
+      expect(transformWith(source, {})).toBe(
+        'require("m")();_$$_IMPORT_DEFAULT("d")();',
+      );
+      // The memo variable holds the function itself, not the module.
+      expect(
+        transformWith('const f = require("x").f; f(); f();', {
+          memoizeCalls: true,
+        }),
+      ).toBe('var f;(f||(f=require("x").f))();f();');
+    });
+
+    test('keeps the receiver of a method called on a module', () => {
+      expect(transformWith('const m = require("m"); m.f();', {})).toBe(
+        'require("m").f();',
+      );
+    });
+  });
+
   test.each([
     [
       'a static field',

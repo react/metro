@@ -66,6 +66,9 @@ export type State = {
  * With `memoizeCalls`, destructured properties share one memoized module.
  * Destructuring with defaults, rest elements, nesting or computed keys is not
  * inlined.
+ *
+ * A property that is called is inlined as `(0, require('foo').bar)()`, so that
+ * `bar` isn't called as a method of the module.
  */
 export default ({types: t, traverse}: Babel): PluginObj<State> => ({
   name: 'inline-requires',
@@ -93,6 +96,19 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
           return;
         }
         const program: Program = programNode;
+
+        function replaceReference(
+          referencePath: NodePath<>,
+          replacement: Expression,
+        ): void {
+          // `a()` calls `a` with an undefined `this`, but `require('m').a()`
+          // calls it with the exports of `m`.
+          referencePath.replaceWith(
+            t.isMemberExpression(replacement) && isCalleeOrTag(referencePath)
+              ? t.sequenceExpression([t.numericLiteral(0), replacement])
+              : replacement,
+          );
+        }
 
         // Inlines `const {a, b: c} = require('m')` by replacing each reference
         // to `a` or `c` with `require('m').a` or `require('m').b`. When calls
@@ -192,7 +208,7 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
           for (const {key, referencePath} of references) {
             referencePath.scope.rename(requireFnName);
             if (memoVarName == null) {
-              referencePath.replaceWith(getMember(getRequireExpr(), key));
+              replaceReference(referencePath, getMember(getRequireExpr(), key));
               continue;
             }
             referencePath.scope.rename(memoVarName);
@@ -208,13 +224,14 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
             // Reuse the memoized module directly once this scope has
             // assigned it, as for identifier aliases below.
             if (!isDirectlyEnclosedByBlock(t, referencePath)) {
-              referencePath.replaceWith(getMember(memoOrCall, key));
+              replaceReference(referencePath, getMember(memoOrCall, key));
             } else if (scopesWithInlinedRequire.has(referencePath.scope)) {
-              referencePath.replaceWith(
+              replaceReference(
+                referencePath,
                 getMember(t.identifier(memoVarName), key),
               );
             } else {
-              referencePath.replaceWith(getMember(memoOrCall, key));
+              replaceReference(referencePath, getMember(memoOrCall, key));
               scopesWithInlinedRequire.add(referencePath.scope);
             }
           }
@@ -344,7 +361,7 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
                   const refExpr = t.cloneDeep(init);
                   // $FlowFixMe[prop-missing]
                   refExpr.METRO_INLINE_REQUIRES_INIT_LOC = initLoc;
-                  referencePath.replaceWith(refExpr);
+                  replaceReference(referencePath, refExpr);
                 }
               }
 
@@ -747,6 +764,18 @@ function compareTreePositions(
     }
   }
   return a.length - b.length;
+}
+
+// Whether a member expression at `path` is called with its object as `this`.
+// `new` is excluded, because it ignores the object.
+function isCalleeOrTag(path: NodePath<>): boolean {
+  const {key, parent} = path;
+  return (
+    ((parent.type === 'CallExpression' ||
+      parent.type === 'OptionalCallExpression') &&
+      key === 'callee') ||
+    (parent.type === 'TaggedTemplateExpression' && key === 'tag')
+  );
 }
 
 // Whether an expression such as `require('m').a` can replace the reference at
