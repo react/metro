@@ -74,13 +74,12 @@ type ModuleDefinition = {
   factory: FactoryFn,
   // Without live bindings.
   hasError: boolean,
-  // With live bindings, in place of `hasError`. Bit 0 (1) is set while the
-  // module is in error. The other bits are the flags that the module was
-  // defined with, which the serializer writes (`MODULE_FLAGS` in
-  // `metro/src/DeltaBundler/Serializers/helpers/js.js`):
-  //   2: the module system marks the module's exports as an ES module's.
-  //   4: the module's exports are values that it assigns itself, so another
-  //      module can copy them once it has loaded (see `exportFrom`).
+  // With live bindings, in place of `hasError`: bit 0 (1) while the module is
+  // in error, and the flags that it was defined with (`MODULE_FLAGS` in the
+  // serializer):
+  //   2: the module system marks the exports as an ES module's.
+  //   4: the exports are values that the module assigns itself, which another
+  //      module can copy once it has loaded (see `exportFrom`).
   flags: number,
   hot?: HotModuleReloadingData,
   importedAll: any,
