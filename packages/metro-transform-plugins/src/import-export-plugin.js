@@ -70,6 +70,14 @@ const importTemplate = template.statement(`
 `);
 
 /**
+ * With live bindings, "importDefault(...)" returns an object to read the
+ * default export from.
+ */
+const importDefaultLiveTemplate = template.statement(`
+  var LOCAL = IMPORT(FILE).default;
+`);
+
+/**
  * Produces a Babel template that transforms an "import {x as y} from ..." into
  * "const y = require(...).x" call with the corresponding id in it.
  */
@@ -212,7 +220,10 @@ export default function importExportPlugin({
     // The declaration isn't optional, even if this use is in a try block.
     // $FlowFixMe[prop-missing] Read by collectDependencies
     call.METRO_DEFERRED_IMPORT = true;
-    return callee === 'require'
+    // With live bindings, `importDefault` returns an object to read the default
+    // export from.
+    return callee === 'require' ||
+      (callee === importDefault && state.opts.liveBindings === true)
       ? t.memberExpression(call, t.identifier(nullthrows(name)))
       : call;
   }
@@ -413,7 +424,9 @@ export default function importExportPlugin({
               if (local.name === 'default') {
                 state.imports.push({
                   node: withLocation(
-                    importTemplate({
+                    (state.opts.liveBindings === true
+                      ? importDefaultLiveTemplate
+                      : importTemplate)({
                       IMPORT: t.cloneNode(state.importDefault),
                       FILE: resolvePath(
                         t.cloneNode(nullthrows(path.node.source)),
@@ -752,11 +765,11 @@ export default function importExportPlugin({
   }
 
   /**
-   * Replaces each use of a named import with a read of the imported module's
-   * exports, so that it sees the binding's current value. Default imports
-   * (`importDefault` returns the value itself), imports that the module
-   * exports, and string-named imports used as JSX element names (JSX has no
-   * computed member access) are still copied.
+   * Replaces each use of an import with a read of the imported module's
+   * exports, or of `importDefault(m)` for a default import, so that it sees the
+   * binding's current value. Imports that the module exports, and string-named
+   * imports used as JSX element names (JSX has no computed member access), are
+   * still copied.
    */
   function lowerImports(path: NodePath<Program>, state: State): void {
     const {importAll, importDefault, resolve} = state.opts;
@@ -783,14 +796,18 @@ export default function importExportPlugin({
         t.callExpression(t.identifier(callee), [
           resolvePath(t.cloneNode(source), resolve),
         ]);
-      let holder: ?Identifier = null;
-      const getHolder = (): Identifier => {
-        if (holder != null) {
-          return holder;
+      const holders = new Map<string, Identifier>();
+      const holderFor = (imported: string): Identifier => {
+        const kind = imported === 'default' ? 'default' : 'named';
+        let id = holders.get(kind);
+        if (id == null) {
+          id = path.scope.generateUidIdentifierBasedOnNode(source);
+          declare(
+            t.cloneNode(id),
+            kind === 'default' ? call(importDefault) : call('require'),
+          );
+          holders.set(kind, id);
         }
-        const id = path.scope.generateUidIdentifierBasedOnNode(source);
-        declare(t.cloneNode(id), call('require'));
-        holder = id;
         return id;
       };
 
@@ -806,20 +823,16 @@ export default function importExportPlugin({
           declare(t.identifier(local), call(importAll));
           continue;
         }
+        if (binding.referencePaths.length === 0 && !exportedLocals.has(local)) {
+          continue;
+        }
         const imported =
           specifier.type === 'ImportDefaultSpecifier'
             ? 'default'
             : specifier.imported.type === 'StringLiteral'
               ? specifier.imported.value
               : specifier.imported.name;
-        if (imported === 'default') {
-          declare(t.identifier(local), call(importDefault));
-          continue;
-        }
-        if (binding.referencePaths.length === 0 && !exportedLocals.has(local)) {
-          continue;
-        }
-        const id = getHolder();
+        const id = holderFor(imported);
         // $FlowFixMe[extra-arg] Babel's types omit `reserved`, which allows `default`
         const isIdentifier = t.isValidIdentifier(imported, false);
         const read = () =>
