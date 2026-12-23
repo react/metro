@@ -237,7 +237,12 @@ export default function constantFoldingPlugin(context: {
             const varScope =
               declaration.scope.parent.getFunctionParent() ??
               declaration.scope.parent.getProgramParent();
-            if (hoisted.has(name) || varScope.getBinding(name) != null) {
+            if (
+              hoisted.has(name) ||
+              // Skips the walk below unless the name is read as a global.
+              !varScope.hasGlobal(name) ||
+              varScope.getBinding(name) != null
+            ) {
               return;
             }
             varScope.path.traverse({
