@@ -62,10 +62,16 @@ export type Options = Readonly<{
   // Whether the modules have live bindings, in which case each is defined with
   // its flags after the dependency map: `__d(factory, id, deps, flags)`.
   unstable_liveBindings?: boolean,
-  // Whether the dependency at a path is an ES module that keeps its exports
-  // object, so that its imports can skip their helpers (see
-  // `requireESModuleImports`). False for a module with
-  // `unstable_mayReplaceRequiredExports` in its output.
+  // Whether the dependency at a path is known to be an ES module that keeps
+  // its exports object. When set, with inlined module IDs, default and
+  // namespace imports of those modules skip their helpers in each module
+  // whose output has `unstable_liveImportCallNames` (see
+  // `requireESModuleImports`), and Hermes caches the first result of each
+  // `require`. So this must return false for a module with
+  // `unstable_mayReplaceRequiredExports` in its output, unless that is
+  // `'during-its-requires'`, and the module and every module that it depends
+  // on, however indirectly, have `unstable_loadRunsOnlyRequires` and none of
+  // those depends on it.
   unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after

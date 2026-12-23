@@ -776,15 +776,37 @@ function isOwnExportsMember(node: BabelNode): boolean {
   );
 }
 
+type SelfContainedContext = Readonly<{
+  // The names that the module declares at its top level.
+  locals: ReadonlySet<string>,
+  // Whether a `require` also counts, which runs the top level of the module
+  // that is required. So does reading a property of what it returns, e.g.
+  // `require('./a').default`, on the assumption that no accessor defines the
+  // property: the required module can't define one while its own top level is
+  // self-contained in this sense, but any code that has its exports can later.
+  allowsRequires: boolean,
+}>;
+
+// A call to the module's `require`, which `collectDependencies` leaves as
+// `require(<dependency map>[0])`.
+function isRequireCall(node: BabelNode, locals: ReadonlySet<string>): boolean {
+  return (
+    node.type === 'CallExpression' &&
+    isIdentifierNamed(node.callee, 'require') &&
+    !locals.has('require')
+  );
+}
+
 // Whether evaluating the expression at the top level of a module runs no code
 // outside the module: no call, and no read or write that an accessor can
 // intercept.
 function isSelfContainedExpression(
   node: BabelNode,
-  locals: ReadonlySet<string>,
+  context: SelfContainedContext,
 ): boolean {
+  const {locals} = context;
   const isSelfContained = (child: ?BabelNode) =>
-    child != null && isSelfContainedExpression(child, locals);
+    child != null && isSelfContainedExpression(child, context);
   switch (node.type) {
     case 'Identifier':
       return (
@@ -800,7 +822,13 @@ function isSelfContainedExpression(
     case 'ArrowFunctionExpression':
       return true;
     case 'MemberExpression':
-      return isExportsObject(node) || isOwnExportsMember(node);
+      return (
+        isExportsObject(node) ||
+        isOwnExportsMember(node) ||
+        (context.allowsRequires &&
+          isRequireCall(node.object, locals) &&
+          (node.computed !== true || node.property.type === 'StringLiteral'))
+      );
     case 'AssignmentExpression':
       return (
         node.operator === '=' &&
@@ -838,7 +866,10 @@ function isSelfContainedExpression(
       );
     case 'CallExpression':
       // Defining the marker is the one call that is known to run no other code.
-      return getMarker(node) != null;
+      return (
+        getMarker(node) != null ||
+        (context.allowsRequires && isRequireCall(node, locals))
+      );
     default:
       return false;
   }
@@ -846,19 +877,19 @@ function isSelfContainedExpression(
 
 function isSelfContainedStatement(
   node: BabelNode,
-  locals: ReadonlySet<string>,
+  context: SelfContainedContext,
 ): boolean {
   switch (node.type) {
     case 'FunctionDeclaration':
     case 'EmptyStatement':
       return true;
     case 'ExpressionStatement':
-      return isSelfContainedExpression(node.expression, locals);
+      return isSelfContainedExpression(node.expression, context);
     case 'VariableDeclaration':
       return node.declarations.every(
         ({id, init}) =>
           id.type === 'Identifier' &&
-          (init == null || isSelfContainedExpression(init, locals)),
+          (init == null || isSelfContainedExpression(init, context)),
       );
     default:
       return false;
@@ -867,7 +898,10 @@ function isSelfContainedStatement(
 
 // Whether loading the module runs no code outside the module, i.e. every
 // statement at its top level is self-contained.
-function hasSelfContainedTopLevel(ast: BabelNodeFile): boolean {
+function hasSelfContainedTopLevel(
+  ast: BabelNodeFile,
+  {allowsRequires}: Readonly<{allowsRequires: boolean}>,
+): boolean {
   const body = ast.program.body;
   const locals = new Set<string>();
   for (const statement of body) {
@@ -877,7 +911,8 @@ function hasSelfContainedTopLevel(ast: BabelNodeFile): boolean {
       locals.add(name);
     }
   }
-  return body.every(statement => isSelfContainedStatement(statement, locals));
+  const context = {allowsRequires, locals};
+  return body.every(statement => isSelfContainedStatement(statement, context));
 }
 
 function assignsModuleExports(root: BabelNode): boolean {
@@ -907,17 +942,44 @@ function hasFunctionAssigningModuleExports(node: BabelNode): boolean {
 }
 
 /**
- * For a module that `definesESModuleInterop` accepts: whether another module
- * may `require` it before it replaces its exports, while it loads or, where a
- * function replaces them, afterwards. False when it never assigns
- * `module.exports`, or only does so at a self-contained top level (see
- * `isSelfContainedExpression`).
+ * For a module that `definesESModuleInterop` accepts: returns whether another
+ * module may get the module's exports before the module replaces them, by
+ * requiring it while it is loading or, where a function replaces them,
+ * afterwards. Hermes caches the first result of a `require`, so a later one
+ * then returns the exports that were replaced.
+ *
+ * Other code can only run while the module loads if the module runs it. So
+ * this returns false for a module that never assigns to `module.exports`, and
+ * for one that only does so at its top level, where every statement is
+ * self-contained: it makes no call, and no read or write that an accessor can
+ * intercept. Where the top level is self-contained apart from requires, it
+ * returns `'during-its-requires'`: only code that those requires run can get
+ * the exports that are replaced (see `loadRunsOnlyRequires`).
  */
-export function mayReplaceRequiredExports(ast: BabelNodeFile): boolean {
-  return (
-    assignsModuleExports(ast) &&
-    !(hasSelfContainedTopLevel(ast) && !hasFunctionAssigningModuleExports(ast))
-  );
+export function mayReplaceRequiredExports(
+  ast: BabelNodeFile,
+): boolean | 'during-its-requires' {
+  if (!assignsModuleExports(ast)) {
+    return false;
+  }
+  if (hasFunctionAssigningModuleExports(ast)) {
+    return true;
+  }
+  if (hasSelfContainedTopLevel(ast, {allowsRequires: false})) {
+    return false;
+  }
+  return loadRunsOnlyRequires(ast) ? 'during-its-requires' : true;
+}
+
+/**
+ * Returns whether loading the module runs no code outside the module other
+ * than the top level of each module that it requires: its own top level is
+ * self-contained apart from requires and reads of a property of what one
+ * returns. The latter assumes that no code has defined an accessor for the
+ * property on the exports of a module that had already loaded.
+ */
+export function loadRunsOnlyRequires(ast: BabelNodeFile): boolean {
+  return hasSelfContainedTopLevel(ast, {allowsRequires: true});
 }
 
 /**
