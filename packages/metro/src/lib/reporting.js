@@ -70,7 +70,7 @@ export type ReportableEvent =
   | {
       buildID: string,
       bundleDetails: BundleDetails,
-      isPrefetch?: boolean,
+      isPrebundle?: boolean,
       type: 'bundle_build_started',
       ...
     }

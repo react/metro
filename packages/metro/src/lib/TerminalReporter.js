@@ -32,7 +32,7 @@ type BundleProgress = {
   transformedFileCount: number,
   totalFileCount: number,
   ratio: number,
-  isPrefetch?: boolean,
+  isPrebundle?: boolean,
   ...
 };
 
@@ -105,7 +105,7 @@ export default class TerminalReporter {
       transformedFileCount,
       totalFileCount,
       ratio,
-      isPrefetch,
+      isPrebundle,
     }: BundleProgress,
     phase: BuildPhase,
   ): string {
@@ -127,7 +127,7 @@ export default class TerminalReporter {
     return (
       style(
         [...bundleTypeColor, 'inverse', 'bold'],
-        ` ${isPrefetch === true ? 'PREBUNDLE' : bundleType.toUpperCase()} `,
+        ` ${isPrebundle === true ? 'PREBUNDLE' : bundleType.toUpperCase()} `,
       ) +
       style(['reset', 'dim'], ` ${path.dirname(localPath)}/`) +
       style(['bold'], path.basename(localPath)) +
@@ -398,7 +398,7 @@ export default class TerminalReporter {
           transformedFileCount: 0,
           totalFileCount: 1,
           ratio: 0,
-          isPrefetch: event.isPrefetch,
+          isPrebundle: event.isPrebundle,
         };
         this._activeBundles.set(event.buildID, bundleProgress);
         break;

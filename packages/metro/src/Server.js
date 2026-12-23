@@ -144,7 +144,7 @@ type FetchTiming = {
   graphId: GraphId,
   startTime: number,
   endTime: number | null,
-  isPrefetch: boolean,
+  isPrebundle: boolean,
 };
 
 export default class Server {
@@ -915,7 +915,7 @@ export default class Server {
           minify: transformOptions.minify,
           platform: transformOptions.platform,
         },
-        isPrefetch: req.method === 'HEAD',
+        isPrebundle: req.method === 'HEAD',
         type: 'bundle_build_started',
       });
 
@@ -942,7 +942,7 @@ export default class Server {
         graphId,
         startTime: requestStartTimestamp,
         endTime: null,
-        isPrefetch: req.method === 'HEAD',
+        isPrebundle: req.method === 'HEAD',
       };
 
       let result;
@@ -985,12 +985,12 @@ export default class Server {
       } finally {
         fetchTiming.endTime = performance.timeOrigin + performance.now();
 
-        if (!fetchTiming.isPrefetch) {
+        if (!fetchTiming.isPrebundle) {
           buildContext.bundlePerfLogger.annotate({
             bool: {
               had_competing_prefetch: this._fetchTimings
                 // fetching the same bundle as a prefetch don't compete, since they resolve a shared promise for the same graph id
-                .filter(t => t.isPrefetch && t.graphId !== graphId)
+                .filter(t => t.isPrebundle && t.graphId !== graphId)
                 .some(prefetch => {
                   const prefetchEndTime =
                     prefetch.endTime ?? Number.MAX_SAFE_INTEGER;
