@@ -24,14 +24,9 @@ import {getJsOutput, isJsModule} from './helpers/js';
 import processModules from './helpers/processModules';
 
 /**
- * Returns whether loading a module runs nothing but the top level of that
- * module and of the modules that it depends on, however indirectly, and none
- * of those depends on it. No other module then requires the module while it
- * is loading, under the assumption that `unstable_loadRunsOnlyRequires`
- * makes.
- *
- * Stops at the first module that may run other code, which for most modules
- * is the first.
+ * Whether loading a module runs only the top level of it and its transitive
+ * dependencies, none of which depends on it, so that no other module can
+ * require it while it loads. Stops at the first module that may run other code.
  */
 function loadsWithoutBeingRequired(
   graph: ReadOnlyGraph<>,
