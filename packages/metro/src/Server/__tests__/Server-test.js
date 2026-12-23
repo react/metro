@@ -754,6 +754,23 @@ describe('processRequest', () => {
     },
   );
 
+  test('uses the default serializer when an untyped config sets customSerializer to false', async () => {
+    const defaultConfig = mergeConfig(config, {});
+    Reflect.set(defaultConfig.serializer, 'customSerializer', false);
+    server = new Server(defaultConfig);
+
+    const response = await makeRequest('mybundle.bundle');
+    expect(response.statusCode).toBe(200);
+    expect(response._getString()).toContain('__d(function() {entry();}');
+
+    const {code} = await server.build({
+      ...Server.DEFAULT_BUNDLE_OPTIONS,
+      entryFile: 'mybundle.js',
+      platform: undefined,
+    });
+    expect(code).toContain('__d(function() {entry();}');
+  });
+
   test('does not rebuild the graph when requesting the sourcemaps after having requested the same bundle', async () => {
     expect((await makeRequest('mybundle.bundle?platform=ios')).statusCode).toBe(
       200,

@@ -297,13 +297,12 @@ export default class Server {
       serializerOptions,
       transformOptions,
     });
-    const {serializer} = this._config;
     const {code, map} = await serializeBundle(
       entryPoint,
       prepend,
       graph,
       bundleOptions,
-      serializer.customSerializer?.bind(serializer),
+      this._config.serializer,
     );
     return {
       code,
@@ -1118,7 +1117,6 @@ export default class Server {
 
       bundlePerfLogger.point('resolvingAndTransformingDependencies_end');
       bundlePerfLogger.point('serializingBundle_start');
-      const {customSerializer} = this._config.serializer;
       const {code: bundleCode} = await serializeBundle(
         entryFile,
         revision.prepend,
@@ -1129,7 +1127,7 @@ export default class Server {
           serializerOptions,
           transformOptions,
         }),
-        customSerializer,
+        this._config.serializer,
       );
       bundlePerfLogger.point('serializingBundle_end');
 
@@ -1273,7 +1271,7 @@ export default class Server {
         this._config.serializer.customSerializer &&
         !serializerOptions.modulesOnly
       ) {
-        const bundle = await this._config.serializer.customSerializer(
+        const {map} = await serializeBundle(
           entryFile,
           // `prepend` belongs to the graph revision and outlives this request,
           // so a serializer that adds to it in place must not see the original.
@@ -1288,9 +1286,10 @@ export default class Server {
               transformOptions,
             },
           ),
+          this._config.serializer,
         );
-        if (typeof bundle !== 'string' && bundle.map) {
-          return bundle.map;
+        if (map) {
+          return map;
         }
       }
 

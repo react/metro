@@ -20,15 +20,20 @@ export default async function serializeBundle(
   prepend: ReadonlyArray<Module<>>,
   graph: ReadOnlyGraph<>,
   options: SerializerOptions,
-  customSerializer: ConfigT['serializer']['customSerializer'],
+  serializer: ConfigT['serializer'],
 ): Promise<Readonly<{code: string, map?: string}>> {
-  if (customSerializer == null) {
+  if (!serializer.customSerializer) {
     return {
       code: bundleToString(baseJSBundle(entryPoint, prepend, graph, options))
         .code,
     };
   }
 
-  const bundle = await customSerializer(entryPoint, prepend, graph, options);
+  const bundle = await serializer.customSerializer(
+    entryPoint,
+    prepend,
+    graph,
+    options,
+  );
   return typeof bundle === 'string' ? {code: bundle} : bundle;
 }

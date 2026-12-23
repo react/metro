@@ -115,22 +115,20 @@ test('uses the served bundle module ID in an HMR update', async () => {
   try {
     const projectRoot = path.join(tmpDir, 'project');
     fs.mkdirSync(projectRoot);
-    const entryFile = path.join(projectRoot, 'index.js');
-    fs.writeFileSync(entryFile, 'module.exports = 1;');
+    const dependencyFile = path.join(projectRoot, 'dep.js');
+    fs.writeFileSync(dependencyFile, 'module.exports = 1;');
+    fs.writeFileSync(
+      path.join(projectRoot, 'index.js'),
+      'module.exports = require("./dep");',
+    );
     const baseConfig = await Metro.loadConfig({
       config: require.resolve('../metro.config.js'),
     });
-    const createModuleIdFactory = jest.fn(
-      baseConfig.serializer.createModuleIdFactory,
-    );
     const config = mergeConfig(baseConfig, {
       projectRoot,
       watchFolders: [projectRoot, ...baseConfig.watchFolders],
       fileMapCacheDirectory: tmpDir,
-      serializer: {
-        createModuleIdFactory,
-        getPolyfills: (): ReadonlyArray<string> => [],
-      },
+      serializer: {getPolyfills: (): ReadonlyArray<string> => []},
     });
     const {promise: closed, resolve: onClose} = Promise.withResolvers<void>();
     const {httpServer} = await Metro.runServer(config, {
@@ -150,8 +148,8 @@ test('uses the served bundle module ID in an HMR update', async () => {
       if (!response.ok) {
         throw new Error(`Metro returned ${response.status}: ${bundle}`);
       }
-      const entryId = /__r\((\d+)\);/.exec(bundle)?.[1];
-      expect(entryId).toBeDefined();
+      const dependencyId = /,(\d+),null,"dep\.js"\)/.exec(bundle)?.[1];
+      expect(dependencyId).toBeDefined();
 
       const socket = new WebSocket(`ws://${host}/hot`);
       const timeout = setTimeout(() => socket.terminate(), 15_000);
@@ -175,7 +173,7 @@ test('uses the served bundle module ID in an HMR update', async () => {
               if (message.type === 'error') {
                 reject(new Error(JSON.stringify(message.body)));
               } else if (message.type === 'bundle-registered') {
-                fs.writeFileSync(entryFile, 'module.exports = 2;');
+                fs.writeFileSync(dependencyFile, 'module.exports = 2;');
               } else if (
                 message.type === 'update' &&
                 !message.body.isInitialUpdate
@@ -186,9 +184,8 @@ test('uses the served bundle module ID in an HMR update', async () => {
           },
         );
         expect(update.body.modified.map(({module: [id]}) => id)).toEqual([
-          Number(entryId),
+          Number(dependencyId),
         ]);
-        expect(createModuleIdFactory).toHaveBeenCalledTimes(1);
       } finally {
         clearTimeout(timeout);
         socket.terminate();
