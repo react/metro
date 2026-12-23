@@ -2170,31 +2170,52 @@ describe('FileMap', () => {
     });
 
     test.each([
-      ['deleted', ['delete', 'touch', 'delete'], false],
-      ['present', ['touch', 'delete', 'touch'], true],
-    ])(
-      'a file is %s after a batch of %j',
-      async (_, events, expectedExists) => {
-        const {fileMap, fileSystem} = await buildNewFileMap({watch: true});
-        try {
-          const e = mockEmitters[p('/project/fruits')];
-          const changed = waitForItToChange(fileMap);
-          for (const event of events) {
-            e.emitFileEvent(
-              event === 'touch'
-                ? {event, relativePath: 'Banana.js', metadata: MOCK_CHANGE_FILE}
-                : {event: 'delete', relativePath: 'Banana.js'},
-            );
-          }
-          await changed;
-          expect(fileSystem.exists(p('/project/fruits/Banana.js'))).toBe(
-            expectedExists,
+      [
+        'Banana.js',
+        'deleted',
+        ['delete Banana.js', 'touch Banana.js', 'delete Banana.js'],
+      ],
+      [
+        'Banana.js',
+        'present',
+        ['touch Banana.js', 'delete Banana.js', 'touch Banana.js'],
+      ],
+      [
+        'nuts/Pecan.js',
+        'deleted',
+        ['delete nuts', 'touch nuts/Pecan.js', 'delete nuts'],
+      ],
+      [
+        'nuts/Pecan.js',
+        'present',
+        ['touch nuts/Pecan.js', 'delete nuts', 'touch nuts/Pecan.js'],
+      ],
+    ])('%s is %s after a batch of %j', async (file, expected, events) => {
+      mockFs[p('/project/fruits/nuts/Pecan.js')] = '// Pecan';
+      const {fileMap, fileSystem} = await buildNewFileMap({watch: true});
+      try {
+        const e = mockEmitters[p('/project/fruits')];
+        const changed = waitForItToChange(fileMap);
+        for (const description of events) {
+          const [event, relativePath] = description.split(' ');
+          e.emitFileEvent(
+            event === 'touch'
+              ? {
+                  event,
+                  relativePath: p(relativePath),
+                  metadata: MOCK_CHANGE_FILE,
+                }
+              : {event: 'delete', relativePath: p(relativePath)},
           );
-        } finally {
-          await fileMap.end();
         }
-      },
-    );
+        await changed;
+        expect(fileSystem.exists(p(`/project/fruits/${file}`))).toBe(
+          expected === 'present',
+        );
+      } finally {
+        await fileMap.end();
+      }
+    });
 
     test.each([['ENOENT'], ['EACCES']])(
       'treats a changed file that fails to read with %s as missing',
