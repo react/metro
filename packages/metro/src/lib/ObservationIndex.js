@@ -32,6 +32,10 @@ type ObservationRecord = Readonly<{
 export type ObservedChanges = Readonly<{
   // Added or removed files and directories, and modified symlinks.
   addedOrRemoved: ReadonlySet<string>,
+  // Added or modified symlinks. One may replace a real directory beneath which
+  // a path was recorded as missing, and that path is then not named by the
+  // change.
+  symlinks: ReadonlySet<string>,
   // Modified files, and modified directories, i.e. the parent of every added
   // or removed entry.
   modified: ReadonlySet<string>,
@@ -52,14 +56,18 @@ export function getObservedChanges(
   const {changes} = changeEvent;
   const addedOrRemoved = new Set<string>();
   const modified = new Set<string>();
+  const symlinks = new Set<string>();
   const addOrRemove = (canonicalPath: string) => {
     addedOrRemoved.add(canonicalPath);
     // Adding or removing an entry modifies its directory.
     const parentIdx = canonicalPath.lastIndexOf(path.sep);
     modified.add(parentIdx === -1 ? '' : canonicalPath.slice(0, parentIdx));
   };
-  for (const [canonicalPath] of changes.addedFiles) {
+  for (const [canonicalPath, {isSymlink}] of changes.addedFiles) {
     addOrRemove(canonicalPath);
+    if (isSymlink) {
+      symlinks.add(canonicalPath);
+    }
   }
   for (const [canonicalPath] of changes.removedFiles) {
     addOrRemove(canonicalPath);
@@ -76,6 +84,7 @@ export function getObservedChanges(
       // A symlink is reported as modified when it replaces a file or changes
       // target, and a lookup of its path may then find something else.
       addedOrRemoved.add(canonicalPath);
+      symlinks.add(canonicalPath);
     }
   }
 
@@ -91,15 +100,15 @@ export function getObservedChanges(
         : (getPluginChanges(changeEvent, hastePlugin)?.changedNames ??
           NO_HASTE_NAMES);
   }
-  return {addedOrRemoved, modified, hasteNames};
+  return {addedOrRemoved, modified, symlinks, hasteNames};
 }
 
 /**
  * What each key observed, and which keys a batch of changes may invalidate. A
  * key is whatever holds a result that depends on what was observed, e.g. an
  * entry in a resolution cache. `existence` is matched by additions and
- * removals, `content` also by modifications, and `haste` by names whose lookup
- * changed.
+ * removals, and by symlinks above it, `content` also by modifications, and
+ * `haste` by names whose lookup changed.
  *
  * This implementation keeps each key's record as arrays and scans them for
  * every batch, which is simple to keep correct, not fast. The exception is a
@@ -145,8 +154,10 @@ export default class ObservationIndex<K> {
     ) {
       return invalidated;
     }
+    const isBeneathSymlink =
+      changes.symlinks.size > 0 ? createIsBeneathAny(changes.symlinks) : null;
     for (const [key, record] of this.#records) {
-      if (recordIsInvalidated(record, changes)) {
+      if (recordIsInvalidated(record, changes, isBeneathSymlink)) {
         invalidated.add(key);
       }
     }
@@ -157,17 +168,20 @@ export default class ObservationIndex<K> {
 function recordIsInvalidated(
   record: ObservationRecord,
   {addedOrRemoved, modified, hasteNames}: ObservedChanges,
+  isBeneathSymlink: ?(canonicalPath: string) => boolean,
 ): boolean {
   for (const lookup of record.lookups) {
     if (typeof lookup === 'string') {
-      if (addedOrRemoved.has(lookup)) {
+      if (isExistenceInvalidated(lookup, addedOrRemoved, isBeneathSymlink)) {
         return true;
       }
       continue;
     }
     const {existence, content} = lookup;
     for (const canonicalPath of existence) {
-      if (addedOrRemoved.has(canonicalPath)) {
+      if (
+        isExistenceInvalidated(canonicalPath, addedOrRemoved, isBeneathSymlink)
+      ) {
         return true;
       }
     }
@@ -188,4 +202,43 @@ function recordIsInvalidated(
     }
   }
   return false;
+}
+
+function isExistenceInvalidated(
+  canonicalPath: string,
+  addedOrRemoved: ReadonlySet<string>,
+  isBeneathSymlink: ?(canonicalPath: string) => boolean,
+): boolean {
+  return (
+    addedOrRemoved.has(canonicalPath) ||
+    (isBeneathSymlink != null && isBeneathSymlink(canonicalPath))
+  );
+}
+
+/**
+ * Creates a test of whether a path is beneath any of `dirPaths`, which takes
+ * time bounded by the path's depth, however many `dirPaths` there are.
+ */
+function createIsBeneathAny(
+  dirPaths: ReadonlySet<string>,
+): (canonicalPath: string) => boolean {
+  // Only a separator at one of these positions can follow one of `dirPaths`.
+  const lengths = new Set<number>();
+  for (const dirPath of dirPaths) {
+    lengths.add(dirPath.length);
+  }
+  const minLength = Math.min(...lengths);
+  const maxLength = Math.max(...lengths);
+  return canonicalPath => {
+    for (
+      let idx = canonicalPath.indexOf(path.sep, minLength);
+      idx !== -1 && idx <= maxLength;
+      idx = canonicalPath.indexOf(path.sep, idx + 1)
+    ) {
+      if (lengths.has(idx) && dirPaths.has(canonicalPath.slice(0, idx))) {
+        return true;
+      }
+    }
+    return false;
+  };
 }
