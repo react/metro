@@ -78,6 +78,8 @@ type ModuleDefinition = {
   // in error, and the flags that it was defined with (`MODULE_FLAGS` in the
   // serializer):
   //   2: the module system marks the exports as an ES module's.
+  //   4: the exports are values that the module assigns itself, which another
+  //      module can copy once it has loaded (see `exportFrom`).
   flags: number,
   hot?: HotModuleReloadingData,
   importedAll: any,
@@ -1435,17 +1437,23 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     }
   };
 
+  // With `isCopyable`, every export of `source` is a value to copy.
   const exportAllFrom = (
     exportTo: ExportsObject,
     source: Exports,
     isLoaded: boolean,
+    isCopyable: boolean,
   ): void => {
     const keys = Object.keys(source);
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
       // An ES module's exports already have their own `__esModule`.
       if (key !== 'default' && !hasOwnProperty.call(exportTo, key)) {
-        exportOneFrom(exportTo, key, source, key, isLoaded, false);
+        if (isCopyable) {
+          exportTo[key] = source[key];
+        } else {
+          exportOneFrom(exportTo, key, source, key, isLoaded, false);
+        }
       }
     }
   };
@@ -1493,7 +1501,7 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       const source = pending[i + 1] ?? exports;
       // A CommonJS module may have replaced its exports with nothing.
       if (source != null) {
-        exportAllFrom(exportTo, source, true);
+        exportAllFrom(exportTo, source, true, false);
       }
     }
     if (pendingByModule.size === 0) {
@@ -1542,8 +1550,26 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
         }
       });
     }
+    // Every export of a module that assigns its exports itself is a value that
+    // can be copied once it has loaded, so there are no accessors to look for.
+    const isCopyable = isComplete && (module.flags & 4) !== 0;
 
     if (Array.isArray(names)) {
+      if (isCopyable) {
+        const importedFrom = Array.isArray(importedNames)
+          ? importedNames
+          : names;
+        for (let i = 0; i < names.length; i++) {
+          defineFinalExport(
+            exportTo,
+            // $FlowFixMe[incompatible-type] Strings, written by the transformer
+            names[i],
+            source[importedFrom[i]],
+            isRedefinition,
+          );
+        }
+        return;
+      }
       for (let i = 0; i < names.length; i++) {
         // $FlowFixMe[incompatible-type] Strings, written by the transformer
         const exported: string = names[i];
@@ -1589,7 +1615,7 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     }
     // What a loaded module has already exported is final, even if it has more
     // to come.
-    exportAllFrom(exportTo, source, isLoaded);
+    exportAllFrom(exportTo, source, isLoaded, isCopyable);
   };
 
   // Passed to module factories as an eighth argument, to re-export from the

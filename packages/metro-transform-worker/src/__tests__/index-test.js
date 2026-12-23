@@ -433,6 +433,17 @@ test.each([
     'reports an ES module as marked by the module system, without a marker',
     'export const a = 1;',
     {},
+    {
+      hasInlineMarker: false,
+      isESModule: true,
+      isMarked: true,
+      exportsOwnValues: true,
+    },
+  ],
+  [
+    'does not report the exports of a module that re-exports as its own values',
+    'export * from "./m";',
+    {},
     {hasInlineMarker: false, isESModule: true, isMarked: true},
   ],
   [
@@ -482,8 +493,12 @@ test.each([
       },
     );
 
-    const {code, isESModule, unstable_isMarkedByModuleSystem} =
-      result.output[0].data;
+    const {
+      code,
+      isESModule,
+      unstable_isMarkedByModuleSystem,
+      unstable_exportsOwnValues,
+    } = result.output[0].data;
     // Wrapped or not, as without live bindings.
     expect(code.slice(0, 4)).toBe(
       unstable_disableModuleWrapping ? '"use' : '__d(',
@@ -492,6 +507,7 @@ test.each([
       hasInlineMarker: code.includes(INLINE_MARKER),
       isESModule,
       isMarked: unstable_isMarkedByModuleSystem,
+      exportsOwnValues: unstable_exportsOwnValues,
     }).toEqual(expected);
   },
 );

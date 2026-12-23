@@ -464,6 +464,11 @@ describe('wrapModule() with unstable_liveBindings', () => {
   test.each([
     // In development the flags are always written, before the name.
     [{dev: true}, {isMarked: true}, '0,[1,2],2,"foo.js"'],
+    [
+      {dev: true},
+      {isMarked: true, exportsOwnValues: true},
+      '0,[1,2],6,"foo.js"',
+    ],
     [{dev: true}, {isMarked: false}, '0,[1,2],0,"foo.js"'],
     [
       {dev: true},
@@ -474,6 +479,7 @@ describe('wrapModule() with unstable_liveBindings', () => {
     [{dev: true, ...inlineOptions}, {isMarked: false}, '0,null,0,"foo.js"'],
     // In production they are left out when they are 0.
     [{dev: false}, {isMarked: true}, '0,[1,2],2'],
+    [{dev: false}, {isMarked: true, exportsOwnValues: true}, '0,[1,2],6'],
     [{dev: false}, {isMarked: false}, '0,[1,2]'],
     [{dev: false}, {isMarked: true, hasDependencies: false}, '0,null,2'],
     [{dev: false}, {isMarked: false, hasDependencies: false}, '0'],
@@ -503,13 +509,21 @@ describe('wrapModule() with unstable_liveBindings', () => {
     ],
   ])(
     'with %j, defines a module that has %j with %s',
-    (options, {isMarked, hasDependencies = true}, expected) => {
+    (
+      options,
+      {isMarked, exportsOwnValues = false, hasDependencies = true},
+      expected,
+    ) => {
       const factory = `function(g,r,i,a,m,e,${NAME}){}`;
       const {data} = myModule.output[0];
       data.code = `__d(${factory});`;
       if (isMarked) {
         // $FlowFixMe[prop-missing] Set by the transform worker.
         data.unstable_isMarkedByModuleSystem = true;
+      }
+      if (exportsOwnValues) {
+        // $FlowFixMe[prop-missing] Set by the transform worker.
+        data.unstable_exportsOwnValues = true;
       }
       if (!hasDependencies) {
         myModule.dependencies.clear();
