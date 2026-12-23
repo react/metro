@@ -128,6 +128,7 @@ export class Runtime {
     jest.isolateModules(() => {
       // Configure the act environment for React 19
       global.IS_REACT_ACT_ENVIRONMENT = true;
+      // $FlowFixMe[incompatible-type]
       this.React = require('react');
 
       this.#reactRefreshRuntime = require('react-refresh/runtime');
