@@ -494,6 +494,15 @@ test.each([
     {},
     {isESModule: true, unstable_mayReplaceRequiredExports: undefined},
   ],
+  [
+    'an ES module that only requires before it assigns to module.exports',
+    `${MARKER} require("./a"); ${MARKED_REASSIGNMENT}`,
+    CACHED_REQUIRES_OPTIONS,
+    {
+      isESModule: true,
+      unstable_mayReplaceRequiredExports: 'during-its-requires',
+    },
+  ],
 ])(
   'marks %s as replacing exports that may have been required',
   async (_, contents, options, expected) => {
@@ -567,6 +576,36 @@ test.each([
       './m',
       './n',
     ]);
+  },
+);
+
+test.each([
+  ['a module that only requires', 'var a = require("./a");', {}, true],
+  ['no module that makes a call', 'require("./a")();', {}, undefined],
+  [
+    'no module where requires are not cached',
+    'var a = require("./a");',
+    {customTransformOptions: {}},
+    undefined,
+  ],
+])(
+  'marks %s as running only requires when it loads',
+  async (_, contents, options, expected) => {
+    const result = await Transformer.transform(
+      {...baseConfig, ...CACHED_REQUIRES_CONFIG},
+      '/root',
+      'local/file.js',
+      Buffer.from(contents, 'utf8'),
+      {
+        ...baseTransformOptions,
+        ...CACHED_REQUIRES_OPTIONS,
+        dev: false,
+        unstable_liveBindings: true,
+        ...options,
+      },
+    );
+
+    expect(result.output[0].data.unstable_loadRunsOnlyRequires).toBe(expected);
   },
 );
 

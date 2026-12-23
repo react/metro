@@ -9,7 +9,7 @@
  * @oncall react_native
  */
 
-import type {Module, TransformInputOptions} from '../../types';
+import type {Dependency, Module, TransformInputOptions} from '../../types';
 
 import CountingSet from '../../../lib/CountingSet';
 import baseJSBundle from '../baseJSBundle';
@@ -713,11 +713,61 @@ test('inlines module ids when unstable_inlineDependencyMap is set', () => {
   ]);
 });
 
+const REPLACES_EXPORTS = {
+  isESModule: true,
+  unstable_loadRunsOnlyRequires: true,
+  unstable_mayReplaceRequiredExports: 'during-its-requires',
+};
+
 test.each([
   ['an ES module', {isESModule: true}, 'require      (1   )'],
   [
     'an ES module that may replace exports that were required',
     {isESModule: true, unstable_mayReplaceRequiredExports: true},
+    'importDefault(1   )',
+  ],
+  [
+    'an ES module that replaces its exports before the modules it requires run other code',
+    {...REPLACES_EXPORTS, dependencies: ['/root/inert', '/root/inert-parent']},
+    'require      (1   )',
+  ],
+  [
+    'an ES module that replaces its exports and has a dependency that was not resolved',
+    {...REPLACES_EXPORTS, dependencies: [null]},
+    'require      (1   )',
+  ],
+  [
+    'an ES module that replaces its exports while modules that require each other load',
+    {...REPLACES_EXPORTS, dependencies: ['/root/loop-a']},
+    'require      (1   )',
+  ],
+  [
+    'an ES module that a function may replace the exports of',
+    {
+      ...REPLACES_EXPORTS,
+      dependencies: ['/root/inert'],
+      unstable_mayReplaceRequiredExports: true,
+    },
+    'importDefault(1   )',
+  ],
+  [
+    'an ES module that replaces its exports after a dependency runs other code',
+    {...REPLACES_EXPORTS, dependencies: ['/root/inert', '/root/calls-parent']},
+    'importDefault(1   )',
+  ],
+  [
+    'an ES module that replaces its exports and depends on what is not a JS module',
+    {...REPLACES_EXPORTS, dependencies: ['/root/asset']},
+    'importDefault(1   )',
+  ],
+  [
+    'an ES module that replaces its exports after a dependency requires it',
+    {...REPLACES_EXPORTS, dependencies: ['/root/cycle']},
+    'importDefault(1   )',
+  ],
+  [
+    'an ES module that replaces its exports after a dependency that is not in the graph',
+    {...REPLACES_EXPORTS, dependencies: ['/root/missing']},
     'importDefault(1   )',
   ],
   ['not known to be an ES module', {}, 'importDefault(1   )'],
@@ -728,6 +778,38 @@ test.each([
   (_, bar, expected) => {
     const code = (call: string) =>
       `__d(function(global,require,importDefault,a,m,e,d,l){e.x=${call}.default});`;
+    // A dependency that was not resolved has no path.
+    const dependenciesOn = (paths: ReadonlyArray<?string>) =>
+      new Map<string, Dependency>(
+        paths.map(path => {
+          const name = path ?? 'optional';
+          const data = {
+            data: {asyncType: null, isESMImport: false, locs: [], key: name},
+            name,
+          };
+          return [name, path != null ? {absolutePath: path, data} : {data}];
+        }),
+      );
+    // A module that bar may depend on.
+    const dependencyOfBar = (
+      name: string,
+      dependencies: ReadonlyArray<string>,
+      unstable_loadRunsOnlyRequires?: boolean,
+      type: string = 'js/module',
+    ): [string, Module<>] => [
+      `/root/${name}`,
+      {
+        ...barModule,
+        path: `/root/${name}`,
+        dependencies: dependenciesOn(dependencies),
+        output: [
+          {
+            type,
+            data: {...barModule.output[0].data, unstable_loadRunsOnlyRequires},
+          },
+        ],
+      },
+    ];
     const foo: Module<> = {
       ...fooModule,
       output: [
@@ -755,12 +837,15 @@ test.each([
                   '/root/bar',
                   {
                     ...barModule,
+                    dependencies: dependenciesOn(bar.dependencies ?? []),
                     output: [
                       {
                         type: bar.type ?? 'js/module',
                         data: {
                           ...barModule.output[0].data,
                           isESModule: bar.isESModule,
+                          unstable_loadRunsOnlyRequires:
+                            bar.unstable_loadRunsOnlyRequires,
                           unstable_mayReplaceRequiredExports:
                             bar.unstable_mayReplaceRequiredExports,
                         },
@@ -768,6 +853,18 @@ test.each([
                     ],
                   },
                 ],
+              ]),
+          ...(bar?.dependencies == null
+            ? []
+            : [
+                dependencyOfBar('inert', [], true),
+                dependencyOfBar('inert-parent', ['/root/inert'], true),
+                dependencyOfBar('calls', []),
+                dependencyOfBar('calls-parent', ['/root/calls'], true),
+                dependencyOfBar('cycle', ['/root/bar'], true),
+                dependencyOfBar('loop-a', ['/root/loop-b'], true),
+                dependencyOfBar('loop-b', ['/root/loop-a'], true),
+                dependencyOfBar('asset', [], true, 'asset'),
               ]),
         ]),
         entryPoints: new Set(['/root/foo']),

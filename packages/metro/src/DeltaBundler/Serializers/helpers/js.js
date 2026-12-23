@@ -65,7 +65,8 @@ export type Options = Readonly<{
   // Whether the dependency at a path is an ES module that keeps its exports
   // object, so that its imports can skip their helpers (see
   // `requireESModuleImports`). False for a module with
-  // `unstable_mayReplaceRequiredExports` in its output.
+  // `unstable_mayReplaceRequiredExports` in its output, unless that is
+  // `'during-its-requires'` and no other module can require it while it loads.
   unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
