@@ -548,7 +548,8 @@ function loadModuleImplementation(
       metroImportAll,
       moduleObject,
       moduleObject.exports,
-      dependencyMap,
+      // Omitted when inlined, but `import()` still reads `paths` from it.
+      dependencyMap ?? EMPTY,
     );
 
     // avoid removing factory in DEV mode as it breaks HMR

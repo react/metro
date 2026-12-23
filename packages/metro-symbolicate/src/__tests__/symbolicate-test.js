@@ -10,6 +10,7 @@
  */
 
 import symbolicate from '../symbolicate';
+import nullthrows from 'nullthrows';
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -287,6 +288,39 @@ test('symbolicating an attribution file with 1-based column output', async () =>
       read('testfile.attribution.input'),
     ),
   ).resolves.toMatchSnapshot());
+
+test('symbolicating an attribution file with no trailing newline', async () => {
+  const input = read('testfile.attribution.input');
+  expect(input.endsWith('\n')).toBe(true);
+  expect(
+    await execute([TESTFILE_MAP, '--attribution'], input.trimEnd()),
+  ).toEqual(await execute([TESTFILE_MAP, '--attribution'], input));
+});
+
+test('symbolicating an attribution file with a character split between chunks', async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const input = Buffer.from(
+    JSON.stringify({
+      functionId: 1,
+      location: {virtualOffset: 0, bytecodeSize: 1},
+      usage: ['café'],
+    }) + '\n',
+  );
+  const splitAt = input.indexOf('é') + 1;
+  stdin.write(input.subarray(0, splitAt));
+  stdin.end(input.subarray(splitAt));
+
+  await symbolicate([TESTFILE_MAP, '--attribution'], {
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+  });
+
+  expect(JSON.parse(nullthrows(stdout.read()).toString()).usage).toEqual([
+    'café',
+  ]);
+});
 
 describe('symbolicating an attribution file specifying unmapped offsets', () => {
   const attribute = async (

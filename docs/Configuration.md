@@ -646,7 +646,7 @@ type ExtraTransformOptions = {
 - **`transform`**: Advanced transformer options.
   - **`experimentalImportSupport`**: Whether to transform ES module `import`/`export` statements with Metro's own import/export plugin.
   - **`inlineRequires`**: A boolean enables or disables inline requires in this bundle. An object enables them in all modules except those whose absolute paths are keys of `inlineRequires.blockList`. Inline requires replace a top-level `require` assigned to a variable with the `require` call at each use, e.g. `const Foo = require('foo'); f(Foo);` becomes `f(require('foo'));`. This also applies to a property access (`const Bar = require('foo').bar`) and to destructuring (`const {Baz, qux: Qux} = require('foo')`), but not to destructuring with defaults, rest elements, nesting or computed keys.
-  - **`nonInlinedRequires`**: Unresolved module specifiers (e.g. `react`, `react-native`) to never inline, even when inline requires are enabled. Defaults to `['React', 'react', 'react/jsx-dev-runtime', 'react/jsx-runtime', 'react-compiler-runtime', 'react-native']`.
+  - **`nonInlinedRequires`**: Unresolved module specifiers (e.g. `react`, `react-native`) to never inline, even when inline requires are enabled. Defaults to `['React', 'react', 'react/compiler-runtime', 'react/jsx-dev-runtime', 'react/jsx-runtime', 'react-compiler-runtime', 'react-native']`.
 
 #### `minifierPath`
 

@@ -4,37 +4,30 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  */
 
 /* eslint-disable import/no-commonjs */
 
-/*::
-import type {
-  FileMapPluginWorker,
-  MetadataWorker,
-  WorkerMessage,
-  WorkerMetadata,
-  WorkerSetupArgs,
-  V8Serializable,
-} from './flow-types';
-*/
-
 'use strict';
 
 const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 
-function sha1hex(content /*: string | Buffer */) /*: string */ {
+/** @type {(content: string | Buffer) => string} */
+function sha1hex(content) {
   return createHash('sha1').update(content).digest('hex');
 }
 
 class Worker {
-  // prettier-ignore
-  #plugins /*: ReadonlyArray<MetadataWorker> */ = [];
+  /** @type {ReadonlyArray<import('./flow-types').MetadataWorker>} */
+  #plugins = [];
 
-  constructor({plugins = []} /*: WorkerSetupArgs */) {
+  constructor(
+    /** @type {import('./flow-types').WorkerSetupArgs} */ {plugins = []},
+  ) {
     this.#plugins = plugins.map(({modulePath, setupArgs}) => {
       // $FlowFixMe[unsupported-syntax] - dynamic require
       const mod = require(modulePath);
@@ -44,7 +37,8 @@ class Worker {
     });
   }
 
-  processFile(data /*: WorkerMessage */) /*: WorkerMetadata */ {
+  /** @type {(data: import('./flow-types').WorkerMessage) => import('./flow-types').WorkerMetadata} */
+  processFile(data) {
     let content;
     let sha1;
     let stats;
@@ -59,7 +53,8 @@ class Worker {
       stats = {mtime: mtime.getTime(), size};
     }
 
-    const getContent = () /*: Buffer */ => {
+    /** @type {() => Buffer} */
+    const getContent = () => {
       if (content == null) {
         content = fs.readFileSync(filePath);
       }
@@ -85,14 +80,16 @@ class Worker {
 
 let singletonWorker;
 
-function setup(args /*: WorkerSetupArgs */) /*: void */ {
+/** @type {(args: import('./flow-types').WorkerSetupArgs) => void} */
+function setup(args) {
   if (singletonWorker) {
     throw new Error('metro-file-map: setup() should only be called once');
   }
   singletonWorker = new Worker(args);
 }
 
-function processFile(data /*: WorkerMessage */) /*: WorkerMetadata */ {
+/** @type {(data: import('./flow-types').WorkerMessage) => import('./flow-types').WorkerMetadata} */
+function processFile(data) {
   if (!singletonWorker) {
     throw new Error(
       'metro-file-map: setup() must be called before processFile()',

@@ -16,11 +16,13 @@ export default class InvalidPackageConfigurationError extends Error {
   /**
    * The description of the error cause.
    */
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   reason: string;
 
   /**
    * Absolute path of the package being resolved.
    */
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   packagePath: string;
 
   constructor(

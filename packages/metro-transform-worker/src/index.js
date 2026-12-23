@@ -960,7 +960,10 @@ function countLinesAndTerminateMap(
   // null mapping rather than aliasing to whichever mapping happens to be last.
   // ASSUMPTION: Mappings are generated in order of increasing line and column.
   const lastMapping = map[map.length - 1];
-  const terminatingMapping = [lastLineIndex1Based, lastLineNextColumn0Based];
+  const terminatingMapping: MetroSourceMapSegmentTuple = [
+    lastLineIndex1Based,
+    lastLineNextColumn0Based,
+  ];
   if (
     !lastMapping ||
     lastMapping[0] !== terminatingMapping[0] ||
