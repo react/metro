@@ -219,10 +219,9 @@ export type JsOutput = Readonly<{
     // module system defines, through its flags (`MODULE_FLAGS`). Unlike
     // `isESModule`, also set for a module that replaces `module.exports`.
     unstable_isMarkedByModuleSystem?: true,
-    // With `unstable_isMarkedByModuleSystem`, set where every export of the
-    // module is a value that it assigns to its exports itself, which no other
-    // module defines and which can be copied once the module has loaded. The
-    // serializer passes this on in the module's flags too.
+    // With `unstable_isMarkedByModuleSystem`, set where every export is a
+    // value that the module assigns itself, which can be copied once the
+    // module has loaded. Also passed on in the module's flags.
     unstable_exportsOwnValues?: true,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
