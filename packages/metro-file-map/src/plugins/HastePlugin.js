@@ -67,7 +67,7 @@ export default class HastePlugin
   readonly #duplicates: DuplicatesIndex = new Map();
   readonly #enableHastePackages: boolean;
   readonly #failValidationOnConflicts: boolean;
-  #getModuleNameByPath: (mixedPath: string) => ?string;
+  #getModuleNameByPath: ((mixedPath: string) => ?string) | undefined;
   readonly #hasteImplModulePath: ?string;
   readonly #map: Map<string, HasteMapItem> = new Map();
   readonly #pathUtils: RootPathUtils;

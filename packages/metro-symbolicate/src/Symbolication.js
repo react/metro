@@ -498,16 +498,18 @@ class SymbolicationContext<ModuleIdsT> {
   }
 }
 
+type SymbolicationSegment = {
+  // $FlowFixMe[value-as-type]
+  readonly consumer: SourceMapConsumer,
+  readonly moduleOffsets: ReadonlyArray<number>,
+  readonly sourceFunctionsConsumer: ?SourceMetadataMapConsumer,
+  readonly hermesOffsets: ?HermesFunctionOffsets,
+  readonly googleIgnoreListConsumer: GoogleIgnoreListConsumer,
+};
+
 class SingleMapSymbolicationContext extends SymbolicationContext<SingleMapModuleIds> {
   readonly _segments: {
-    readonly [id: string]: {
-      // $FlowFixMe[value-as-type]
-      readonly consumer: SourceMapConsumer,
-      readonly moduleOffsets: ReadonlyArray<number>,
-      readonly sourceFunctionsConsumer: ?SourceMetadataMapConsumer,
-      readonly hermesOffsets: ?HermesFunctionOffsets,
-      readonly googleIgnoreListConsumer: GoogleIgnoreListConsumer,
-    },
+    readonly [id: string]: SymbolicationSegment,
     ...
   };
   readonly _legacyFormat: boolean;
@@ -543,8 +545,7 @@ class SingleMapSymbolicationContext extends SymbolicationContext<SingleMapModule
     this._segments = segments;
   }
 
-  // $FlowFixMe[missing-local-annot]
-  _initSegment(map: MixedSourceMap) {
+  _initSegment(map: MixedSourceMap): SymbolicationSegment {
     const useFunctionNames = this.options.nameSource === 'function_names';
     const {_SourceMapConsumer: SourceMapConsumer} = this;
     return {

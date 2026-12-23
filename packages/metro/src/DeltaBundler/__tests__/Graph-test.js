@@ -607,7 +607,11 @@ test('should retry traversing dependencies after a transform error', async () =>
 
   const localOptions = {
     ...options,
-    transform(path: string, context: ?VirtualSource) {
+    transform(
+      this: unknown,
+      path: string,
+      context: ?VirtualSource,
+    ): Promise<TransformResultWithSource<MixedOutput>> {
       if (path === '/bad') {
         throw new BadError();
       }
@@ -5007,7 +5011,7 @@ describe('reorderGraph', () => {
       transformOptions: options.transformOptions,
     });
     // prettier-ignore
-    const deps = [
+    const deps: Array<[string, Module<>]> = [
       ['/2', mod({path: '/2', dependencies: new Map()})],
       ['/0', mod({path: '/0', dependencies: new Map([['/1', dep('/1')], ['/2', dep('/2')]])})],
       ['/1', mod({path: '/1', dependencies: new Map([['/2', dep('/2')]])})],

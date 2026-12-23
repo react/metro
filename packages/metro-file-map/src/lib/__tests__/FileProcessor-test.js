@@ -106,7 +106,7 @@ describe('processBatch', () => {
     // Create 100 files, but some already have SHA1 hashes (no-op jobs)
     const filesWithSomeAlreadyHashed = new Array<?[string, FileMetadata]>(100)
       .fill(null)
-      .map((_, i) => {
+      .map((_, i): [string, FileMetadata] => {
         const metadata: FileMetadata =
           i < 50
             ? // First 50 files already have SHA1 hashes

@@ -18,6 +18,7 @@ import type {
   ExportDefaultDeclaration,
   ExportNamedDeclaration,
   Expression,
+  Identifier,
   ImportDeclaration,
   Node,
   Program,
@@ -74,6 +75,10 @@ const importTemplate = template.statement(`
  */
 const importNamedTemplate = template.statement(`
   var LOCAL = require(FILE).REMOTE;
+`);
+
+const importNamedStringTemplate = template.statement(`
+  var LOCAL = require(FILE)[REMOTE];
 `);
 
 /**
@@ -146,6 +151,10 @@ function resolvePath<TNode extends Node>(
   return resolveTemplate({
     NODE: node,
   });
+}
+
+function getImportedName(node: Identifier | StringLiteral): string {
+  return node.type === 'StringLiteral' ? node.value : node.name;
 }
 
 declare function withLocation<TNode extends Node>(
@@ -502,8 +511,7 @@ export default function importExportPlugin({
             specifiers.filter(
               s =>
                 s.type === 'ImportSpecifier' &&
-                (s.imported.type === 'StringLiteral' ||
-                  s.imported.name !== 'default'),
+                getImportedName(s.imported) !== 'default',
             ).length > 1
           ) {
             sharedModuleImport =
@@ -523,7 +531,6 @@ export default function importExportPlugin({
           }
 
           specifiers.forEach(s => {
-            const imported = s.imported;
             const local = s.local;
 
             switch (s.type) {
@@ -554,8 +561,7 @@ export default function importExportPlugin({
                 break;
 
               case 'ImportSpecifier':
-                // $FlowFixMe[incompatible-use]
-                if (imported.name === 'default') {
+                if (getImportedName(s.imported) === 'default') {
                   state.imports.push({
                     node: withLocation(
                       importTemplate({
@@ -576,8 +582,8 @@ export default function importExportPlugin({
                         t.cloneNode(local),
                         t.memberExpression(
                           t.cloneNode(sharedModuleImport),
-                          // $FlowFixMe[incompatible-type]
-                          t.cloneNode(imported),
+                          t.cloneNode(s.imported),
+                          s.imported.type === 'StringLiteral',
                         ),
                       ),
                       loc,
@@ -586,13 +592,15 @@ export default function importExportPlugin({
                 } else {
                   state.imports.push({
                     node: withLocation(
-                      importNamedTemplate({
+                      (s.imported.type === 'StringLiteral'
+                        ? importNamedStringTemplate
+                        : importNamedTemplate)({
                         FILE: resolvePath(
                           t.cloneNode(file),
                           state.opts.resolve,
                         ),
                         LOCAL: t.cloneNode(local),
-                        REMOTE: t.cloneNode(imported),
+                        REMOTE: t.cloneNode(s.imported),
                       }),
                       loc,
                     ),

@@ -4,29 +4,27 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  */
 
-/*::
-import type {ConfigT, InputConfigT} from '../types';
-
-type ConfigFn = (previous: ConfigT) => InputConfigT
-*/
-
 const {mergeConfig} = require('../loadConfig');
 
-const secondConfig /*:ConfigFn */ = previous => ({
+/** @type {(previous: import('../types').ConfigT) => import('../types').InputConfigT} */
+const secondConfig = previous => ({
   resolver: {
     sourceExts: ['before', ...previous.resolver.sourceExts],
   },
 });
 
-const thirdConfig /*:ConfigFn */ = previous => ({
+/** @type {(previous: import('../types').ConfigT) => import('../types').InputConfigT} */
+const thirdConfig = previous => ({
   resolver: {
     sourceExts: [...previous.resolver.sourceExts, 'after'],
   },
 });
 
-module.exports = (metroDefaults /*:ConfigT*/): ConfigT =>
+/** @type {(metroDefaults: import('../types').ConfigT) => import('../types').ConfigT} */
+module.exports = metroDefaults =>
   mergeConfig(metroDefaults, secondConfig, thirdConfig);

@@ -676,6 +676,25 @@ test('supports `import {default as LocalName}`', () => {
   `);
 });
 
+test('supports module string names in imports', () => {
+  const code = `
+    import {'brand-blue' as blue} from 'colors';
+    import {'a-b' as ab, c, 'default' as d} from 'other';
+    import {'default' as Theme} from 'theme';
+  `;
+
+  const expected = `
+    var blue = require('colors')['brand-blue'];
+    var _other = require('other'),
+      ab = _other['a-b'],
+      c = _other.c;
+    var d = _$$_IMPORT_DEFAULT('other');
+    var Theme = _$$_IMPORT_DEFAULT('theme');
+  `;
+
+  compare([importExportPlugin], code, expected, opts);
+});
+
 describe('import defer', () => {
   test('evaluates the module at each use of the namespace', () => {
     const code = `

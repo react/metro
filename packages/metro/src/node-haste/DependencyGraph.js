@@ -58,11 +58,15 @@ const NULL_PLATFORM = Symbol();
 export default class DependencyGraph extends EventEmitter {
   _config: ConfigT;
   _haste: MetroFileMap;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _fileSystem: FileSystem;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   #packageCache: PackageCache;
   _hasteMap: ?HasteMap;
   #dependencyPlugin: ?DependencyPlugin;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _moduleResolver: ModuleResolver;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _resolutionCache: Map<
     // Custom resolver options
     string | symbol,
