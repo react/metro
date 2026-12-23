@@ -93,9 +93,9 @@ export type State = {
   dependencyTransformer: DependencyTransformer,
   dynamicRequires: DynamicRequiresBehavior,
   dependencyMapIdentifier: ?Identifier,
-  canRequireLiveDefaultImports: ?boolean,
+  canRequireInlineableCalls: ?boolean,
+  inlineableCalls: ReadonlyArray<string>,
   keepRequireNames: boolean,
-  liveDefaultImportCallName: ?string,
   linkExports: ?string,
   allowOptionalDependencies: AllowOptionalDependencies,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
@@ -109,12 +109,6 @@ export type Options = Readonly<{
   dynamicRequires: DynamicRequiresBehavior,
   inlineableCalls: ReadonlyArray<string>,
   keepRequireNames: boolean,
-  /**
-   * The name of the function that a module calls to read a default import
-   * with live bindings, which `canRequireLiveDefaultImports` is about. It must
-   * also be one of `inlineableCalls`.
-   */
-  liveDefaultImportCallName?: ?string,
   /**
    * The name of the function that a module calls to re-export from a
    * dependency with live bindings, e.g. `linkExports('m', exports, ['a'])`.
@@ -131,11 +125,11 @@ export type CollectedDependencies = Readonly<{
   ast: File,
   dependencyMapName: string,
   dependencies: ReadonlyArray<Dependency>,
-  // Whether the module calls `liveDefaultImportCallName`, i.e. has default
-  // imports with live bindings (`importDefault(dependencyMap[0])`), and no
-  // binding named `require` is in scope at any of the calls, so that a
-  // `require` call in their place calls the module's `require`.
-  canRequireLiveDefaultImports: boolean,
+  // Whether the module calls one of `inlineableCalls`, e.g.
+  // `importDefault(dependencyMap[0])`, and no binding named `require` is in
+  // scope at any of the calls, so that a `require` call in place of one calls
+  // the module's `require`.
+  canRequireInlineableCalls: boolean,
 }>;
 
 export interface DependencyTransformer {
@@ -187,9 +181,9 @@ export default function collectDependencies(
       options.dependencyTransformer ?? DefaultDependencyTransformer,
     dependencyMapIdentifier: null,
     dynamicRequires: options.dynamicRequires,
-    canRequireLiveDefaultImports: null,
+    canRequireInlineableCalls: null,
+    inlineableCalls: options.inlineableCalls,
     keepRequireNames: options.keepRequireNames,
-    liveDefaultImportCallName: options.liveDefaultImportCallName,
     linkExports: options.linkExports,
     allowOptionalDependencies: options.allowOptionalDependencies,
     unstable_allowRequireContext: options.unstable_allowRequireContext,
@@ -351,7 +345,7 @@ export default function collectDependencies(
     ast,
     dependencies,
     dependencyMapName: nullthrows(state.dependencyMapIdentifier).name,
-    canRequireLiveDefaultImports: state.canRequireLiveDefaultImports === true,
+    canRequireInlineableCalls: state.canRequireInlineableCalls === true,
   };
 }
 
@@ -633,10 +627,10 @@ function processRequireCall(
   }
   if (
     callee.type === 'Identifier' &&
-    callee.name === state.liveDefaultImportCallName
+    state.inlineableCalls.includes(callee.name)
   ) {
-    state.canRequireLiveDefaultImports =
-      state.canRequireLiveDefaultImports !== false &&
+    state.canRequireInlineableCalls =
+      state.canRequireInlineableCalls !== false &&
       path.scope.getBinding('require') == null;
   }
 }

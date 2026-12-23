@@ -381,13 +381,14 @@ const CACHED_REQUIRES_OPTIONS = {
   customTransformOptions: {unstable_staticHermesOptimizedRequire: true},
   unstable_transformProfile: 'hermes-stable',
 };
+const LIVE_IMPORT_CALL_NAMES = ['_$$_IMPORT_DEFAULT'];
 
 test.each([
   [
     'with cached requires',
     CACHED_REQUIRES_CONFIG,
     CACHED_REQUIRES_OPTIONS,
-    '_$$_IMPORT_DEFAULT',
+    LIVE_IMPORT_CALL_NAMES,
   ],
   [
     'with the option for cached requires as a URL parameter gives it',
@@ -396,7 +397,7 @@ test.each([
       ...CACHED_REQUIRES_OPTIONS,
       customTransformOptions: {unstable_staticHermesOptimizedRequire: 'true'},
     },
-    '_$$_IMPORT_DEFAULT',
+    LIVE_IMPORT_CALL_NAMES,
   ],
   [
     'not without live bindings',
@@ -435,7 +436,7 @@ test.each([
     undefined,
   ],
 ])(
-  'names the call that reads a default import with live bindings: %s',
+  'names the calls that read imports with live bindings: %s',
   async (_, config, options, expected) => {
     const result = await Transformer.transform(
       {...baseConfig, ...config},
@@ -451,7 +452,7 @@ test.each([
       },
     );
 
-    expect(result.output[0].data.unstable_liveDefaultImportCallName).toBe(
+    expect(result.output[0].data.unstable_liveImportCallNames).toEqual(
       expected,
     );
   },

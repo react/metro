@@ -17,8 +17,8 @@ import parseBundleOptionsFromBundleRequestUrl from '../../../../lib/parseBundleO
 import {MODULE_ID_PLACEHOLDER} from '../../../../lib/reservedString';
 import {wrapJson} from '../../../../ModuleGraph/worker/JsFileWrapping';
 import {
-  inlineESModuleDefaultImports,
   inlineModuleIdReferences,
+  requireESModuleImports,
   wrapModule,
 } from '../js';
 import {wrap as raw} from 'jest-snapshot-serializer-raw';
@@ -696,21 +696,26 @@ describe('inlineModuleIdReferences()', () => {
   });
 });
 
-describe('inlineESModuleDefaultImports()', () => {
+describe('requireESModuleImports()', () => {
   const IMPORT = '_$$_IMPORT_DEFAULT';
-  const REQUIRE = 'require           ';
+  const IMPORT_ALL = '_$$_IMPORT_ALL';
   const inline = (code: string) =>
-    inlineESModuleDefaultImports(
+    requireESModuleImports(
       code,
-      IMPORT,
+      [IMPORT, IMPORT_ALL],
       '_$$_DEPMAP',
       index => index === 0,
     );
 
   test('rewrites the imports of ES modules, keeping each token in place', () => {
-    const code = (first: string) =>
-      `f(${first}(_$$_DEPMAP[0]).default,${IMPORT}(_$$_DEPMAP[1]),${first} ( _$$_DEPMAP[ 0 ] ))`;
-    expect(inline(code(IMPORT))).toBe(code(REQUIRE));
+    const code = (first: string, firstAll: string) =>
+      `f(${first}(_$$_DEPMAP[0]).default,${IMPORT}(_$$_DEPMAP[1]),${firstAll} ( _$$_DEPMAP[ 0 ] ).x,${IMPORT_ALL}(_$$_DEPMAP[1]))`;
+    expect(inline(code(IMPORT, IMPORT_ALL))).toBe(
+      code(
+        'require'.padEnd(IMPORT.length),
+        'require'.padEnd(IMPORT_ALL.length),
+      ),
+    );
   });
 
   test.each([
@@ -739,7 +744,10 @@ describe('wrapModule() with default imports of ES modules', () => {
       absolutePath === p('/bar.js'),
   };
 
-  const moduleWithCalls = (unstable_liveDefaultImportCallName?: string) => ({
+  const CALL_NAMES = ['_$$_IMPORT_DEFAULT'];
+  const moduleWithCalls = (
+    unstable_liveImportCallNames?: ReadonlyArray<string>,
+  ) => ({
     ...myModule,
     output: [
       {
@@ -747,7 +755,7 @@ describe('wrapModule() with default imports of ES modules', () => {
           code: CODE,
           lineCount: 1,
           map: [],
-          unstable_liveDefaultImportCallName,
+          unstable_liveImportCallNames,
         },
         type: 'js/module',
       },
@@ -756,7 +764,7 @@ describe('wrapModule() with default imports of ES modules', () => {
 
   test('requires the dependencies known to be ES modules by literal module ID', () => {
     expect(
-      wrapModule(moduleWithCalls('_$$_IMPORT_DEFAULT'), {
+      wrapModule(moduleWithCalls(CALL_NAMES), {
         ...baseOptions,
         createModuleId: createModuleIdFactory(),
       }),
@@ -778,7 +786,7 @@ describe('wrapModule() with default imports of ES modules', () => {
     ],
   ])('keeps the helper %s', (_, options, expected) => {
     expect(
-      wrapModule(moduleWithCalls('_$$_IMPORT_DEFAULT'), {
+      wrapModule(moduleWithCalls(CALL_NAMES), {
         ...baseOptions,
         ...options,
         createModuleId: createModuleIdFactory(),
@@ -787,7 +795,7 @@ describe('wrapModule() with default imports of ES modules', () => {
   });
 
   test('keeps the helper for a dependency that is not resolved', () => {
-    const module = moduleWithCalls('_$$_IMPORT_DEFAULT');
+    const module = moduleWithCalls(CALL_NAMES);
     expect(
       wrapModule(
         {

@@ -62,10 +62,10 @@ export type Options = Readonly<{
   // Whether the modules have live bindings, in which case each is defined with
   // its flags after the dependency map: `__d(factory, id, deps, flags)`.
   unstable_liveBindings?: boolean,
-  // Whether the dependency at a path is an ES module whose `require` always
-  // returns the same object, so that its default imports can skip
-  // `importDefault` (see `inlineESModuleDefaultImports`). False for a module
-  // with `unstable_mayReplaceRequiredExports` in its output.
+  // Whether the dependency at a path is an ES module that keeps its exports
+  // object, so that its imports can skip their helpers (see
+  // `requireESModuleImports`). False for a module with
+  // `unstable_mayReplaceRequiredExports` in its output.
   unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
@@ -95,8 +95,7 @@ export function wrapModule(module: Module<>, options: Options): string {
     options.createModuleId(module.path),
   );
 
-  const liveDefaultImportCallName =
-    output.data.unstable_liveDefaultImportCallName;
+  const liveImportCallNames = output.data.unstable_liveImportCallNames;
   const isKnownESModule = options.unstable_isKnownESModule;
   const dependencyMapReservedName =
     options.unstable_inlineDependencyMap === true
@@ -104,14 +103,14 @@ export function wrapModule(module: Module<>, options: Options): string {
       : null;
   // Only a `require` of a literal module ID is cheaper than the helper.
   if (
-    liveDefaultImportCallName != null &&
+    liveImportCallNames != null &&
     isKnownESModule != null &&
     dependencyMapReservedName != null
   ) {
     const dependencies = Array.from(module.dependencies.values());
-    code = inlineESModuleDefaultImports(
+    code = requireESModuleImports(
       code,
-      liveDefaultImportCallName,
+      liveImportCallNames,
       dependencyMapReservedName,
       index => {
         const dependency = dependencies[index];
@@ -185,31 +184,31 @@ function getDependencyMapReferencePattern(
 }
 
 /**
- * Rewrites `importDefault(<dependency>)` calls for known ES modules to
- * `require(<dependency>)`, which returns the same object, padded so that each
- * token keeps its position and the source map stays valid:
+ * Rewrites calls of the given import helpers for known ES modules to
+ * `require(<dependency>)`, which returns the same object unless the module
+ * throws while loading, padded so that each token keeps its position and the
+ * source map stays valid:
  *
  *   _$$_IMPORT_DEFAULT(_dependencyMap[0]).default
  *   require           (_dependencyMap[0]).default
  *
  * Calls are found by pattern, as in `inlineModuleIdReferences`.
  */
-export function inlineESModuleDefaultImports(
+export function requireESModuleImports(
   code: string,
-  liveDefaultImportCallName: string,
+  importCallNames: ReadonlyArray<string>,
   dependencyMapReservedName: string,
   isESModuleDependency: (dependencyIndex: number) => boolean,
 ): string {
-  const paddedRequireName = 'require'.padEnd(liveDefaultImportCallName.length);
   return code.replace(
     new RegExp(
-      escapeRegex(liveDefaultImportCallName) +
+      `(${importCallNames.map(escapeRegex).join('|')})` +
         `(${WS}\\(${WS}${getDependencyMapReferencePattern(dependencyMapReservedName)}${WS}\\))`,
       'g',
     ),
-    (call, dependencyArgument, dependencyIndex) =>
+    (call, callName, dependencyArgument, dependencyIndex) =>
       isESModuleDependency(Number.parseInt(dependencyIndex, 10))
-        ? paddedRequireName + dependencyArgument
+        ? 'require'.padEnd(callName.length) + dependencyArgument
         : call,
   );
 }
