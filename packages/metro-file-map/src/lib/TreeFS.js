@@ -724,6 +724,10 @@ export default class TreeFS implements MutableFileSystem {
         subtreeOnly: rootDir != null,
       },
     )) {
+      if (filter != null) {
+        // With the `g` or `y` flag, test() starts from the previous match.
+        filter.lastIndex = 0;
+      }
       if (
         filter == null ||
         filter.test(

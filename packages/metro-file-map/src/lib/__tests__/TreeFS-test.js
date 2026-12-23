@@ -1863,6 +1863,29 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
       ]);
     });
 
+    test.each([/\.js$/g, /.*\.js$/y])(
+      'matches every file when the filter is %s',
+      filter => {
+        expect(
+          Array.from(
+            tfs.matchFiles({
+              filter,
+              filterComparePosix: true,
+              follow: false,
+              recursive: true,
+              rootDir: p('/project'),
+            }),
+          ),
+        ).toEqual([
+          p('/project/foo/another.js'),
+          p('/project/foo/link-to-bar.js'),
+          p('/project/foo/link-to-another.js'),
+          p('/project/bar.js'),
+          p('/project/node_modules/pkg/a.js'),
+        ]);
+      },
+    );
+
     test('recursive with filter', () => {
       expect(
         Array.from(
