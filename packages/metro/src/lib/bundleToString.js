@@ -19,7 +19,7 @@ export default function bundleToString(bundle: Bundle): {
   readonly metadata: BundleMetadata,
 } {
   let code = bundle.pre.length > 0 ? bundle.pre + '\n' : '';
-  const modules = [];
+  const modules: Array<[number, number]> = [];
 
   const sortedModules = bundle.modules
     .slice()

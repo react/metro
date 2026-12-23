@@ -17,11 +17,14 @@ import {
 } from 'flow-api-translator';
 import {parse} from 'flow-parser';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import nullthrows from 'nullthrows';
 import * as prettier from 'prettier';
 // $FlowFixMe[untyped-import] in OSS only
 import SignedSource from 'signedsource';
+// $FlowFixMe[untyped-import] in OSS only
+import ts from 'typescript';
 
 const WORKSPACE_ROOT = path.resolve(__dirname, '..');
 
@@ -161,7 +164,14 @@ export async function generateTsDefsForJsGlobs(
         .entries(),
     );
 
-  const errors = [];
+  const errors: Array<Readonly<{sourceFile: string, error: unknown}>> = [];
+  const generatedDefs = new Map<string, string>();
+  const jsDocFiles: Array<{
+    jsFile: string,
+    sourceFile: string,
+    absoluteTsFile: string,
+    source: string,
+  }> = [];
 
   async function writeOutputFile(
     sourceContent: string,
@@ -213,6 +223,7 @@ export async function generateTsDefsForJsGlobs(
     // Sign the file
     const finalOutput = SignedSource.signFile(withToken);
 
+    generatedDefs.set(absoluteTsFile, finalOutput);
     existingDefs.delete(absoluteTsFile);
 
     if (verifyOnly) {
@@ -264,6 +275,10 @@ export async function generateTsDefsForJsGlobs(
         return;
       }
       try {
+        if (hasCheckJsDocDirective(source)) {
+          jsDocFiles.push({jsFile, sourceFile, absoluteTsFile, source});
+          return;
+        }
         const flowDef = await translateFlowToFlowDef(
           expandFlowCommentTypes(source),
           {},
@@ -283,6 +298,50 @@ export async function generateTsDefsForJsGlobs(
       }
     }),
   );
+
+  if (jsDocFiles.length > 0) {
+    jsDocFiles.sort((a, b) => a.jsFile.localeCompare(b.jsFile));
+    for (const {absoluteTsFile} of jsDocFiles) {
+      existingDefs.delete(absoluteTsFile);
+    }
+    const {emitted, diagnostics} = emitTypeScriptDefinitionsForJsDocFiles(
+      jsDocFiles,
+      generatedDefs,
+      existingDefs,
+    );
+    for (const diagnostic of diagnostics) {
+      errors.push(diagnostic);
+    }
+    const filesWithDiagnostics = new Set(diagnostics.map(d => d.sourceFile));
+    const hasGlobalDiagnostic = diagnostics.some(
+      d => d.sourceFile === 'tsconfig.json',
+    );
+    if (!hasGlobalDiagnostic) {
+      await Promise.all(
+        jsDocFiles.map(async ({jsFile, sourceFile, absoluteTsFile, source}) => {
+          if (filesWithDiagnostics.has(sourceFile)) {
+            return;
+          }
+          const tsDef = emitted.get(jsFile);
+          if (tsDef == null) {
+            errors.push({
+              sourceFile,
+              error: new Error(
+                'TypeScript did not emit a .d.ts file for JSDoc source',
+              ),
+            });
+            return;
+          }
+          try {
+            const beforeLint = formatLicenseHeaderForJsDoc(source) + tsDef;
+            await writeOutputFile(beforeLint, absoluteTsFile, sourceFile);
+          } catch (error) {
+            errors.push({sourceFile, error});
+          }
+        }),
+      );
+    }
+  }
 
   if (existingDefs.size > 0) {
     const orphanedDefs = Array.from(existingDefs);
@@ -334,6 +393,332 @@ export function expandFlowCommentTypes(source: string): string {
     },
     declarationSource,
   );
+}
+
+export function hasCheckJsDocDirective(source: string): boolean {
+  if (!source.includes('@check-jsdoc')) {
+    return false;
+  }
+  const declarationSource = source.replace(/^#![^\r\n]*/, '');
+  const ast = parse(declarationSource, {flow: 'all'});
+  // Match Flow's docblock parser: skip leading directive prologues (e.g. 'use strict')
+  // and split comment tokens on whitespace / '*' / '/'.
+  const firstNonDirectiveStmt = ast.body.find(
+    stmt =>
+      stmt.type !== 'ExpressionStatement' ||
+      stmt.expression.type !== 'Literal' ||
+      typeof stmt.expression.value !== 'string',
+  );
+  const cutoff =
+    firstNonDirectiveStmt != null
+      ? firstNonDirectiveStmt.range[0]
+      : declarationSource.length;
+  return ast.comments.some(
+    comment =>
+      comment.range[0] < cutoff &&
+      comment.value.split(/[\s*/]+/).includes('@check-jsdoc'),
+  );
+}
+
+function formatLicenseHeaderForJsDoc(source: string): string {
+  const normalized = source.replace(/\r\n/g, '\n');
+  const match = normalized.match(/^(?:#![^\n]*\n)?\s*(\/\*\*[\s\S]*?\*\/)/);
+  if (match != null) {
+    const candidate = match[1];
+    const isJsDocTypeComment =
+      /@(?:typedef|type|implements|template|param|returns?)\b/.test(candidate);
+    if (!isJsDocTypeComment) {
+      const cleaned = candidate
+        .replace(/^\s*\*\s*@flow\b[^\n]*\n/gm, '')
+        .replace(/^\s*\*\s*@check-jsdoc\b[^\n]*\n/gm, '')
+        .replace(/(\n \*)\n \*(?=\n \*\/)/g, '$1');
+      if (cleaned.includes('\n */\n') || cleaned.endsWith('\n */')) {
+        return cleaned + '\n\n';
+      }
+    }
+  }
+  return '/**\n * @format\n */\n\n';
+}
+
+function normalizeTsPath(filePath: string): string {
+  const normalized = path.resolve(filePath).replaceAll('\\', '/');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function parseJsonc(content: string): Readonly<{
+  compilerOptions?: Readonly<{
+    paths?: Readonly<{[key: string]: ReadonlyArray<string>}>,
+    ...
+  }>,
+  ...
+}> {
+  // Strip // and /* */ comments outside string literals, plus trailing commas.
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    const next = content[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === '/' && next === '/') {
+      while (i < content.length && content[i] !== '\n') {
+        i++;
+      }
+      if (i < content.length) {
+        out += '\n';
+      }
+    } else if (ch === '/' && next === '*') {
+      i += 2;
+      while (
+        i < content.length &&
+        !(content[i] === '*' && content[i + 1] === '/')
+      ) {
+        i++;
+      }
+      i++;
+    } else {
+      out += ch;
+    }
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+function symlinkDir(target: string, linkPath: string): void {
+  fs.symlinkSync(
+    target,
+    linkPath,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+}
+
+function copyFilteredDtsDir(
+  srcDir: string,
+  dstDir: string,
+  excludedAbsPaths: ReadonlySet<string>,
+): void {
+  for (const entry of fs.readdirSync(srcDir, {withFileTypes: true})) {
+    const name = entry.name.toString();
+    const srcPath = path.join(srcDir, name);
+    const dstPath = path.join(dstDir, name);
+    if (entry.isDirectory()) {
+      copyFilteredDtsDir(srcPath, dstPath, excludedAbsPaths);
+    } else if (entry.isFile() && !excludedAbsPaths.has(srcPath)) {
+      fs.mkdirSync(dstDir, {recursive: true});
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
+// TypeScript directly reads JSDoc `@type`/`@typedef`/`@implements` annotations
+// in plain JS files (`allowJs` + `declaration`), whereas `flow-api-translator`
+// only translates Flow syntax. Stage generated sibling `.d.ts` files beside the
+// JSDoc `.js` sources in a temp directory so relative `import('./...')` types
+// resolve to their `.d.ts` declarations rather than Flow `.js` sources, then
+// run TypeScript declaration emit once for all `@check-jsdoc` files.
+export function emitTypeScriptDefinitionsForJsDocFiles(
+  jsDocFiles: ReadonlyArray<{
+    jsFile: string,
+    sourceFile: string,
+    source: string,
+    ...
+  }>,
+  generatedDefs: ReadonlyMap<string, string>,
+  orphanedDefs: ReadonlySet<string> = new Set(),
+): Readonly<{
+  emitted: Map<string, string>,
+  diagnostics: Array<Readonly<{sourceFile: string, error: Error}>>,
+}> {
+  const emitted = new Map<string, string>();
+  const diagnostics: Array<Readonly<{sourceFile: string, error: Error}>> = [];
+  if (jsDocFiles.length === 0) {
+    return {emitted, diagnostics};
+  }
+
+  const tmpDir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'metro-jsdoc-dts-')),
+  );
+
+  try {
+    const stageRoot = path.join(tmpDir, 'stage');
+    const outDir = path.join(tmpDir, 'out');
+    fs.mkdirSync(stageRoot, {recursive: true});
+
+    // Establish an explicit package.json + node_modules boundary inside
+    // stageRoot so ancestor directories (e.g. a stray /tmp/package.json with
+    // "type": "module") cannot affect CJS/ESM detection and npm imports resolve.
+    const rootPkgJson = path.join(WORKSPACE_ROOT, 'package.json');
+    if (fs.existsSync(rootPkgJson)) {
+      fs.copyFileSync(rootPkgJson, path.join(stageRoot, 'package.json'));
+    }
+    const tsPkgDir = path.dirname(
+      require.resolve('typescript/package.json', {paths: [WORKSPACE_ROOT]}),
+    );
+    const workspaceNodeModules = path.dirname(tsPkgDir);
+    if (fs.existsSync(workspaceNodeModules)) {
+      symlinkDir(workspaceNodeModules, path.join(stageRoot, 'node_modules'));
+    }
+
+    // Stage existing on-disk `packages/*/types/**/*.d.ts` (excluding orphaned
+    // defs) as fallback for single-file globs, plus each package's package.json
+    // and node_modules (for pnpm workspaces), then overlay freshly generated
+    // Phase-1 defs so `verifyOnly` and clean builds see up-to-date siblings.
+    const packagesDir = path.join(WORKSPACE_ROOT, 'packages');
+    if (fs.existsSync(packagesDir)) {
+      for (const pkg of fs.readdirSync(packagesDir)) {
+        const pkgDir = path.join(packagesDir, pkg);
+        const stagePkgDir = path.join(stageRoot, 'packages', pkg);
+        const pkgJson = path.join(pkgDir, 'package.json');
+        if (fs.existsSync(pkgJson)) {
+          fs.mkdirSync(stagePkgDir, {recursive: true});
+          fs.copyFileSync(pkgJson, path.join(stagePkgDir, 'package.json'));
+        }
+        const pkgNodeModules = path.join(pkgDir, 'node_modules');
+        if (fs.existsSync(pkgNodeModules)) {
+          fs.mkdirSync(stagePkgDir, {recursive: true});
+          symlinkDir(pkgNodeModules, path.join(stagePkgDir, 'node_modules'));
+        }
+        const typesDir = path.join(pkgDir, TYPES_DIR);
+        if (fs.existsSync(typesDir)) {
+          copyFilteredDtsDir(
+            typesDir,
+            path.join(stagePkgDir, SRC_DIR),
+            orphanedDefs,
+          );
+        }
+      }
+    }
+
+    for (const [absoluteTsFile, content] of generatedDefs) {
+      const rel = path.relative(WORKSPACE_ROOT, absoluteTsFile);
+      const parts = rel.split(path.sep);
+      if (parts[0] === 'packages' && parts[2] === TYPES_DIR) {
+        parts[2] = SRC_DIR;
+        const dst = path.join(stageRoot, parts.join(path.sep));
+        fs.mkdirSync(path.dirname(dst), {recursive: true});
+        fs.writeFileSync(dst, content);
+      }
+    }
+
+    const stagedToSource = new Map<string, string>();
+    const stagedJsRelPaths = new Set<string>();
+    const stagedFiles: Array<string> = [];
+    for (const {jsFile, sourceFile, source} of jsDocFiles) {
+      const dst = path.join(stageRoot, jsFile);
+      fs.mkdirSync(path.dirname(dst), {recursive: true});
+      const staleDts = dst.replace(/\.js$/, '.d.ts');
+      if (fs.existsSync(staleDts)) {
+        fs.unlinkSync(staleDts);
+      }
+      fs.writeFileSync(dst, source);
+      stagedFiles.push(dst);
+      stagedToSource.set(normalizeTsPath(dst), sourceFile);
+      stagedJsRelPaths.add('./' + jsFile.replaceAll(path.sep, '/'));
+    }
+
+    const nodeTypesDir = path.dirname(
+      path.dirname(
+        require.resolve('@types/node/package.json', {paths: [WORKSPACE_ROOT]}),
+      ),
+    );
+
+    const tsconfigRaw = parseJsonc(
+      fs.readFileSync(path.join(WORKSPACE_ROOT, 'tsconfig.json'), 'utf8'),
+    );
+    const paths: {[key: string]: Array<string>} = {};
+    for (const [key, values] of Object.entries(
+      tsconfigRaw.compilerOptions?.paths ?? {},
+    )) {
+      if (Array.isArray(values)) {
+        paths[key] = values.map(v => {
+          const rewritten = String(v).replace(
+            new RegExp(`^(\\.\\/packages\\/[^/]+\\/)${TYPES_DIR}(?=\\/|$)`),
+            `$1${SRC_DIR}`,
+          );
+          const asJs = rewritten.replace(/\.d\.ts$/, '.js');
+          return stagedJsRelPaths.has(asJs) ? asJs : rewritten;
+        });
+      }
+    }
+
+    const {options, errors: optionErrors} = ts.convertCompilerOptionsFromJson(
+      {
+        allowJs: true,
+        checkJs: false,
+        declaration: true,
+        emitDeclarationOnly: true,
+        esModuleInterop: true,
+        module: 'node16',
+        moduleResolution: 'node16',
+        newLine: 'lf',
+        noEmit: false,
+        noEmitOnError: true,
+        outDir,
+        paths,
+        removeComments: true,
+        rootDir: stageRoot,
+        skipLibCheck: true,
+        strict: true,
+        target: 'es2022',
+        typeRoots: [nodeTypesDir],
+        types: ['node'],
+      },
+      stageRoot,
+    );
+
+    if (optionErrors.length > 0) {
+      for (const diag of optionErrors) {
+        diagnostics.push({
+          sourceFile: 'tsconfig.json',
+          error: new Error(
+            ts.flattenDiagnosticMessageText(diag.messageText, '\n'),
+          ),
+        });
+      }
+      return {emitted, diagnostics};
+    }
+
+    const program = ts.createProgram(stagedFiles, options);
+    const emitResult = program.emit();
+
+    for (const diag of emitResult.diagnostics) {
+      const diagFile = diag.file?.fileName;
+      let sourceFile = 'tsconfig.json';
+      if (diagFile != null) {
+        const mapped = stagedToSource.get(normalizeTsPath(diagFile));
+        sourceFile = mapped ?? path.relative(stageRoot, diagFile);
+      }
+      diagnostics.push({
+        sourceFile,
+        error: new Error(
+          ts.flattenDiagnosticMessageText(diag.messageText, '\n'),
+        ),
+      });
+    }
+
+    for (const {jsFile} of jsDocFiles) {
+      const outPath = path.join(outDir, jsFile.replace(/\.js$/, '.d.ts'));
+      if (fs.existsSync(outPath)) {
+        emitted.set(jsFile, fs.readFileSync(outPath, 'utf8'));
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+
+  return {emitted, diagnostics};
 }
 
 function removeUnusedGeneratedDeclarations(

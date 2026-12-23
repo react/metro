@@ -599,6 +599,7 @@ class MappingEncoder {
 }
 
 class RelativeValue {
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _value: number;
 
   constructor(value: number = 0) {

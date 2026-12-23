@@ -264,7 +264,7 @@ const WATCHMAN_REQUIRED_CAPABILITIES = [
 export default class FileMap extends EventEmitter {
   #buildPromise: ?Promise<BuildResult>;
   readonly #cacheManager: CacheManager;
-  #canUseWatchmanPromise: Promise<boolean>;
+  #canUseWatchmanPromise: Promise<boolean> | undefined;
   readonly #configuredRoots: ReadonlyArray<FileMapRoot>;
   readonly #console: Console;
   readonly #crawlerAbortController: AbortController;
