@@ -62,13 +62,10 @@ export type Options = Readonly<{
   // Whether the modules have live bindings, in which case each is defined with
   // its flags after the dependency map: `__d(factory, id, deps, flags)`.
   unstable_liveBindings?: boolean,
-  // Whether the dependency at a path is known to be an ES module whose
-  // `require` always returns the same object. When set, with inlined module
-  // IDs, default imports of those modules skip the `importDefault` helper in
-  // each module whose output has `unstable_liveDefaultImportCallName` (see
-  // `inlineESModuleDefaultImports`), and Hermes caches the first result of
-  // each `require`. So this must return false for a module with
-  // `unstable_mayReplaceRequiredExports` in its output.
+  // Whether the dependency at a path is an ES module whose `require` always
+  // returns the same object, so that its default imports can skip
+  // `importDefault` (see `inlineESModuleDefaultImports`). False for a module
+  // with `unstable_mayReplaceRequiredExports` in its output.
   unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
@@ -188,20 +185,14 @@ function getDependencyMapReferencePattern(
 }
 
 /**
- * Rewrites the default imports of known ES modules, which the transformer
- * emits under `unstable_liveBindings` as `importDefault(<dependency>)`, to
- * `require(<dependency>)`, which returns the same object for an ES module.
- * Each remaining token keeps its position, so that the module's source map
- * stays valid:
+ * Rewrites `importDefault(<dependency>)` calls for known ES modules to
+ * `require(<dependency>)`, which returns the same object, padded so that each
+ * token keeps its position and the source map stays valid:
  *
  *   _$$_IMPORT_DEFAULT(_dependencyMap[0]).default
  *   require           (_dependencyMap[0]).default
  *
- * Calls are found by pattern, under the assumptions of
- * `inlineModuleIdReferences`: no code but the transformer's contains
- * `dependencyMapReservedName`. `liveDefaultImportCallName` is the name that
- * the transformer gave `importDefault`, which it only reports for a module
- * where `require` names the factory's parameter at each call.
+ * Calls are found by pattern, as in `inlineModuleIdReferences`.
  */
 export function inlineESModuleDefaultImports(
   code: string,

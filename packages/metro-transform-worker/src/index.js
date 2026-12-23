@@ -216,19 +216,13 @@ export type JsOutput = Readonly<{
     // whether the runtime interop helpers treat it as an ES module. Unset when
     // that can't be determined statically.
     isESModule?: boolean,
-    // With `unstable_liveBindings`, where a `require` of a literal module ID
-    // compiles to a cached lookup in Hermes
-    // (`unstable_staticHermesOptimizedRequire` and
-    // `unstable_dependencyMapReservedName`, not minified or in development):
-    // the name that the module calls to read a default import, as in
-    // `importDefault(<dependency>)`, when it makes such calls and each can be
-    // replaced with a call to the factory's `require` parameter, i.e. no other
-    // binding has that parameter's name at any of them.
+    // With `unstable_liveBindings` and cached requires in Hermes (see
+    // `hasCachedRequires`): the name that the module calls to read a default
+    // import, where each such call can call the factory's `require` instead.
     unstable_liveDefaultImportCallName?: string,
-    // Under the same options, set for an ES module (`isESModule`) that may
-    // replace its exports after another module has required it. Hermes caches
-    // the first result of such a `require`, so a default import of this module
-    // must keep `importDefault`.
+    // Under the same options, set for an ES module that may replace its
+    // exports after another module has required it. Hermes caches the first
+    // `require`, so a default import of the module must keep `importDefault`.
     unstable_mayReplaceRequiredExports?: true,
     // With `unstable_liveBindings`, set for an ES module whose `__esModule` the
     // module system defines, through its flags (`MODULE_FLAGS`). Unlike
