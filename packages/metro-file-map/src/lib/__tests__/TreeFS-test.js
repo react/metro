@@ -537,7 +537,9 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
             files: new Map<CanonicalPath, FileMetadata>(
               files.map((file): [CanonicalPath, FileMetadata] => {
                 const [filePath, target] =
-                  typeof file === 'string' ? [file, null] : file;
+                  typeof file === 'string'
+                    ? ([file, null] as [string, null])
+                    : file;
                 const symlink =
                   target == null
                     ? 0
