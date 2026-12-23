@@ -219,6 +219,11 @@ export type JsOutput = Readonly<{
     // module system defines, through its flags (`MODULE_FLAGS`). Unlike
     // `isESModule`, also set for a module that replaces `module.exports`.
     unstable_isMarkedByModuleSystem?: true,
+    // With `unstable_isMarkedByModuleSystem`, set where every export of the
+    // module is a value that it assigns to its exports itself, which no other
+    // module defines and which can be copied once the module has loaded. The
+    // serializer passes this on in the module's flags too.
+    unstable_exportsOwnValues?: true,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
@@ -360,7 +365,9 @@ async function transformJS(
   // so the module doesn't define `__esModule` itself.
   const moduleSystemMarksESModule =
     liveBindings && config.unstable_disableModuleWrapping !== true;
-  const importExportOut = {isESModule: false};
+  const importExportOut: {isESModule: boolean, exportsOwnValues?: boolean} = {
+    isESModule: false,
+  };
   if (options.experimentalImportSupport === true) {
     plugins.push([
       metroTransformPlugins.importExportPlugin,
@@ -454,8 +461,14 @@ async function transformJS(
   let isESModule: ?boolean;
   const isMarkedByModuleSystem =
     moduleSystemMarksESModule && importExportOut.isESModule;
-  const markedByModuleSystemData: {unstable_isMarkedByModuleSystem?: true} =
-    isMarkedByModuleSystem ? {unstable_isMarkedByModuleSystem: true} : {};
+  const markedByModuleSystemData: {
+    unstable_isMarkedByModuleSystem?: true,
+    unstable_exportsOwnValues?: true,
+  } = isMarkedByModuleSystem
+    ? importExportOut.exportsOwnValues === true
+      ? {unstable_isMarkedByModuleSystem: true, unstable_exportsOwnValues: true}
+      : {unstable_isMarkedByModuleSystem: true}
+    : {};
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the

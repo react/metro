@@ -22,6 +22,7 @@ export type JsOutput = Readonly<{
     functionMap: null | undefined | FBSourceFunctionMap;
     isESModule?: boolean | undefined;
     unstable_isMarkedByModuleSystem?: true | undefined;
+    unstable_exportsOwnValues?: true | undefined;
     unstable_assetUrlPath?: string | undefined;
     unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}> | undefined;
   }>;
