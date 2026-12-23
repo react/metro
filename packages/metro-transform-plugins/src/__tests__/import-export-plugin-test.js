@@ -926,6 +926,26 @@ describe('with live bindings', () => {
     compare([importExportPlugin], code, expected, liveOpts);
   });
 
+  test('keeps comments above imports', () => {
+    const code = `
+      /** @license MIT */
+      import {a} from 'foo';
+      // Side effects
+      import 'bar';
+      a();
+    `;
+
+    const expected = `
+      /** @license MIT */
+      var _foo = require('foo');
+      // Side effects
+      require('bar');
+      (0, _foo.a)();
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
   test('reads imports at each use', () => {
     const code = `
       import D, {a, b as c, 'd-e' as de, default as D2} from 'foo';
