@@ -126,7 +126,7 @@ export default class IncrementalBundler {
         transformOptions.platform,
         resolverOptions,
       ),
-      transform: await transformHelpers.getTransformFn(
+      transformFn: await transformHelpers.getTransformFn(
         absoluteEntryFiles,
         this._bundler,
         this._deltaBundler,
@@ -176,7 +176,7 @@ export default class IncrementalBundler {
           transformOptions.platform,
           resolverOptions,
         ),
-        transform: await transformHelpers.getTransformFn(
+        transformFn: await transformHelpers.getTransformFn(
           absoluteEntryFiles,
           this._bundler,
           this._deltaBundler,

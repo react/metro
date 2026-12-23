@@ -51,7 +51,7 @@ describe('DeltaCalculator + require.context', () => {
       throw new Error('Never called');
     },
     shallow: false,
-    transform: (modulePath: string) => {
+    transformFn: (modulePath: string) => {
       throw new Error('Never called');
     },
     transformOptions: {

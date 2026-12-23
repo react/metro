@@ -470,7 +470,7 @@ beforeEach(async () => {
       }
       return {type: 'sourceFile', filePath: path};
     },
-    transform: mockTransform,
+    transformFn: mockTransform,
     transformOptions: {
       // NOTE: These options are ignored because we mock out the transformer.
       dev: false,
@@ -607,7 +607,7 @@ test('should retry traversing dependencies after a transform error', async () =>
 
   const localOptions = {
     ...options,
-    transform(
+    transformFn(
       this: unknown,
       path: string,
       context: ?VirtualSource,
@@ -616,7 +616,7 @@ test('should retry traversing dependencies after a transform error', async () =>
         throw new BadError();
       }
       // $FlowFixMe[object-this-reference]: transform should not be bound to anything
-      return options.transform.call(this, path, context);
+      return options.transformFn.call(this, path, context);
     },
   };
 
@@ -2977,7 +2977,7 @@ describe('edge cases', () => {
           getPaths(
             await graph.initialTraverseDependencies({
               ...options,
-              transform: localMockTransform,
+              transformFn: localMockTransform,
             }),
           ).added,
         ),
@@ -5094,7 +5094,7 @@ describe('optional dependencies', () => {
   test('missing optional dependency will be skipped', async () => {
     localOptions = {
       ...options,
-      transform: createMockTransform(),
+      transformFn: createMockTransform(),
     };
 
     const result = await localGraph.initialTraverseDependencies(localOptions);
@@ -5138,7 +5138,7 @@ describe('optional dependencies', () => {
   test('missing non-optional dependency will throw', async () => {
     localOptions = {
       ...options,
-      transform: createMockTransform(['optional-b']),
+      transformFn: createMockTransform(['optional-b']),
     };
     await expect(
       localGraph.initialTraverseDependencies(localOptions),
@@ -5148,7 +5148,7 @@ describe('optional dependencies', () => {
   test('deleting an optional dependency will not throw', async () => {
     localOptions = {
       ...options,
-      transform: createMockTransform(),
+      transformFn: createMockTransform(),
     };
     /*
     ┌───────────┐     ┌────────────┐
@@ -5198,7 +5198,7 @@ describe('optional dependencies', () => {
   test('creating a file satisfying an unresolved optional dependency', async () => {
     localOptions = {
       ...options,
-      transform: createMockTransform(),
+      transformFn: createMockTransform(),
     };
     /*
     ┌───────────┐     ┌────────────┐
