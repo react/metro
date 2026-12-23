@@ -1345,15 +1345,12 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
   };
 
   // Passed to module factories as an eighth argument. Defines exports of the
-  // module `moduleId` on `exportTo`, the exports of the calling ES module:
-  // those in `names`, as `importedNames` where any of them differ, or without
-  // `names` every export but `default` that `exportTo` doesn't define itself
-  // (`export *`). In development, the module's name follows the last of these
-  // arguments, so `names` or `importedNames` may be that instead.
-  //
-  // An export that can no longer change is copied. Otherwise it's forwarded
-  // with a getter: while the module is loading, and where the module defines
-  // an accessor, which may be lazy or read a binding that is reassigned.
+  // module `moduleId` on `exportTo`, the calling ES module's exports: `names`
+  // (as `importedNames` where they differ), or with no `names` every export but
+  // `default` that `exportTo` doesn't define (`export *`). Exports that can no
+  // longer change are copied, and the rest forwarded with a getter. In
+  // development, the module's name follows the last argument, so `names` or
+  // `importedNames` may be that instead.
   var metroLinkExports: LinkExportsFn = (
     moduleId,
     exportTo,
