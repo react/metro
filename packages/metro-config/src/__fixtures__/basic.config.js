@@ -11,4 +11,7 @@
 module.exports = {
   // Use cacheVersion as a dummy free text field to check we've read the config
   cacheVersion: 'basic-config',
+  serializer: {
+    unstable_hermesCompilerPath: '/path/to/hermesc',
+  },
 };
