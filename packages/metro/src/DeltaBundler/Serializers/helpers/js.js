@@ -56,11 +56,8 @@ export type Options = Readonly<{
   // references, instead of being appended as a dependency-map array argument.
   dependencyMapReservedName?: ?string,
   unstable_inlineDependencyMap?: boolean,
-  // Whether the modules were transformed with `unstable_liveBindings`, as
-  // `transformOptions` of their graph has it. Each module is then defined with
-  // its flags after the dependency map: `__d(factory, id, deps, flags)`. In
-  // development the flags are always written, before the verbose name, which
-  // needs this option. Flags of 0 are otherwise left out.
+  // Whether the modules have live bindings, in which case each is defined with
+  // its flags after the dependency map: `__d(factory, id, deps, flags)`.
   unstable_liveBindings?: boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
