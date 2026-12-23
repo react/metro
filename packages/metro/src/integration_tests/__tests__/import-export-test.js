@@ -99,10 +99,14 @@ test.each([
   },
 );
 
-async function build(entry, {dev = false, liveBindings, polyfills = []}) {
+async function build(
+  entry,
+  {dev = false, inlineRequires, liveBindings, polyfills = []},
+) {
   const config = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });
+  const {getTransformOptions} = config.transformer;
   return await Metro.runBuild(
     {
       ...config,
@@ -112,6 +116,19 @@ async function build(entry, {dev = false, liveBindings, polyfills = []}) {
           ...config.serializer.getPolyfills(options),
           ...polyfills,
         ],
+      },
+      transformer: {
+        ...config.transformer,
+        getTransformOptions: async (...args) => {
+          const options = await getTransformOptions(...args);
+          return {
+            ...options,
+            transform: {
+              ...options.transform,
+              ...(inlineRequires != null ? {inlineRequires} : null),
+            },
+          };
+        },
       },
     },
     {
@@ -173,5 +190,29 @@ test.each([[false], [true]])(
     const context = {};
     execBundle(result.code, context);
     expect(context.polyfillLiveBindings).toBe(liveBindings);
+  },
+);
+
+test.each([
+  // With inline requires, a module is evaluated when a name that is
+  // re-exported from it is first read. `export *` is never deferred.
+  [true, ['star'], ['A', 'star', 'a']],
+  // Without, when the module that re-exports from it is.
+  [false, ['b', 'a', 'star'], ['A', 'b', 'a', 'star']],
+])(
+  'evaluates re-exported modules lazily with unstable_liveBindings only under inline requires (inlineRequires: %s)',
+  async (inlineRequires, afterBarrel, afterA) => {
+    const result = await build('import-export-lazy/index.js', {
+      inlineRequires,
+      liveBindings: true,
+    });
+
+    expect(execBundle(result.code).default).toEqual({
+      keys: ['a', 'defaultOfA', 'b', 'star'],
+      afterBarrel,
+      afterA,
+      values: ['default of a', 'B', 'STAR'],
+      afterAll: inlineRequires ? ['star', 'a', 'b'] : ['b', 'a', 'star'],
+    });
   },
 );

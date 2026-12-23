@@ -31,7 +31,12 @@ export type FactoryFn = (
 
 export type InverseDependencyMap = {[key in ModuleID]: Array<ModuleID>};
 
-export type LinkExportsFn = (moduleId: ModuleID, exportTo: ExportsObject, names?: ReadonlyArray<string> | string, importedNames?: ReadonlyArray<string> | string) => void;
+export type LinkExportsFn = (
+  moduleId: ModuleID,
+  exportTo: ExportsObject | ReadonlyArray<string>,
+  names?: ReadonlyArray<string> | ExportsObject | string,
+  importedNames?: ReadonlyArray<string> | string,
+) => void;
 
 export function metroImportAll(moduleId: ModuleID | VerboseModuleNameForDev | number): any | Exports | {[key: string]: any};
 
