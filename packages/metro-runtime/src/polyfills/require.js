@@ -1334,47 +1334,23 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
   // exports to complete them from (null for the loading module's own).
   var pendingExportAll: null | Map<number, Array<null | ExportsObject>> = null;
 
-  // These find an accessor without creating a descriptor for each export, as
-  // `Object.getOwnPropertyDescriptor` does.
+  // These find and define a getter without creating a descriptor for each
+  // export, as `Object.getOwnPropertyDescriptor` and `Object.defineProperty`
+  // do.
   // $FlowFixMe[prop-missing] Annex B
   const lookupGetter = Object.prototype.__lookupGetter__;
   // $FlowFixMe[prop-missing] Annex B
-  const lookupSetter = Object.prototype.__lookupSetter__;
+  const defineGetter = Object.prototype.__defineGetter__;
 
+  // An export that forwards to another module's is a configurable getter, so
+  // that a lazy export, i.e. one whose getter loads that module, can be
+  // redefined once read.
   const forward = (
     exportTo: ExportsObject,
     exported: string,
     get: () => unknown,
   ): void => {
-    // Without a setter, in case this redefines a lazy export.
-    Object.defineProperty(exportTo, exported, {
-      enumerable: true,
-      get,
-      set: undefined,
-    });
-    if (__DEV__) {
-      forwardingGetters.add(get);
-    }
-  };
-
-  const setLazyExport = (): void => {
-    throw new TypeError('Cannot assign to an export of an ES module');
-  };
-
-  // A lazy export is a configurable accessor, so that it can be redefined, and
-  // has `setLazyExport` as its setter, which is how `exportOneFrom` recognizes
-  // one.
-  const defineLazyExport = (
-    exportTo: ExportsObject,
-    exported: string,
-    get: () => unknown,
-  ): void => {
-    Object.defineProperty(exportTo, exported, {
-      configurable: true,
-      enumerable: true,
-      get,
-      set: setLazyExport,
-    });
+    defineGetter.call(exportTo, exported, get);
     if (__DEV__) {
       forwardingGetters.add(get);
     }
@@ -1385,12 +1361,16 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     exported: string,
     load: () => void,
   ): void => {
-    defineLazyExport(exportTo, exported, () => {
+    forward(exportTo, exported, () => {
       load();
       return exportTo[exported];
     });
   };
 
+  const finalExportDescriptor: PropertyDescriptor = {
+    value: undefined,
+    writable: true,
+  };
   // With `isRedefinition`, `exportTo` already defines `exported` as a lazy
   // export.
   const defineFinalExport = (
@@ -1401,7 +1381,8 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
   ): void => {
     if (isRedefinition) {
       // Replaces an accessor, which can't be assigned to.
-      Object.defineProperty(exportTo, exported, {value, writable: true});
+      finalExportDescriptor.value = value;
+      Object.defineProperty(exportTo, exported, finalExportDescriptor);
     } else {
       exportTo[exported] = value;
     }
@@ -1424,16 +1405,20 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       } else {
         forward(exportTo, exported, () => source[imported]);
       }
-    } else if (lookupSetter.call(source, imported) === setLazyExport) {
-      // Reading a lazy export loads the module it's from, so this export is
-      // lazy too. Once read, it's exported as whatever replaced it.
-      defineLazyExport(exportTo, exported, () => {
+    } else {
+      // The getter may be a lazy export, which loads a module when read, so
+      // this export is lazy too. Once read, it's copied if it can no longer
+      // change, and otherwise forwarded.
+      forward(exportTo, exported, () => {
         const value = source[imported];
-        exportOneFrom(exportTo, exported, source, imported, isFinal, true);
+        // eslint-disable-next-line lint/strictly-null
+        if (isFinal && lookupGetter.call(source, imported) === undefined) {
+          defineFinalExport(exportTo, exported, value, true);
+        } else {
+          forward(exportTo, exported, () => source[imported]);
+        }
         return value;
       });
-    } else {
-      forward(exportTo, exported, () => source[imported]);
     }
   };
 
