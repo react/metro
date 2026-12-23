@@ -299,11 +299,9 @@ export default function importExportPlugin({
   }
 
   /**
-   * Has the runtime export from 'm' the `names` given as pairs of the exported
-   * name and the name 'm' exports, or with no `names` all that `export *`
-   * does. The runtime copies an export that can no longer change, and
-   * otherwise forwards to 'm', so that the export always reflects its binding
-   * in 'm'.
+   * Has the runtime re-export `names` ([exported, imported] pairs) from 'm',
+   * or with no `names` all that `export *` does. Exports that can no longer
+   * change are copied, and the rest forward to 'm'.
    */
   function createReexport(
     source: StringLiteral,
@@ -851,19 +849,11 @@ export default function importExportPlugin({
   }
 
   /**
-   * Replaces each use of an imported binding with a read of the imported
-   * module's exports, so that it reflects the exporting module's binding as
-   * it is at that time. Named imports read from the module's exports, and
-   * default imports from `importDefault(m)`, which the module system binds
-   * for live bindings to a function that returns an ES module's exports, and a
-   * CommonJS module's exports as `default`. Each import declaration declares
-   * one variable for its named imports and one for its default import.
-   *
-   * An imported binding that the module exports is re-exported from the
-   * module it's imported from, where the import declaration is. An import
-   * used as a JSX element name where the imported name isn't an identifier is
-   * declared with its value when the import is evaluated, and is not read at
-   * each use, because JSX has no computed member expression.
+   * Replaces each use of an import with a read of the imported module's
+   * exports, or of `importDefault(m)` for a default import, so that it sees the
+   * binding's current value. An import that the module exports is re-exported
+   * from its module instead, and a string-named import used as a JSX element
+   * name is copied, because JSX has no computed member access.
    */
   function lowerImports(
     path: NodePath<Program>,
@@ -1031,15 +1021,11 @@ export default function importExportPlugin({
   }
 
   /**
-   * Exports each binding declared at the top level of the module as soon as
-   * it's defined: function declarations before any import is evaluated, and
-   * other declarations straight after they run. A binding that is ever
-   * reassigned is exported through an accessor instead, as is an `export defer`
-   * declaration, and those are defined before any import is evaluated.
-   *
-   * `export *` must not define a name that the module exports explicitly, so
-   * a module with one first declares the names that aren't yet defined when
-   * it runs.
+   * Exports each top-level binding as soon as it's defined. Function
+   * declarations, and bindings exported through an accessor because they are
+   * reassigned or `export defer`, are exported before any import is evaluated.
+   * With `export *`, explicit exports that aren't defined yet are declared
+   * first, so that `export *` skips them.
    */
   function exportWhereDefined(path: NodePath<Program>, state: State): void {
     const body = path.node.body;
