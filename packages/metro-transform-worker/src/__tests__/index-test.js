@@ -381,7 +381,7 @@ const CACHED_REQUIRES_OPTIONS = {
   customTransformOptions: {unstable_staticHermesOptimizedRequire: true},
   unstable_transformProfile: 'hermes-stable',
 };
-const LIVE_IMPORT_CALL_NAMES = ['_$$_IMPORT_DEFAULT'];
+const LIVE_IMPORT_CALL_NAMES = ['_$$_IMPORT_DEFAULT', '_$$_IMPORT_ALL'];
 
 test.each([
   [

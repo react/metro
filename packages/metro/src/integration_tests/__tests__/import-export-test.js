@@ -240,7 +240,7 @@ test.each([[false], [true]])(
 
 const PADDED_REQUIRE = /\brequire +\(\d+ *\)/g;
 
-test('with unstable_liveBindings, requires default imports of ES modules where requires are cached', async () => {
+test('with unstable_liveBindings, requires default and namespace imports of ES modules where requires are cached', async () => {
   const {code} = await build('import-export-default/index.js', {
     cachedRequires: true,
     dev: false,
@@ -248,16 +248,18 @@ test('with unstable_liveBindings, requires default imports of ES modules where r
     minify: false,
   });
 
-  // The default imports of ./esm and ./cycle-a are rewritten, which leaves
-  // that of ./cjs.
-  expect(code.match(PADDED_REQUIRE)).toHaveLength(2);
+  // The default imports of ./esm and ./cycle-a and the namespace import of
+  // ./esm are rewritten, which leaves those of ./cjs.
+  expect(code.match(PADDED_REQUIRE)).toHaveLength(3);
   expect(code.match(/_\$\$_IMPORT_DEFAULT\(\d+ *\)/g)).toHaveLength(1);
+  expect(code.match(/_\$\$_IMPORT_ALL\(\d+ *\)/g)).toHaveLength(1);
   const {default: result, update} = execBundleWithCachedRequires(code);
   expect(result).toEqual({
     after: 'updated',
     before: 'initial',
     cjs: {default: 'not the default export', name: 'cjs'},
     cycle: 'a',
+    namespaces: {cjs: 'cjs', esm: 'updated'},
   });
   expect(update).toEqual(expect.any(Function));
 });
@@ -267,7 +269,7 @@ test.each([
   ['when minifying', {cachedRequires: true, dev: false, minify: true}],
   ['in development', {cachedRequires: true, dev: true}],
 ])(
-  'with unstable_liveBindings, keeps the helper for default imports %s',
+  'with unstable_liveBindings, keeps the helpers for default and namespace imports %s',
   async (_, buildOptions) => {
     const {code} = await build('import-export-default/index.js', {
       minify: false,
@@ -284,6 +286,7 @@ test.each([
       after: 'updated',
       before: 'initial',
       cycle: 'a',
+      namespaces: {cjs: 'cjs', esm: 'updated'},
     });
   },
 );

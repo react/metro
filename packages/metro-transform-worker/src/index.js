@@ -222,7 +222,8 @@ export type JsOutput = Readonly<{
     unstable_liveImportCallNames?: ReadonlyArray<string>,
     // Under the same options, set for an ES module that may replace its
     // exports after another module has required it. Hermes caches the first
-    // `require`, so a default import of the module must keep `importDefault`.
+    // `require`, so a default or namespace import of the module must keep its
+    // helper.
     unstable_mayReplaceRequiredExports?: true,
     // With `unstable_liveBindings`, set for an ES module whose `__esModule` the
     // module system defines, through its flags (`MODULE_FLAGS`). Unlike
@@ -536,7 +537,10 @@ async function transformJS(
       ({ast, dependencies, dependencyMapName, canRequireInlineableCalls} =
         collectDependencies(ast, opts));
       if (hasCachedRequires && canRequireInlineableCalls) {
-        cachedRequireData.unstable_liveImportCallNames = [importDefault];
+        cachedRequireData.unstable_liveImportCallNames = [
+          importDefault,
+          importAll,
+        ];
       }
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
