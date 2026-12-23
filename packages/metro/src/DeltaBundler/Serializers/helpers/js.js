@@ -42,6 +42,9 @@ export const MODULE_FLAGS = {
   // Bit 2: Every export of the module is a value that it assigns itself, so
   // other modules can copy its exports without looking for accessors.
   EXPORTS_OWN_VALUES: 4,
+  // Bit 3: The module may assign an export again after it has loaded, so
+  // other modules forward to its exports rather than copy them.
+  MAY_REASSIGN_EXPORTS: 8,
 };
 
 export type Options = Readonly<{
@@ -311,13 +314,16 @@ function pushModuleFlags(
 ): void {
   // Only a transform with live bindings marks a module's output.
   const {data} = getJsOutput(module);
-  const flags =
-    data.unstable_isMarkedByModuleSystem === true
-      ? data.unstable_exportsOwnValues === true
-        ? // eslint-disable-next-line no-bitwise
-          MODULE_FLAGS.IS_MARKED_ES_MODULE | MODULE_FLAGS.EXPORTS_OWN_VALUES
-        : MODULE_FLAGS.IS_MARKED_ES_MODULE
-      : 0;
+  let flags = 0;
+  if (data.unstable_isMarkedByModuleSystem === true) {
+    flags = MODULE_FLAGS.IS_MARKED_ES_MODULE;
+    if (data.unstable_exportsOwnValues === true) {
+      flags += MODULE_FLAGS.EXPORTS_OWN_VALUES;
+    }
+    if (data.unstable_mayReassignExports === true) {
+      flags += MODULE_FLAGS.MAY_REASSIGN_EXPORTS;
+    }
+  }
   if (flags === 0 && !(options.dev && options.unstable_liveBindings === true)) {
     return;
   }

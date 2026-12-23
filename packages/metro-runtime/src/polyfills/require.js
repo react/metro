@@ -80,6 +80,8 @@ type ModuleDefinition = {
   //   2: the module system marks the exports as an ES module's.
   //   4: the exports are values that the module assigns itself, which another
   //      module can copy once it has loaded (see `exportFrom`).
+  //   8: the module may assign an export again once it has loaded, so its
+  //      exports are never final.
   flags: number,
   hot?: HotModuleReloadingData,
   importedAll: any,
@@ -669,7 +671,7 @@ function loadModuleImplementation(
       // Strict equality is faster in Hermes.
       // eslint-disable-next-line lint/strictly-null
       if (pendingExportAll !== null) {
-        completeExportAll(pendingExportAll, moduleId, moduleObject.exports);
+        completeExportAll(pendingExportAll, moduleId, module);
       }
     }
 
@@ -1466,7 +1468,7 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
   const exportAllFrom = (
     exportTo: ExportsObject,
     source: Exports,
-    isLoaded: boolean,
+    isFinal: boolean,
     isCopyable: boolean,
   ): void => {
     const keys = Object.keys(source);
@@ -1477,7 +1479,7 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
         if (isCopyable) {
           exportTo[key] = source[key];
         } else {
-          exportOneFrom(exportTo, key, source, key, isLoaded, false);
+          exportOneFrom(exportTo, key, source, key, isFinal, false);
         }
       }
     }
@@ -1516,20 +1518,22 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
   var completeExportAll = (
     pendingByModule: Map<number, Array<null | ExportsObject>>,
     moduleId: number,
-    exports: Exports,
+    module: ModuleDefinition,
   ): void => {
     const pending = pendingByModule.get(moduleId);
     if (pending == null) {
       return;
     }
     pendingByModule.delete(moduleId);
+    const exports = module.publicModule.exports;
+    const isFinal = (module.flags & 8) === 0;
     for (let i = 0; i < pending.length; i += 2) {
       // $FlowFixMe[incompatible-type] Even entries are never null
       const exportTo: ExportsObject = pending[i];
       const source = pending[i + 1] ?? exports;
       // A CommonJS module may have replaced its exports with nothing.
       if (source != null) {
-        exportAllFrom(exportTo, source, true, false);
+        exportAllFrom(exportTo, source, isFinal, false);
       }
     }
     if (pendingByModule.size === 0) {
@@ -1563,10 +1567,13 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     // $FlowFixMe[incompatible-type] `metroRequire` throws for an unknown module
     const module: ModuleDefinition = modules.get(moduleIdReallyIsNumber);
     const isLoaded = !isLoading(moduleIdReallyIsNumber, module);
+    // What a loaded module has exported is final, unless it may assign an
+    // export again.
+    const isFinal = isLoaded && (module.flags & 8) === 0;
 
     // A loaded module still has exports to come while an `export *` of its own
     // is pending.
-    let isComplete = isLoaded;
+    let isComplete = isFinal;
     const pendingByModule = pendingExportAll;
     if (pendingByModule != null) {
       pendingByModule.forEach(pending => {
@@ -1641,9 +1648,8 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
         pending.push(exportTo, null);
       }
     }
-    // What a loaded module has already exported is final, even if it has more
-    // to come.
-    exportAllFrom(exportTo, source, isLoaded, isCopyable);
+    // What has already been exported is final, even with more to come.
+    exportAllFrom(exportTo, source, isFinal, isCopyable);
   };
 
   // Passed to module factories as an eighth argument, to re-export from the
