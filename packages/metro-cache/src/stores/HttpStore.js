@@ -159,7 +159,10 @@ export default class HttpStore<T> {
       maxAttempts: options.maxAttempts ?? 1,
       module: uri.protocol === 'http:' ? http : https,
       params: new URLSearchParams(options.params),
-      path: uri.pathname,
+      // Requests go to `${path}/${key}`. Drop trailing slashes, including the
+      // pathname '/' of an endpoint with no path, so keys aren't requested at
+      // '//<key>'.
+      path: uri.pathname.replace(/\/+$/, ''),
       port: +uri.port,
       retryNetworkErrors: options.retryNetworkErrors ?? false,
       retryStatuses: new Set(options.retryStatuses ?? []),
@@ -280,7 +283,10 @@ export default class HttpStore<T> {
           }
         });
 
-        res.on('error', err => gunzipped.emit('error', err));
+        // The connection can still fail once the response has started.
+        res.on('error', err => {
+          reject(new NetworkError(err.message, err.code));
+        });
       });
 
       req.on('error', err => {
@@ -383,7 +389,7 @@ export default class HttpStore<T> {
         }
 
         res.on('error', err => {
-          reject(err);
+          reject(new NetworkError(err.message, err.code));
         });
 
         res.on('end', () => {

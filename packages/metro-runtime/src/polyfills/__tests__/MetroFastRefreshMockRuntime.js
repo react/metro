@@ -72,19 +72,19 @@ export class Runtime {
    * The instance of React running in this runtime. Conceptually equivalent to
    * require('react').
    */
-  React: ReactModule;
+  React!: ReactModule;
 
   /**
    * Testing Library render bound to this runtime's renderer instance.
    * Conceptually equivalent to require('@testing-library/react/pure').render.
    */
-  render: Render;
+  render!: Render;
 
   /**
    * Testing Library screen bound to this runtime's renderer instance.
    * Conceptually equivalent to require('@testing-library/react/pure').screen.
    */
-  screen: Screen;
+  screen!: Screen;
 
   /**
    * Jest mock functions used as event handlers.
@@ -106,7 +106,7 @@ export class Runtime {
 
   // $FlowFixMe[value-as-type]: react-refresh/runtime is untyped
   #reactRefreshRuntime: ReactRefreshRuntime;
-  #act: Act;
+  #act!: Act;
   #global: RuntimeGlobal = {};
   #globalPrefix: string = '';
 

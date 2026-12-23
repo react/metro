@@ -429,7 +429,7 @@ describe('composeSourceMaps', () => {
 
     /* $FlowFixMe[incompatible-type] Natural Inference rollout. See
      * https://fburl.com/gdoc/y8dn025u */
-    const mergedMap = composeSourceMaps([map1, map2]);
+    const mergedMap = composeSourceMaps([map1, map2] as const);
     expect(mergedMap.x_hermes_function_offsets).toEqual({
       [0]: [20, 25, 36],
       [1]: [47, 220, 300],
