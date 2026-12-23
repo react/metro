@@ -1347,7 +1347,14 @@ class MemoryFs {
     const {drive, entNames} = this._parsePathWithCwd(filePath);
     checkPathLength(entNames, filePath);
     const root = this._getRoot(drive, filePath);
-    const context = {
+    const context: {
+      drive: string,
+      node: ?EntityNode,
+      nodePath: Array<[string, ?EntityNode]>,
+      entNames: Array<string>,
+      symlinkCount: number,
+      keepFinalSymlink: boolean,
+    } = {
       drive,
       node: root,
       nodePath: [['', root]],
@@ -1377,7 +1384,10 @@ class MemoryFs {
       basename: nullthrows(nodePath[nodePath.length - 1][0]),
       dirPath: nodePath
         .slice(0, -1)
-        .map(nodePair => [nodePair[0], nullthrows(nodePair[1])]),
+        .map((nodePair): [string, EntityNode] => [
+          nodePair[0],
+          nullthrows(nodePair[1]),
+        ]),
     };
   }
 

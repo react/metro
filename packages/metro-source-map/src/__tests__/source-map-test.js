@@ -71,7 +71,7 @@ describe('build map from raw mappings', () => {
           [3, 4, 5, 6, 'apples'],
           [7, 8, 9, 10],
           [11, 12, 13, 14, 'pears'],
-        ],
+        ] as Array<MetroSourceMapSegmentTuple>,
         source: 'code1',
         path: 'path1',
         isIgnored: false,
@@ -82,7 +82,7 @@ describe('build map from raw mappings', () => {
         map: [
           [1, 2],
           [3, 4, 15, 16, 'bananas'],
-        ],
+        ] as Array<MetroSourceMapSegmentTuple>,
         source: 'code2',
         path: 'path2',
         isIgnored: true,
@@ -95,7 +95,7 @@ describe('build map from raw mappings', () => {
           [13, 14, 15, 16, 'bananas'],
           [17, 18, 19, 110],
           [21, 112, 113, 114, 'pears'],
-        ],
+        ] as Array<MetroSourceMapSegmentTuple>,
         source: 'code3',
         path: 'path3',
         isIgnored: false,
@@ -142,7 +142,7 @@ describe('build map from raw mappings', () => {
           [3, 4, 5, 6, 'apples'],
           [7, 8, 9, 10],
           [11, 12, 13, 14, 'pears'],
-        ],
+        ] as Array<MetroSourceMapSegmentTuple>,
         source: 'code1',
         path: 'path1',
         isIgnored: false,
@@ -153,7 +153,7 @@ describe('build map from raw mappings', () => {
         map: [
           [1, 2],
           [3, 4, 15, 16, 'bananas'],
-        ],
+        ] as Array<MetroSourceMapSegmentTuple>,
         source: 'code2',
         path: 'path2',
         isIgnored: false,
@@ -166,7 +166,7 @@ describe('build map from raw mappings', () => {
           [13, 14, 15, 16, 'bananas'],
           [17, 18, 19, 110],
           [21, 112, 113, 114, 'pears'],
-        ],
+        ] as Array<MetroSourceMapSegmentTuple>,
         source: 'code3',
         path: 'path3',
         isIgnored: false,
@@ -428,7 +428,7 @@ describe('vlqMapFromTuples', () => {
   });
 
   test('round-trips via toBabelSegments + toSegmentTuple', () => {
-    const tuples = [
+    const tuples: Array<MetroSourceMapSegmentTuple> = [
       [1, 2],
       [3, 4, 5, 6, 'apples'],
       [7, 8, 9, 10],
@@ -439,7 +439,7 @@ describe('vlqMapFromTuples', () => {
   });
 
   test('round-trips multi-line, multi-segment maps', () => {
-    const tuples = [
+    const tuples: Array<MetroSourceMapSegmentTuple> = [
       [1, 0, 1, 0],
       [1, 8, 1, 4, 'foo'],
       [2, 0, 2, 0],
