@@ -14,3 +14,26 @@ export const normalizePathSeparatorsToPosix: (filePath: string) => string =
   path.sep === '/'
     ? filePath => filePath
     : filePath => filePath.replaceAll('\\', '/');
+
+/**
+ * Percent-encode a path for use in a URL pathname. The server splits the
+ * pathname on `/` and decodes each segment.
+ */
+export function encodePathForUrl(filePath: string): string {
+  return filePath
+    .split(path.sep)
+    .map(segment => encodeURIComponent(segment))
+    .join('/');
+}
+
+/**
+ * Whether a path returned by `path.relative(root, filePath)` is inside `root`.
+ */
+export function isPathInsideRoot(relativePath: string): boolean {
+  return (
+    relativePath !== '..' &&
+    !relativePath.startsWith('..' + path.sep) &&
+    // On Windows, the relative path to a file on another drive is absolute.
+    !path.isAbsolute(relativePath)
+  );
+}

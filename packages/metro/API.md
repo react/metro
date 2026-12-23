@@ -349,6 +349,7 @@ export type SerializerOptions = Readonly<{
   getSourceUrl?: null | undefined | ((module: Module) => string);
   unstable_inlineDependencyMap?: boolean | undefined;
   unstable_getAsyncDependencyPath?: ((dependency: ResolvedDependency, options: unknown) => null | undefined | ReadonlyJsonData) | undefined;
+  unstable_getUrlPathname?: ((absolutePath: string) => string) | undefined;
 }>;
 
 export type ServerOptions = Readonly<{

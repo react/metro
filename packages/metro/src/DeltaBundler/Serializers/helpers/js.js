@@ -24,12 +24,11 @@ import {
   getModuleSourcePath,
   isVirtualModulePath,
 } from '../../../lib/modulePath';
-import {normalizePathSeparatorsToPosix} from '../../../lib/pathUtils';
 import {MODULE_ID_PLACEHOLDER} from '../../../lib/reservedString';
+import getFileUrlPathname from './getFileUrlPathname';
 import invariant from 'invariant';
 import * as jscSafeUrl from 'jsc-safe-url';
 import {addParamsToDefineCall} from 'metro-transform-plugins';
-import path from 'node:path';
 
 export type Options = Readonly<{
   createModuleId: (absolutePath: string) => number | string,
@@ -59,6 +58,8 @@ export type Options = Readonly<{
     dependency: ResolvedDependency,
     options: Options,
   ) => ?ReadonlyJsonData,
+  // See `SerializerOptions`.
+  unstable_getUrlPathname?: (absolutePath: string) => string,
   ...
 }>;
 
@@ -159,17 +160,12 @@ function getDefaultAsyncDependencyPath(
     searchParams.set(VIRTUAL_MODULE_URL_PARAM, 'true');
   }
 
-  const bundlePath = path.relative(
-    options.serverRoot,
-    getModuleSourcePath(dependency.absolutePath),
-  );
   return (
-    '/' +
-    // TODO: This is not the proper Metro URL encoding of a file path
-    // Keep the file extension: the server strips only the `.bundle` suffix, so
-    // the chunk resolves to this exact file and not to a sibling found through
-    // `sourceExts` (e.g. `index.js` instead of `index.cjs`).
-    normalizePathSeparatorsToPosix(bundlePath) +
+    getFileUrlPathname(
+      getModuleSourcePath(dependency.absolutePath),
+      options.serverRoot,
+      options.unstable_getUrlPathname,
+    ) +
     '.bundle?' +
     searchParams.toString()
   );

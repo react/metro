@@ -17,11 +17,11 @@ import {
   getModuleSourcePath,
   isVirtualModulePath,
 } from '../../lib/modulePath';
+import getFileUrlPathname from './helpers/getFileUrlPathname';
 import {isJsModule, wrapModule} from './helpers/js';
 import debugModule from 'debug';
 import * as jscSafeUrl from 'jsc-safe-url';
 import {addParamsToDefineCall} from 'metro-transform-plugins';
-import path from 'node:path';
 
 const debug = debugModule('Metro:HMR');
 
@@ -31,6 +31,7 @@ type Options = Readonly<{
   includeAsyncPaths: boolean,
   projectRoot: string,
   serverRoot: string,
+  unstable_getUrlPathname?: (absolutePath: string) => string,
   ...
 }>;
 
@@ -43,22 +44,11 @@ function generateModules(
 
   for (const module of sourceModules) {
     if (isJsModule(module)) {
-      const sourcePath = getModuleSourcePath(module.path);
-      const getPathname = (extension: 'bundle' | 'map') => {
-        return (
-          path
-            .relative(
-              options.serverRoot ?? options.projectRoot,
-              // Keep the file extension, as for async bundle paths, so that the
-              // server resolves the URL to this exact file.
-              sourcePath + '.' + extension,
-            )
-            .split(path.sep)
-            // using this Metro particular convention for encoding file paths as URL paths.
-            .map(segment => encodeURIComponent(segment))
-            .join('/')
-        );
-      };
+      const modulePathname = getFileUrlPathname(
+        getModuleSourcePath(module.path),
+        options.serverRoot ?? options.projectRoot,
+        options.unstable_getUrlPathname,
+      );
 
       const clientUrl = new URL(options.clientUrl);
       clientUrl.searchParams.delete('excludeSource');
@@ -69,10 +59,10 @@ function generateModules(
         clientUrl.searchParams.set(VIRTUAL_MODULE_URL_PARAM, 'true');
       }
 
-      clientUrl.pathname = getPathname('map');
+      clientUrl.pathname = modulePathname + '.map';
       const sourceMappingURL = clientUrl.toString();
 
-      clientUrl.pathname = getPathname('bundle');
+      clientUrl.pathname = modulePathname + '.bundle';
       const sourceURL = jscSafeUrl.toJscSafeUrl(clientUrl.toString());
 
       debug(

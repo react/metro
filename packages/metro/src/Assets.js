@@ -13,7 +13,10 @@ import type {DynamicRoot} from './lib/dynamicRoots';
 import type {AssetPath} from './node-haste/lib/AssetPaths';
 
 import {getImageDimensions} from './lib/imageSize';
-import {normalizePathSeparatorsToPosix} from './lib/pathUtils';
+import {
+  isPathInsideRoot,
+  normalizePathSeparatorsToPosix,
+} from './lib/pathUtils';
 import * as AssetPaths from './node-haste/lib/AssetPaths';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -302,14 +305,6 @@ export function getAssetUrlPath(
   throw new Error(
     `Asset '${assetPath}' is not within projectRoot '${projectRoot}' or any ` +
       `watch folder (${watchFolders.join(', ')})`,
-  );
-}
-
-function isPathInsideRoot(relativePath: string): boolean {
-  return (
-    relativePath !== '..' &&
-    !relativePath.startsWith('..' + path.sep) &&
-    !path.isAbsolute(relativePath)
   );
 }
 

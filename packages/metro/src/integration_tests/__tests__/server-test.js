@@ -153,6 +153,26 @@ describe('Metro development server serves bundles via HTTP', () => {
     );
   });
 
+  test('should serve lazy bundles of modules outside the project root', async () => {
+    const object = await downloadAndExec(
+      '/async-outside-project/index.bundle?platform=ios&dev=true&minify=false&lazy=true',
+    );
+    const chunk: $FlowFixMe = await object.asyncImport;
+    await expect(chunk.asyncImport).resolves.toHaveProperty(
+      'default',
+      'outside_project/dep.js',
+    );
+    const outsideRoot =
+      '/[metro-watchFolders]/1/metro/src/integration_tests/outside_project';
+    expect(bundlesDownloaded).toEqual(
+      new Set([
+        '/async-outside-project/index.bundle?platform=ios&dev=true&minify=false&lazy=true',
+        `${outsideRoot}/chunk.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false`,
+        `${outsideRoot}/dep.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false`,
+      ]),
+    );
+  });
+
   test('should serve non-lazy bundles by default', async () => {
     const object = await downloadAndExec(
       '/import-export/index.bundle?platform=ios&dev=true&minify=false',

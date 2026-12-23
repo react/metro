@@ -18,46 +18,15 @@ export default function processModules(
   modules: ReadonlyArray<Module<>>,
   {
     filter = () => true,
-    createModuleId,
-    dev,
-    includeAsyncPaths,
-    platform,
-    projectRoot,
-    serverRoot,
-    sourceUrl,
-    dependencyMapReservedName,
-    unstable_inlineDependencyMap,
-    unstable_getAsyncDependencyPath,
+    ...wrapModuleOptions
   }: Readonly<{
+    ...WrapModuleOptions,
     filter?: (module: Module<>) => boolean,
-    createModuleId: (absolutePath: string) => number,
-    dev: boolean,
-    includeAsyncPaths: boolean,
-    platform: ?string,
-    projectRoot: string,
-    serverRoot: string,
-    sourceUrl: ?string,
-    dependencyMapReservedName?: ?string,
-    unstable_inlineDependencyMap?: boolean,
-    unstable_getAsyncDependencyPath?: WrapModuleOptions['unstable_getAsyncDependencyPath'],
+    ...
   }>,
 ): ReadonlyArray<[Module<>, string]> {
   return [...modules]
     .filter(isJsModule)
     .filter(filter)
-    .map((module: Module<>) => [
-      module,
-      wrapModule(module, {
-        createModuleId,
-        dev,
-        includeAsyncPaths,
-        platform,
-        projectRoot,
-        serverRoot,
-        sourceUrl,
-        dependencyMapReservedName,
-        unstable_inlineDependencyMap,
-        unstable_getAsyncDependencyPath,
-      }),
-    ]);
+    .map((module: Module<>) => [module, wrapModule(module, wrapModuleOptions)]);
 }
