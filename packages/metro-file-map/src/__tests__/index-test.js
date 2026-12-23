@@ -2363,6 +2363,32 @@ describe('FileMap', () => {
     );
 
     fm_it(
+      'removes a symlink replaced by a directory',
+      async ({fileMap}) => {
+        const {fileSystem} = await fileMap.build();
+        const fruitsRoot = p('/project/fruits');
+        const linkPath = path.join(fruitsRoot, 'LinkToStrawberry.js');
+        expect(fileSystem.linkStats(linkPath)?.fileType).toBe('l');
+        mockEmitters[fruitsRoot].emitFileEvent({
+          event: 'touch',
+          relativePath: 'LinkToStrawberry.js',
+          metadata: MOCK_CHANGE_FOLDER,
+        });
+        const {changes} = await waitForItToChange(fileMap);
+        expectChanges(changes, {
+          removedFiles: [
+            [
+              path.join('fruits', 'LinkToStrawberry.js'),
+              {isSymlink: true, modifiedTime: 32},
+            ],
+          ],
+        });
+        expect(fileSystem.linkStats(linkPath)).toBeNull();
+      },
+      {config: {enableSymlinks: true}},
+    );
+
+    fm_it(
       'emits a change even if a file in node_modules has changed',
       async ({fileMap}) => {
         const {fileSystem} = await fileMap.build();
