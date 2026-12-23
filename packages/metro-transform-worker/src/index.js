@@ -215,6 +215,12 @@ export type JsOutput = Readonly<{
     // whether the runtime interop helpers treat it as an ES module. Unset when
     // that can't be determined statically.
     isESModule?: boolean,
+    // With `unstable_liveBindings`, set for an ES module that doesn't define
+    // `__esModule` on its exports, because the module system does so before
+    // the module runs. The serializer passes this on in the module's flags
+    // (see `MODULE_FLAGS`). Unlike `isESModule`, it is also set for a module
+    // that replaces `module.exports`.
+    unstable_isMarkedByModuleSystem?: true,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
@@ -352,6 +358,11 @@ async function transformJS(
   // fold requires and perform constant folding (if in dev).
   const plugins: Array<PluginEntry> = [];
 
+  // With live bindings, the module system marks the exports of an ES module,
+  // so the module doesn't define `__esModule` itself.
+  const moduleSystemMarksESModule =
+    liveBindings && config.unstable_disableModuleWrapping !== true;
+  const importExportOut = {isESModule: false};
   if (options.experimentalImportSupport === true) {
     plugins.push([
       metroTransformPlugins.importExportPlugin,
@@ -359,6 +370,8 @@ async function transformJS(
         importAll,
         importDefault,
         linkExports: liveBindings ? linkExports : undefined,
+        moduleSystemMarksESModule,
+        out: importExportOut,
         resolve: false,
       } as ImportExportPluginOptions,
     ]);
@@ -441,6 +454,10 @@ async function transformJS(
   let dependencyMapName = '';
   let dependencies;
   let isESModule: ?boolean;
+  const isMarkedByModuleSystem =
+    moduleSystemMarksESModule && importExportOut.isESModule;
+  const markedByModuleSystemData: {unstable_isMarkedByModuleSystem?: true} =
+    isMarkedByModuleSystem ? {unstable_isMarkedByModuleSystem: true} : {};
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the
@@ -479,7 +496,7 @@ async function transformJS(
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
       // be ruled out.
-      if (definesESModuleInterop(ast)) {
+      if (definesESModuleInterop(ast, {isMarkedByModuleSystem})) {
         isESModule = true;
       } else if (dependencies.length === 0 && !canDefineESModuleInterop(ast)) {
         isESModule = false;
@@ -589,6 +606,7 @@ async function transformJS(
         map,
         // $FlowFixMe[exponential-spread] two optional properties are only four cases
         ...(isESModule != null ? {isESModule} : null),
+        ...markedByModuleSystemData,
         ...(moduleIRAnalysis != null
           ? {unstable_moduleIRAnalysis: moduleIRAnalysis}
           : null),
