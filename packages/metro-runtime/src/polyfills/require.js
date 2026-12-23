@@ -1422,6 +1422,46 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     }
   };
 
+  // The exports object that getters were last linked to, and about how many,
+  // counted until there are more than 64, which is when Hermes switches an
+  // object to dictionary mode itself. A module links its re-exports one after
+  // another as it starts, and another module's in between restart the count.
+  let lastLinkedTo: null | ExportsObject = null;
+  let linkedCount = 0;
+  const MAX_FAST_LINKED = 64;
+  const placeholderGetter = (): void => {};
+
+  // Counts the getters just linked to `exportTo` for `names`. V8 redefines an
+  // accessor as a data property, as a lazy export is once read, in time that
+  // grows with the object's number of properties, unless the object is in
+  // dictionary mode. Past the limit, this replaces one of the object's getters
+  // with another and back, which switches it for good.
+  const countLinked = (
+    exportTo: ExportsObject,
+    names: ReadonlyArray<string>,
+  ): void => {
+    if (exportTo !== lastLinkedTo) {
+      lastLinkedTo = exportTo;
+      linkedCount = 0;
+    }
+    if (linkedCount > MAX_FAST_LINKED) {
+      return;
+    }
+    linkedCount += names.length;
+    if (linkedCount <= MAX_FAST_LINKED) {
+      return;
+    }
+    for (let i = 0; i < names.length; i++) {
+      const get = lookupGetter.call(exportTo, names[i]);
+      // eslint-disable-next-line lint/strictly-null
+      if (get !== undefined) {
+        defineGetter.call(exportTo, names[i], placeholderGetter);
+        defineGetter.call(exportTo, names[i], get);
+        return;
+      }
+    }
+  };
+
   // With `isCopyable`, every export of `source` is a value to copy.
   const exportAllFrom = (
     exportTo: ExportsObject,
@@ -1440,6 +1480,9 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
           exportOneFrom(exportTo, key, source, key, isLoaded, false);
         }
       }
+    }
+    if (!isCopyable) {
+      countLinked(exportTo, keys);
     }
   };
 
@@ -1649,6 +1692,7 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       for (let i = 0; i < lazyNames.length; i++) {
         defineLazyExportOf(lazyExportTo, lazyNames[i], load);
       }
+      countLinked(lazyExportTo, lazyNames);
     } else {
       exportFrom(moduleIdReallyIsNumber, exportTo, names, importedNames, false);
     }
