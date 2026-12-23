@@ -77,6 +77,26 @@ test('wraps a module correctly with global prefix', () => {
   );
 });
 
+test('wraps a module with an eighth parameter for live bindings', () => {
+  const {ast} = JsFileWrapping.wrapModule(
+    astFromCode(`
+      _$$_LINK_EXPORTS('a', exports);
+    `),
+    '_$$_IMPORT_DEFAULT',
+    '_$$_IMPORT_ALL',
+    '_dependencyMapName',
+    defaultGlobalPrefix,
+    {linkExportsName: '_$$_LINK_EXPORTS'},
+  );
+
+  expect(codeFromAst(ast)).toEqual(
+    comparableCode(`
+      __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMapName, _$$_LINK_EXPORTS) {
+        _$$_LINK_EXPORTS('a', exports);
+      });`),
+  );
+});
+
 test('wraps a polyfill correctly', () => {
   const ast = astFromCode(`
     if (something) {

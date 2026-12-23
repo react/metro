@@ -12,7 +12,8 @@
 
 // Evaluated while a.js is still being evaluated.
 import D, {A} from './a';
+import {A as StarA, ReexportedA, ReexportedD} from './barrel';
 
 export function readA(): Array<string> {
-  return [A, D];
+  return [A, D, ReexportedA, ReexportedD, StarA];
 }

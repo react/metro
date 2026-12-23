@@ -16,6 +16,8 @@ export type DependencyMap = Readonly<
 
 export type Exports = any;
 
+export type ExportsObject = {[key: string]: unknown};
+
 export type FactoryFn = (
   global: any,
   require: RequireFn,
@@ -24,9 +26,12 @@ export type FactoryFn = (
   moduleObject: {exports: {}},
   exports: {},
   dependencyMap: null | undefined | DependencyMap,
+  linkExports?: LinkExportsFn,
 ) => void;
 
 export type InverseDependencyMap = {[key in ModuleID]: Array<ModuleID>};
+
+export type LinkExportsFn = (moduleId: ModuleID, exportTo: ExportsObject, names?: ReadonlyArray<string> | string, importedNames?: ReadonlyArray<string> | string) => void;
 
 export function metroImportAll(moduleId: ModuleID | VerboseModuleNameForDev | number): any | Exports | {[key: string]: any};
 

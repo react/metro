@@ -94,6 +94,7 @@ export type State = {
   dynamicRequires: DynamicRequiresBehavior,
   dependencyMapIdentifier: ?Identifier,
   keepRequireNames: boolean,
+  linkExports: ?string,
   allowOptionalDependencies: AllowOptionalDependencies,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
   unstable_allowRequireContext: boolean,
@@ -106,6 +107,11 @@ export type Options = Readonly<{
   dynamicRequires: DynamicRequiresBehavior,
   inlineableCalls: ReadonlyArray<string>,
   keepRequireNames: boolean,
+  /**
+   * The name of the function that a module calls to re-export from a
+   * dependency with live bindings, e.g. `linkExports('m', exports, ['a'])`.
+   */
+  linkExports?: ?string,
   allowOptionalDependencies: AllowOptionalDependencies,
   dependencyTransformer?: DependencyTransformer,
   /** Enable `require.context` statements which can be used to import multiple files in a directory. */
@@ -169,6 +175,7 @@ export default function collectDependencies(
     dependencyMapIdentifier: null,
     dynamicRequires: options.dynamicRequires,
     keepRequireNames: options.keepRequireNames,
+    linkExports: options.linkExports,
     allowOptionalDependencies: options.allowOptionalDependencies,
     unstable_allowRequireContext: options.unstable_allowRequireContext,
     unstable_isESMImportAtSource: options.unstable_isESMImportAtSource ?? null,
@@ -306,6 +313,9 @@ export default function collectDependencies(
       }
 
       state.dependencyCalls = new Set(['require', ...options.inlineableCalls]);
+      if (options.linkExports != null) {
+        state.dependencyCalls.add(options.linkExports);
+      }
     },
   };
 
@@ -557,6 +567,13 @@ function processRequireCall(
   path: NodePath<CallExpression>,
   state: State,
 ): void {
+  // A re-export with live bindings takes arguments after the module name,
+  // e.g. `linkExports('m', exports, ['a'], ['b'])`.
+  const {callee} = path.node;
+  const linkExportsArguments =
+    callee.type === 'Identifier' && callee.name === state.linkExports
+      ? path.node.arguments.splice(1)
+      : [];
   const name = getModuleNameFromCallArgs(path);
 
   const transformer = state.dependencyTransformer;
@@ -594,6 +611,10 @@ function processRequireCall(
   );
 
   transformer.transformSyncRequire(path, dep, state);
+  if (linkExportsArguments.length > 0) {
+    // After the module ID, and before the debug name in development.
+    path.node.arguments.splice(1, 0, ...linkExportsArguments);
+  }
 }
 
 function getNearestLocFromPath(path: NodePath<>): ?ReadonlySourceLocation {

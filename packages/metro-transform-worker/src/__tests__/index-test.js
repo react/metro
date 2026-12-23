@@ -372,6 +372,66 @@ test('inlines live imports with inline requires', async () => {
   );
 });
 
+test.each([
+  [
+    'dev',
+    {dev: true},
+    [
+      '__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap, _$$_LINK_EXPORTS) {',
+      '  "use strict";',
+      '',
+      "  Object.defineProperty(exports, '__esModule', {",
+      '    value: true',
+      '  });',
+      '  exports.D = exports.a = void 0;',
+      '  _$$_LINK_EXPORTS(_dependencyMap[0], exports, ["a", "D"], ["a", "default"], "./m");',
+      '  _$$_LINK_EXPORTS(_dependencyMap[1], exports, "./n");',
+      '});',
+    ],
+  ],
+  [
+    'minified',
+    {dev: false, minify: true},
+    [
+      '__d(function (g, r, i, a, m, e, d, l) {',
+      '  "use strict";',
+      '',
+      "  Object.defineProperty(e, '__esModule', {",
+      '    value: true',
+      '  });',
+      '  e.D = e.a = void 0;',
+      '  l(d[0], e, ["a", "D"], ["a", "default"]);',
+      '  l(d[1], e);',
+      '});',
+    ],
+  ],
+])(
+  'passes live re-exports to an eighth factory parameter (%s)',
+  async (_, options, expected) => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      'local/file.js',
+      Buffer.from(
+        'export {a, default as D} from "./m";\nexport * from "./n";',
+        'utf8',
+      ),
+      {
+        ...baseTransformOptions,
+        ...options,
+        experimentalImportSupport: true,
+        unstable_liveBindings: true,
+      },
+    );
+
+    expect(result.output[0].data.code).toBe(expected.join('\n'));
+    expect(result.dependencies.map(dependency => dependency.name)).toEqual([
+      './m',
+      './n',
+    ]);
+  },
+);
+
 test('tells module IR analyzers about unstable_liveBindings', async () => {
   jest.mock(
     'live-bindings-analyzer',
