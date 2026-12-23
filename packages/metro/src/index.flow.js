@@ -246,6 +246,7 @@ export const createConnectMiddleware = async function (
 ): Promise<MetroMiddleWare> {
   const metroServer = await runMetro(config, options);
   config.server.unstable_onServerCreated(metroServer);
+  void metroServer.prebundle();
 
   let enhancedMiddleware: Middleware = metroServer.processRequest;
 

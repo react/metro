@@ -17,7 +17,7 @@ import type {
   ReadOnlyGraph,
   TransformResultDependency,
 } from '../../DeltaBundler/types';
-import type {InputConfigT} from 'metro-config';
+import type {ConfigT, InputConfigT} from 'metro-config';
 
 import ResourceNotFoundError from '../../IncrementalBundler/ResourceNotFoundError';
 import CountingSet from '../../lib/CountingSet';
@@ -1243,6 +1243,363 @@ describe('processRequest', () => {
       await expect(
         makeRequest('/[metro-project]/foo.js?virtual=true'),
       ).rejects.toBeUndefined();
+    });
+  });
+
+  describe('prebundle', () => {
+    let reporter;
+    let IncrementalBundler;
+
+    beforeEach(() => {
+      jest.useRealTimers();
+      reporter = {update: jest.fn()};
+      IncrementalBundler = require('../../IncrementalBundler').default;
+    });
+
+    const createServer = (
+      unstable_prebundle: ConfigT['server']['unstable_prebundle'],
+      overrides: InputConfigT = {},
+    ) => {
+      server = new Server(
+        mergeConfig(config, {
+          ...overrides,
+          reporter,
+          server: {unstable_prebundle},
+        }),
+      );
+    };
+
+    const waitUntil = async (condition: () => boolean) => {
+      while (!condition()) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    };
+
+    const reportedEvents = (type: string) =>
+      reporter.update.mock.calls
+        .map(([event]) => event)
+        .filter(event => event.type === type);
+
+    // The next graph build waits for the returned function to be called.
+    const holdNextBuild = (): (() => void) => {
+      const defaultBuildGraph = nullthrows(buildGraph.getMockImplementation());
+      let release: () => void = () => {};
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      buildGraph.mockImplementationOnce(async (entryPoints, options) => {
+        await released;
+        await options.transformFn(p('/root/foo.js'), null);
+        return defaultBuildGraph(entryPoints, options);
+      });
+      return release;
+    };
+
+    test('builds each bundle, which requests then reuse', async () => {
+      const initSpy = jest.spyOn(
+        IncrementalBundler.prototype,
+        'initializeGraph',
+      );
+      const updateSpy = jest.spyOn(IncrementalBundler.prototype, 'updateGraph');
+
+      createServer([
+        '/mybundle.bundle?platform=ios',
+        '/mybundle.bundle?platform=android',
+      ]);
+      await server.prebundle();
+      expect(initSpy).toHaveBeenCalledTimes(2);
+      expect(reportedEvents('bundle_build_started')).toEqual([
+        expect.objectContaining({buildID: '1', isPrebundle: true}),
+        expect.objectContaining({buildID: '2', isPrebundle: true}),
+      ]);
+      expect(reportedEvents('bundle_build_done')).toEqual([
+        expect.objectContaining({buildID: '1'}),
+        expect.objectContaining({buildID: '2'}),
+      ]);
+
+      const response = await makeRequest('/mybundle.bundle?platform=ios');
+      expect(response.statusCode).toBe(200);
+      expect(initSpy).toHaveBeenCalledTimes(2);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('pauses while another bundle is requested', async () => {
+      const initSpy = jest.spyOn(
+        IncrementalBundler.prototype,
+        'initializeGraph',
+      );
+      const transform = jest.fn();
+      getTransformFn.mockReturnValue(transform);
+      const releasePrebundle = holdNextBuild();
+      const releaseRequest = holdNextBuild();
+
+      createServer([
+        '/mybundle.bundle?platform=ios',
+        '/mybundle.bundle?platform=web',
+      ]);
+      const prebundling = server.prebundle();
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+
+      const request = makeRequest('/mybundle.bundle?platform=android');
+      await waitUntil(() => reportedEvents('prebundle_paused').length === 1);
+      expect(reportedEvents('prebundle_paused')).toEqual([
+        expect.objectContaining({buildID: '1'}),
+      ]);
+
+      releasePrebundle();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(transform).not.toHaveBeenCalled();
+      expect(reportedEvents('bundle_build_done')).toEqual([]);
+
+      releaseRequest();
+      expect((await request).statusCode).toBe(200);
+      await prebundling;
+
+      expect(transform).toHaveBeenCalledTimes(2);
+      expect(reportedEvents('prebundle_resumed')).toEqual([
+        expect.objectContaining({buildID: '1'}),
+      ]);
+      expect(reportedEvents('bundle_build_done')).toEqual([
+        expect.objectContaining({buildID: '2'}),
+        expect.objectContaining({buildID: '1'}),
+        expect.objectContaining({buildID: '3'}),
+      ]);
+      expect(initSpy).toHaveBeenCalledTimes(3);
+    });
+
+    test('hands its build to a request for the same bundle', async () => {
+      const initSpy = jest.spyOn(
+        IncrementalBundler.prototype,
+        'initializeGraph',
+      );
+      const release = holdNextBuild();
+
+      createServer([
+        '/mybundle.bundle?platform=ios',
+        '/mybundle.bundle?platform=web',
+      ]);
+      const prebundling = server.prebundle();
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+      const {onProgress} = buildGraph.mock.calls[0][1];
+      onProgress(1, 3);
+
+      const request = makeRequest('/mybundle.bundle?platform=ios');
+      await waitUntil(() => reportedEvents('prebundle_upgraded').length === 1);
+      expect(reportedEvents('prebundle_upgraded')).toEqual([
+        expect.objectContaining({buildID: '1', requestBuildID: '2'}),
+      ]);
+      onProgress(2, 3);
+      release();
+
+      expect((await request).statusCode).toBe(200);
+      await prebundling;
+      expect(initSpy).toHaveBeenCalledTimes(2);
+      expect(reportedEvents('bundle_transform_progressed')).toEqual([
+        expect.objectContaining({buildID: '1', transformedFileCount: 1}),
+        expect.objectContaining({buildID: '2', transformedFileCount: 1}),
+        expect.objectContaining({buildID: '2', transformedFileCount: 2}),
+      ]);
+      expect(reportedEvents('bundle_build_done')).toEqual([
+        expect.objectContaining({buildID: '2'}),
+        expect.objectContaining({buildID: '3'}),
+      ]);
+      expect(reportedEvents('prebundling_done')).toHaveLength(1);
+    });
+
+    test('builds the bundles a function returns', async () => {
+      createServer(async () => ['/mybundle.bundle?platform=ios']);
+      await server.prebundle();
+      expect(reportedEvents('bundle_build_done')).toEqual([
+        expect.objectContaining({buildID: '1'}),
+      ]);
+      expect(reportedEvents('prebundling_done')).toHaveLength(1);
+    });
+
+    test('reports a function that fails', async () => {
+      const error = new Error('Failed');
+      createServer(async () => {
+        throw error;
+      });
+      await server.prebundle();
+      expect(reportedEvents('bundling_error')).toEqual([
+        {error, type: 'bundling_error'},
+      ]);
+      expect(reportedEvents('prebundling_done')).toHaveLength(1);
+    });
+
+    test('reports a function that returns no list', async () => {
+      // $FlowExpectedError[incompatible-type] An untyped config can do this.
+      createServer(async () => {});
+      await server.prebundle();
+      expect(reportedEvents('bundling_error')).toEqual([
+        {error: expect.any(TypeError), type: 'bundling_error'},
+      ]);
+      expect(reportedEvents('prebundling_done')).toHaveLength(1);
+    });
+
+    test('reports being done after a bundle fails', async () => {
+      buildGraph.mockRejectedValueOnce(new Error('Failed'));
+      createServer([
+        '/mybundle.bundle?platform=ios',
+        '/mybundle.bundle?platform=android',
+      ]);
+      await server.prebundle();
+      expect(reportedEvents('bundle_build_failed')).toEqual([
+        expect.objectContaining({buildID: '1'}),
+      ]);
+      expect(reportedEvents('bundle_build_done')).toEqual([
+        expect.objectContaining({buildID: '2'}),
+      ]);
+      expect(reportedEvents('prebundling_done')).toHaveLength(1);
+    });
+
+    test('leaves its bundle to a request that starts before it resolves the entry', async () => {
+      const initSpy = jest.spyOn(
+        IncrementalBundler.prototype,
+        'initializeGraph',
+      );
+      createServer(['/mybundle.bundle?platform=ios']);
+      // $FlowFixMe[prop-missing] Private.
+      const resolveRelativePath = server._resolveRelativePath.bind(server);
+      const entryRequested = Promise.withResolvers<void>();
+      jest
+        .spyOn(server, '_resolveRelativePath')
+        .mockImplementationOnce(async (...args) => {
+          await entryRequested.promise;
+          return resolveRelativePath(...args);
+        });
+      const release = holdNextBuild();
+
+      const prebundling = server.prebundle();
+      await new Promise(resolve => setImmediate(resolve));
+      const request = makeRequest('/mybundle.bundle?platform=ios');
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+      entryRequested.resolve();
+      await prebundling;
+      expect(reportedEvents('prebundling_done')).toHaveLength(1);
+
+      release();
+      expect((await request).statusCode).toBe(200);
+      expect(initSpy).toHaveBeenCalledTimes(1);
+      expect(reportedEvents('bundle_build_started')).toHaveLength(1);
+    });
+
+    test('stops counting as a prefetch once a request takes it over', async () => {
+      const annotations: Array<{bool?: {[name: string]: boolean}, ...}> = [];
+      const perfLogger = {
+        start: jest.fn(),
+        point: jest.fn(),
+        annotate: jest.fn(annotation => annotations.push(annotation)),
+        subSpan: jest.fn(),
+        end: jest.fn(),
+      };
+      const release = holdNextBuild();
+
+      createServer(['/mybundle.bundle?platform=ios'], {
+        unstable_perfLoggerFactory: () => perfLogger,
+      });
+      const prebundling = server.prebundle();
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+      const upgradingRequest = makeRequest('/mybundle.bundle?platform=ios');
+      await waitUntil(() => reportedEvents('prebundle_upgraded').length === 1);
+
+      expect(
+        (await makeRequest('/mybundle.bundle?platform=android')).statusCode,
+      ).toBe(200);
+      expect(annotations).toContainEqual({
+        bool: expect.objectContaining({had_competing_prefetch: false}),
+      });
+
+      release();
+      expect((await upgradingRequest).statusCode).toBe(200);
+      await prebundling;
+      expect(annotations).toContainEqual({
+        bool: expect.objectContaining({upgraded_prebundle: true}),
+      });
+    });
+
+    test("doesn't count a prebundle a request paused as competing", async () => {
+      const annotations: Array<{bool?: {[name: string]: boolean}, ...}> = [];
+      const perfLogger = {
+        start: jest.fn(),
+        point: jest.fn(),
+        annotate: jest.fn(annotation => annotations.push(annotation)),
+        subSpan: jest.fn(),
+        end: jest.fn(),
+      };
+      const release = holdNextBuild();
+
+      createServer(['/mybundle.bundle?platform=ios'], {
+        unstable_perfLoggerFactory: () => perfLogger,
+      });
+      const prebundling = server.prebundle();
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+      expect(
+        (await makeRequest('/mybundle.bundle?platform=android')).statusCode,
+      ).toBe(200);
+      expect(annotations).toContainEqual({
+        bool: expect.objectContaining({
+          had_competing_prefetch: false,
+          paused_prebundle: true,
+        }),
+      });
+
+      release();
+      await prebundling;
+    });
+
+    test('releases a pause that starts after its last transform', async () => {
+      const defaultBuildGraph = nullthrows(buildGraph.getMockImplementation());
+      let releasePrebundle: () => void = () => {};
+      const prebundleReleased = new Promise<void>(resolve => {
+        releasePrebundle = resolve;
+      });
+      buildGraph.mockImplementationOnce(async (entryPoints, options) => {
+        await options.transformFn(p('/root/foo.js'), null);
+        await prebundleReleased;
+        return defaultBuildGraph(entryPoints, options);
+      });
+      const releaseRequest = holdNextBuild();
+
+      createServer(['/mybundle.bundle?platform=ios']);
+      const prebundling = server.prebundle();
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+      const request = makeRequest('/mybundle.bundle?platform=android');
+      await waitUntil(() => reportedEvents('prebundle_paused').length === 1);
+      releasePrebundle();
+      await prebundling;
+
+      // Later graph updates use this transform.
+      const {transformFn} = buildGraph.mock.calls[0][1];
+      await Promise.race([
+        transformFn(p('/root/foo.js'), null),
+        new Promise((resolve, reject) => {
+          setTimeout(() => reject(new Error('The transform is paused')), 1000);
+        }),
+      ]);
+
+      releaseRequest();
+      expect((await request).statusCode).toBe(200);
+    });
+
+    test('starts each prebundle once no bundle request is in progress', async () => {
+      createServer(['/mybundle.bundle?platform=ios']);
+      const release = holdNextBuild();
+      const request = makeRequest('/mybundle.bundle?platform=android');
+      await waitUntil(() => buildGraph.mock.calls.length === 1);
+
+      const prebundling = server.prebundle();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(buildGraph).toHaveBeenCalledTimes(1);
+
+      release();
+      expect((await request).statusCode).toBe(200);
+      await prebundling;
+      expect(buildGraph).toHaveBeenCalledTimes(2);
+      expect(reportedEvents('bundle_build_started')).toEqual([
+        expect.objectContaining({buildID: '1'}),
+        expect.objectContaining({buildID: '2', isPrebundle: true}),
+      ]);
     });
   });
 

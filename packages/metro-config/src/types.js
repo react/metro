@@ -209,6 +209,9 @@ type ServerConfigT = {
   // Called with Metro's server instance before the HTTP server listens.
   // `runServer`'s `unstable_onServerCreated` option is called after it.
   unstable_onServerCreated: (metroServer: MetroServer) => void,
+  // URLs of bundles to build when the server starts, before they are requested.
+  unstable_prebundle:
+    ReadonlyArray<string> | (() => Promise<ReadonlyArray<string>>),
   // Runs before Metro endpoints, which only receive a request if these
   // handlers call `next()`.
   // `runServer`'s `unstable_priorityMiddleware` option runs before these

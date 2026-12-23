@@ -931,6 +931,19 @@ Type: `(MetroServer) => void`
 
 Called with Metro's server instance when [`runServer`](./API.md#async-runserverconfig-options) or [`createConnectMiddleware`](./API.md#createconnectmiddlewareconfig-options) creates it, after the bundler is ready when `waitForBundler` is set, and before `runServer` starts the HTTP server. `runServer`'s own `unstable_onServerCreated` option is called after this one.
 
+#### `unstable_prebundle` <div class="label experimental">Experimental</div>
+
+Type: `Array<string> | () => Promise<Array<string>>`
+
+Bundles to build when the server starts, so that the first request for one of them doesn't wait for a build, or a function that returns them. Metro doesn't wait for the function before it serves requests. Each bundle is a request URL relative to the server root, e.g. `'/index.bundle?platform=ios&dev=true'`, and is rewritten by [`rewriteRequestUrl`](#rewriterequesturl) like a request. Defaults to `[]`.
+
+Metro builds the bundles' [dependency graphs](./Concepts.md#dependency-graph) one at a time, and bundle requests come first:
+
+- A request for the bundle being prebundled takes over its build and reports its progress.
+- A request for any other bundle pauses the prebundle, which transforms no more modules until no bundle request is in progress, and then resumes.
+
+The terminal shows a prebundle as `PREBUNDLE`, with `PAUSED` next to it while it is paused. A bundle that fails to build is reported and skipped.
+
 #### `rewriteRequestUrl`
 
 Type: `string => string`
