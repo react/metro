@@ -48,7 +48,10 @@ export type Options = Readonly<{
   // says whether to define it with that flag.
   moduleSystemMarksESModule?: boolean,
   resolve: boolean,
-  out?: {isESModule: boolean, ...},
+  // With live bindings, `out.exportsOwnValues` says whether every export of an
+  // ES module is a value that the module assigns to its exports itself, so
+  // that none is an accessor or a re-export.
+  out?: {isESModule: boolean, exportsOwnValues?: boolean, ...},
 }>;
 
 type State = {
@@ -65,6 +68,9 @@ type State = {
   // with live bindings.
   reexported: Array<string>,
   deferredExports: Array<Statement>,
+  // Whether the source refers to the module's `exports` or `module` itself,
+  // e.g. to define an accessor.
+  usesModuleObjects: boolean,
   importDefault: Node,
   importAll: Node,
   opts: Options,
@@ -740,6 +746,8 @@ export default function importExportPlugin({
           state.imports = [];
           state.reexported = [];
           state.deferredExports = [];
+          state.usesModuleObjects =
+            path.scope.hasGlobal('exports') || path.scope.hasGlobal('module');
           state.importAll = t.identifier(state.opts.importAll);
           state.importDefault = t.identifier(state.opts.importDefault);
 
@@ -814,9 +822,16 @@ export default function importExportPlugin({
             }
             if (state.opts.out) {
               state.opts.out.isESModule = true;
+              state.opts.out.exportsOwnValues =
+                linkExports != null &&
+                state.exportAll.length === 0 &&
+                state.reexported.length === 0 &&
+                state.deferredExports.length === 0 &&
+                !state.usesModuleObjects;
             }
           } else if (state.opts.out) {
             state.opts.out.isESModule = false;
+            state.opts.out.exportsOwnValues = false;
           }
         },
       },

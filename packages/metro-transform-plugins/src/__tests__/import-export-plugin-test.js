@@ -959,6 +959,30 @@ describe('with live bindings', () => {
     },
   );
 
+  test.each([
+    ['export const a = 1; export default function f() {}', true],
+    ['import {b} from "foo"; export const a = b;', true],
+    ['import "foo"; a();', false],
+    ['export * from "foo";', false],
+    ['export {b} from "foo";', false],
+    ['import {b} from "foo"; export {b};', false],
+    ['export let a = 1; a = 2;', false],
+    ['export const a = 1; exports.b = 2;', false],
+    ['export const a = 1; module.exports.b = 2;', false],
+    ['const exports = {}; export const a = exports;', true],
+  ])(
+    'says whether the module only exports values that it assigns itself (%s)',
+    (code, exportsOwnValues) => {
+      const out = {isESModule: false, exportsOwnValues: !exportsOwnValues};
+      transformToAst([importExportPlugin], code, {
+        ...liveOpts,
+        moduleSystemMarksESModule: true,
+        out,
+      });
+      expect(out.exportsOwnValues).toBe(exportsOwnValues);
+    },
+  );
+
   test('reads imports at each use', () => {
     const code = `
       import D, {a, b as c, 'd-e' as de, default as D2} from 'foo';
