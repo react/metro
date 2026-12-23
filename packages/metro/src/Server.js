@@ -46,16 +46,15 @@ import type {CustomTransformOptions} from 'metro-transform-worker';
 import type {ServerResponse} from 'node:http';
 
 import {getAsset} from './Assets';
-import baseJSBundle from './DeltaBundler/Serializers/baseJSBundle';
 import getAllFiles from './DeltaBundler/Serializers/getAllFiles';
 import getAssets from './DeltaBundler/Serializers/getAssets';
 import {getExplodedSourceMap} from './DeltaBundler/Serializers/getExplodedSourceMap';
 import getRamBundleInfo from './DeltaBundler/Serializers/getRamBundleInfo';
+import serializeBundle from './DeltaBundler/Serializers/serializeBundle';
 import {sourceMapStringNonBlocking} from './DeltaBundler/Serializers/sourceMapString';
 import IncrementalBundler from './IncrementalBundler';
 import ResourceNotFoundError from './IncrementalBundler/ResourceNotFoundError';
 import {calculateBundleProgressRatio} from './lib/bundleProgressUtils';
-import bundleToString from './lib/bundleToString';
 import formatBundlingError from './lib/formatBundlingError';
 import formatCodeFrame from './lib/formatCodeFrame';
 import getGraphId from './lib/getGraphId';
@@ -193,10 +192,7 @@ export default class Server {
     this._fetchTimings = [];
     this._activeFetchCount = 0;
 
-    // TODO(T34760917): These two properties should eventually be instantiated
-    // elsewhere and passed as parameters, since they are also needed by
-    // the HmrServer.
-    // The whole bundling/serializing logic should follow as well.
+    // HTTP bundles and HMR updates share the module IDs and graph revisions.
     this._createModuleId = config.serializer.createModuleIdFactory();
     this._bundler = new IncrementalBundler(config, {
       hasReducedPerformance: options && options.hasReducedPerformance,
@@ -301,41 +297,28 @@ export default class Server {
       serializerOptions,
       transformOptions,
     });
-    let bundleCode = null;
-    let bundleMap = null;
-    if (this._config.serializer.customSerializer) {
-      const bundle = await this._config.serializer.customSerializer(
-        entryPoint,
-        prepend,
-        graph,
-        bundleOptions,
-      );
-      if (typeof bundle === 'string') {
-        bundleCode = bundle;
-      } else {
-        bundleCode = bundle.code;
-        bundleMap = bundle.map;
-      }
-    } else {
-      bundleCode = bundleToString(
-        baseJSBundle(entryPoint, prepend, graph, bundleOptions),
-      ).code;
-    }
-    if (!bundleMap) {
-      bundleMap = await sourceMapStringNonBlocking(
-        [...prepend, ...this._getSortedModules(graph)],
-        {
-          excludeSource: serializerOptions.excludeSource,
-          processModuleFilter: this._config.serializer.processModuleFilter,
-          shouldAddToIgnoreList: bundleOptions.shouldAddToIgnoreList,
-          getSourceUrl: (module: Module<>) =>
-            this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-        },
-      );
-    }
+    const {serializer} = this._config;
+    const {code, map} = await serializeBundle(
+      entryPoint,
+      prepend,
+      graph,
+      bundleOptions,
+      serializer.customSerializer?.bind(serializer),
+    );
     return {
-      code: bundleCode,
-      map: bundleMap,
+      code,
+      map:
+        map ||
+        (await sourceMapStringNonBlocking(
+          [...prepend, ...this._getSortedModules(graph)],
+          {
+            excludeSource: serializerOptions.excludeSource,
+            processModuleFilter: this._config.serializer.processModuleFilter,
+            shouldAddToIgnoreList: bundleOptions.shouldAddToIgnoreList,
+            getSourceUrl: (module: Module<>) =>
+              this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
+          },
+        )),
     };
   }
 
@@ -1135,13 +1118,8 @@ export default class Server {
 
       bundlePerfLogger.point('resolvingAndTransformingDependencies_end');
       bundlePerfLogger.point('serializingBundle_start');
-      const serializer =
-        this._config.serializer.customSerializer ||
-        ((entryPoint, preModules, graph, options) =>
-          bundleToString(baseJSBundle(entryPoint, preModules, graph, options))
-            .code);
-
-      const bundle = await serializer(
+      const {customSerializer} = this._config.serializer;
+      const {code: bundleCode} = await serializeBundle(
         entryFile,
         revision.prepend,
         revision.graph,
@@ -1151,10 +1129,9 @@ export default class Server {
           serializerOptions,
           transformOptions,
         }),
+        customSerializer,
       );
       bundlePerfLogger.point('serializingBundle_end');
-
-      const bundleCode = typeof bundle === 'string' ? bundle : bundle.code;
 
       return {
         numModifiedFiles: delta.reset
