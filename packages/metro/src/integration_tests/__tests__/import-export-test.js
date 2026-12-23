@@ -98,3 +98,30 @@ test.each([
     });
   },
 );
+
+async function build(entry, {liveBindings}) {
+  const config = await Metro.loadConfig({
+    config: require.resolve('../metro.config.js'),
+  });
+  return await Metro.runBuild(config, {
+    entry,
+    customTransformOptions: {unstable_liveBindings: liveBindings},
+  });
+}
+
+test('builds the same bundle with unstable_liveBindings', async () => {
+  const snapshot = await build('import-export/index.js', {liveBindings: false});
+  const live = await build('import-export/index.js', {liveBindings: true});
+  expect(live.code).not.toBe(snapshot.code);
+
+  // The bundles' functions are distinct, so compare them by name.
+  const named = value =>
+    JSON.parse(
+      JSON.stringify(value, (key, item) =>
+        typeof item === 'function' ? `[Function ${item.name}]` : item,
+      ),
+    );
+  expect(named(execBundle(live.code))).toEqual(
+    named(execBundle(snapshot.code)),
+  );
+});

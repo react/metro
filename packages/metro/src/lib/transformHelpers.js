@@ -23,6 +23,7 @@ import type {ConfigT} from 'metro-config';
 import type {Type} from 'metro-transform-worker';
 
 import {getContextModuleTemplate} from './contextModuleTemplates';
+import hasLiveBindings from './hasLiveBindings';
 import isAssetFile from 'metro-resolver/private/utils/isAssetFile';
 
 type InlineRequiresRaw =
@@ -58,6 +59,7 @@ async function calcTransformerOptions(
     inlineRequires: false,
     minify: options.minify,
     platform: options.platform,
+    unstable_liveBindings: hasLiveBindings(options.customTransformOptions),
     unstable_transformProfile: options.unstable_transformProfile,
   };
 
