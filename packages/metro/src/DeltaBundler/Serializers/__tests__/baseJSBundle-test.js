@@ -737,7 +737,7 @@ test.each([
             code: code('importDefault(d[0])'),
             map: [],
             lineCount: 1,
-            unstable_liveDefaultImportCallName: 'importDefault',
+            unstable_liveImportCallNames: ['importDefault'],
           },
         },
       ],

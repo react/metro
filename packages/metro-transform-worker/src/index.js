@@ -217,9 +217,9 @@ export type JsOutput = Readonly<{
     // that can't be determined statically.
     isESModule?: boolean,
     // With `unstable_liveBindings` and cached requires in Hermes (see
-    // `hasCachedRequires`): the name that the module calls to read a default
-    // import, where each such call can call the factory's `require` instead.
-    unstable_liveDefaultImportCallName?: string,
+    // `hasCachedRequires`): the names that the module calls to read imports,
+    // where each such call can call the factory's `require` instead.
+    unstable_liveImportCallNames?: ReadonlyArray<string>,
     // Under the same options, set for an ES module that may replace its
     // exports after another module has required it. Hermes caches the first
     // `require`, so a default import of the module must keep `importDefault`.
@@ -468,7 +468,7 @@ async function transformJS(
   let dependencies;
   let isESModule: ?boolean;
   const cachedRequireData: {
-    unstable_liveDefaultImportCallName?: string,
+    unstable_liveImportCallNames?: ReadonlyArray<string>,
     unstable_mayReplaceRequiredExports?: true,
   } = {};
   const isMarkedByModuleSystem =
@@ -524,7 +524,6 @@ async function transformJS(
         ),
         inlineableCalls: [importDefault, importAll],
         keepRequireNames: options.dev,
-        liveDefaultImportCallName: hasCachedRequires ? importDefault : null,
         linkExports,
         unstable_allowRequireContext: config.unstable_allowRequireContext,
         unstable_isESMImportAtSource:
@@ -533,11 +532,11 @@ async function transformJS(
                 importDeclarationLocs.has(locToKey(loc))
             : null,
       };
-      let canRequireLiveDefaultImports;
-      ({ast, dependencies, dependencyMapName, canRequireLiveDefaultImports} =
+      let canRequireInlineableCalls;
+      ({ast, dependencies, dependencyMapName, canRequireInlineableCalls} =
         collectDependencies(ast, opts));
-      if (canRequireLiveDefaultImports) {
-        cachedRequireData.unstable_liveDefaultImportCallName = importDefault;
+      if (hasCachedRequires && canRequireInlineableCalls) {
+        cachedRequireData.unstable_liveImportCallNames = [importDefault];
       }
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
