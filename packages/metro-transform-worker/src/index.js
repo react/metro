@@ -387,6 +387,7 @@ async function transformJS(
     plugins.push([
       metroTransformPlugins.importExportPlugin,
       {
+        dev: options.dev,
         importAll,
         importDefault,
         linkExports: liveBindings ? linkExports : undefined,
