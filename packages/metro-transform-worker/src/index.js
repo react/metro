@@ -62,6 +62,7 @@ import collectDependencies from 'metro/private/ModuleGraph/worker/collectDepende
 import {
   canDefineESModuleInterop,
   definesESModuleInterop,
+  mayReplaceRequiredExports,
 } from 'metro/private/ModuleGraph/worker/esmClassification';
 import generateImportNames from 'metro/private/ModuleGraph/worker/generateImportNames';
 import {
@@ -215,6 +216,20 @@ export type JsOutput = Readonly<{
     // whether the runtime interop helpers treat it as an ES module. Unset when
     // that can't be determined statically.
     isESModule?: boolean,
+    // With `unstable_liveBindings`, where a `require` of a literal module ID
+    // compiles to a cached lookup in Hermes
+    // (`unstable_staticHermesOptimizedRequire` and
+    // `unstable_dependencyMapReservedName`, not minified or in development):
+    // the name that the module calls to read a default import, as in
+    // `importDefault(<dependency>)`, when it makes such calls and each can be
+    // replaced with a call to the factory's `require` parameter, i.e. no other
+    // binding has that parameter's name at any of them.
+    unstable_liveDefaultImportCallName?: string,
+    // Under the same options, set for an ES module (`isESModule`) that may
+    // replace its exports after another module has required it. Hermes caches
+    // the first result of such a `require`, so a default import of this module
+    // must keep `importDefault`.
+    unstable_mayReplaceRequiredExports?: true,
     // With `unstable_liveBindings`, set for an ES module whose `__esModule` the
     // module system defines, through its flags (`MODULE_FLAGS`). Unlike
     // `isESModule`, also set for a module that replaces `module.exports`.
@@ -458,6 +473,10 @@ async function transformJS(
   let dependencyMapName = '';
   let dependencies;
   let isESModule: ?boolean;
+  const cachedRequireData: {
+    unstable_liveDefaultImportCallName?: string,
+    unstable_mayReplaceRequiredExports?: true,
+  } = {};
   const isMarkedByModuleSystem =
     moduleSystemMarksESModule && importExportOut.isESModule;
   const markedByModuleSystemData: {
@@ -468,6 +487,23 @@ async function transformJS(
       ? {unstable_isMarkedByModuleSystem: true, unstable_exportsOwnValues: true}
       : {unstable_isMarkedByModuleSystem: true}
     : {};
+  const minify =
+    options.minify &&
+    options.unstable_transformProfile !== 'hermes-canary' &&
+    options.unstable_transformProfile !== 'hermes-stable';
+  // Whether Hermes compiles a `require` in this module's output to a cached
+  // lookup, once the serializer has inlined the module ID. Not when minifying,
+  // which may give the name of `require` to another binding, or in
+  // development, where an HMR update doesn't resend the importers of a module
+  // that changed between ES module and CommonJS.
+  const hasCachedRequires =
+    liveBindings &&
+    !options.dev &&
+    !minify &&
+    Boolean(
+      options.customTransformOptions?.unstable_staticHermesOptimizedRequire,
+    ) &&
+    config.unstable_dependencyMapReservedName != null;
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the
@@ -494,6 +530,7 @@ async function transformJS(
         ),
         inlineableCalls: [importDefault, importAll],
         keepRequireNames: options.dev,
+        liveDefaultImportCallName: hasCachedRequires ? importDefault : null,
         linkExports,
         unstable_allowRequireContext: config.unstable_allowRequireContext,
         unstable_isESMImportAtSource:
@@ -502,12 +539,20 @@ async function transformJS(
                 importDeclarationLocs.has(locToKey(loc))
             : null,
       };
-      ({ast, dependencies, dependencyMapName} = collectDependencies(ast, opts));
+      let canRequireLiveDefaultImports;
+      ({ast, dependencies, dependencyMapName, canRequireLiveDefaultImports} =
+        collectDependencies(ast, opts));
+      if (canRequireLiveDefaultImports) {
+        cachedRequireData.unstable_liveDefaultImportCallName = importDefault;
+      }
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
       // be ruled out.
       if (definesESModuleInterop(ast, {isMarkedByModuleSystem})) {
         isESModule = true;
+        if (hasCachedRequires && mayReplaceRequiredExports(ast)) {
+          cachedRequireData.unstable_mayReplaceRequiredExports = true;
+        }
       } else if (dependencies.length === 0 && !canDefineESModuleInterop(ast)) {
         isESModule = false;
       }
@@ -548,11 +593,6 @@ async function transformJS(
           liveBindings,
         })
       : null;
-
-  const minify =
-    options.minify &&
-    options.unstable_transformProfile !== 'hermes-canary' &&
-    options.unstable_transformProfile !== 'hermes-stable';
 
   const reserved = [];
   if (config.unstable_dependencyMapReservedName != null) {
@@ -616,6 +656,7 @@ async function transformJS(
         map,
         // $FlowFixMe[exponential-spread] two optional properties are only four cases
         ...(isESModule != null ? {isESModule} : null),
+        ...cachedRequireData,
         ...markedByModuleSystemData,
         ...(moduleIRAnalysis != null
           ? {unstable_moduleIRAnalysis: moduleIRAnalysis}

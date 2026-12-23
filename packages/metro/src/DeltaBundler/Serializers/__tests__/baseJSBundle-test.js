@@ -712,3 +712,91 @@ test('inlines module ids when unstable_inlineDependencyMap is set', () => {
     [1, '__d(function() {/* code for bar */},1);'],
   ]);
 });
+
+test.each([
+  ['an ES module', {isESModule: true}, 'require      (1   )'],
+  [
+    'an ES module that may replace exports that were required',
+    {isESModule: true, unstable_mayReplaceRequiredExports: true},
+    'importDefault(1   )',
+  ],
+  ['not known to be an ES module', {}, 'importDefault(1   )'],
+  ['not in the graph', null, 'importDefault(1   )'],
+  ['not a JS module', {type: 'asset'}, 'importDefault(1   )'],
+])(
+  'reads the default export of a dependency that is %s from %p',
+  (_, bar, expected) => {
+    const code = (call: string) =>
+      `__d(function(global,require,importDefault,a,m,e,d,l){e.x=${call}.default});`;
+    const foo: Module<> = {
+      ...fooModule,
+      output: [
+        {
+          type: 'js/module',
+          data: {
+            code: code('importDefault(d[0])'),
+            map: [],
+            lineCount: 1,
+            unstable_liveDefaultImportCallName: 'importDefault',
+          },
+        },
+      ],
+    };
+    const bundle = baseJSBundle(
+      '/root/foo',
+      [polyfill],
+      {
+        dependencies: new Map<string, Module<>>([
+          ['/root/foo', foo],
+          ...(bar == null
+            ? []
+            : [
+                [
+                  '/root/bar',
+                  {
+                    ...barModule,
+                    output: [
+                      {
+                        type: bar.type ?? 'js/module',
+                        data: {
+                          ...barModule.output[0].data,
+                          isESModule: bar.isESModule,
+                          unstable_mayReplaceRequiredExports:
+                            bar.unstable_mayReplaceRequiredExports,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              ]),
+        ]),
+        entryPoints: new Set(['/root/foo']),
+        transformOptions,
+      },
+      {
+        asyncRequireModulePath: '',
+        createModuleId: createModuleIdFactory(),
+        dependencyMapReservedName: 'd',
+        dev: false,
+        getRunModuleStatement,
+        globalPrefix: '',
+        includeAsyncPaths: false,
+        inlineSourceMap: false,
+        modulesOnly: false,
+        processModuleFilter: () => true,
+        projectRoot: '/root',
+        reservedString: '_$$_METRO_',
+        runBeforeMainModule: [],
+        runModule: true,
+        serverRoot: '/root',
+        shouldAddToIgnoreList: () => false,
+        sourceMapUrl: null,
+        sourceUrl: null,
+        getSourceUrl: null,
+        unstable_inlineDependencyMap: true,
+      },
+    );
+
+    expect(bundle.modules[0][1]).toBe(code(expected).slice(0, -2) + ',0);');
+  },
+);

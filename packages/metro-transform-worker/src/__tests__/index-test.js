@@ -372,6 +372,149 @@ test('inlines live imports with inline requires', async () => {
   );
 });
 
+const LIVE_DEFAULT_IMPORT =
+  'import M from "./m"; import {n} from "./n"; export {x} from "./m"; M(M, n);';
+// With these, Hermes compiles a `require` of a literal module ID to a cached
+// lookup.
+const CACHED_REQUIRES_CONFIG = {unstable_dependencyMapReservedName: '_$$_DEPS'};
+const CACHED_REQUIRES_OPTIONS = {
+  customTransformOptions: {unstable_staticHermesOptimizedRequire: true},
+  unstable_transformProfile: 'hermes-stable',
+};
+
+test.each([
+  [
+    'with cached requires',
+    CACHED_REQUIRES_CONFIG,
+    CACHED_REQUIRES_OPTIONS,
+    '_$$_IMPORT_DEFAULT',
+  ],
+  [
+    'with the option for cached requires as a URL parameter gives it',
+    CACHED_REQUIRES_CONFIG,
+    {
+      ...CACHED_REQUIRES_OPTIONS,
+      customTransformOptions: {unstable_staticHermesOptimizedRequire: 'true'},
+    },
+    '_$$_IMPORT_DEFAULT',
+  ],
+  [
+    'not without live bindings',
+    CACHED_REQUIRES_CONFIG,
+    {...CACHED_REQUIRES_OPTIONS, unstable_liveBindings: false},
+    undefined,
+  ],
+  [
+    'not without a Static Hermes module factory',
+    CACHED_REQUIRES_CONFIG,
+    {},
+    undefined,
+  ],
+  [
+    'not without a reserved dependency map name',
+    {},
+    CACHED_REQUIRES_OPTIONS,
+    undefined,
+  ],
+  // The minifier names the factory's parameters, and may reuse the name of
+  // `require`.
+  [
+    'not when minifying',
+    CACHED_REQUIRES_CONFIG,
+    {
+      ...CACHED_REQUIRES_OPTIONS,
+      minify: true,
+      unstable_transformProfile: 'default',
+    },
+    undefined,
+  ],
+  [
+    'not in development',
+    CACHED_REQUIRES_CONFIG,
+    {...CACHED_REQUIRES_OPTIONS, dev: true},
+    undefined,
+  ],
+])(
+  'names the call that reads a default import with live bindings: %s',
+  async (_, config, options, expected) => {
+    const result = await Transformer.transform(
+      {...baseConfig, ...config},
+      '/root',
+      'local/file.js',
+      Buffer.from(LIVE_DEFAULT_IMPORT, 'utf8'),
+      {
+        ...baseTransformOptions,
+        dev: false,
+        experimentalImportSupport: true,
+        unstable_liveBindings: true,
+        ...options,
+      },
+    );
+
+    expect(result.output[0].data.unstable_liveDefaultImportCallName).toBe(
+      expected,
+    );
+  },
+);
+
+const MARKER = "Object.defineProperty(exports, '__esModule', {value: true});";
+const MARKED_REASSIGNMENT =
+  'module.exports = {}; module.exports.__esModule = true;';
+const CALL_THEN_REASSIGNMENT = `${MARKER} f(); ${MARKED_REASSIGNMENT}`;
+
+test.each([
+  [
+    'an ES module that makes a call before it assigns to module.exports',
+    CALL_THEN_REASSIGNMENT,
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: true, unstable_mayReplaceRequiredExports: true},
+  ],
+  [
+    'no ES module that only assigns to module.exports',
+    `${MARKER} ${MARKED_REASSIGNMENT}`,
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: true, unstable_mayReplaceRequiredExports: undefined},
+  ],
+  [
+    'no ES module that keeps its exports',
+    `${MARKER} f(); exports.default = 1; module.exports.a = 2;`,
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: true, unstable_mayReplaceRequiredExports: undefined},
+  ],
+  [
+    'no module that is not an ES module',
+    'f(); module.exports = {};',
+    CACHED_REQUIRES_OPTIONS,
+    {isESModule: undefined, unstable_mayReplaceRequiredExports: undefined},
+  ],
+  [
+    'no module where requires are not cached',
+    CALL_THEN_REASSIGNMENT,
+    {},
+    {isESModule: true, unstable_mayReplaceRequiredExports: undefined},
+  ],
+])(
+  'marks %s as replacing exports that may have been required',
+  async (_, contents, options, expected) => {
+    const result = await Transformer.transform(
+      {...baseConfig, ...CACHED_REQUIRES_CONFIG},
+      '/root',
+      'local/file.js',
+      Buffer.from(contents, 'utf8'),
+      {
+        ...baseTransformOptions,
+        dev: false,
+        unstable_liveBindings: true,
+        ...options,
+      },
+    );
+
+    const {isESModule, unstable_mayReplaceRequiredExports} =
+      result.output[0].data;
+    expect({isESModule, unstable_mayReplaceRequiredExports}).toEqual(expected);
+  },
+);
+
 test.each([
   [
     'dev',

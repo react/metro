@@ -763,6 +763,169 @@ function isOpenWorld(path: NodePath<>): boolean {
   return false;
 }
 
+// `exports.a`, `module.exports.a` or either with a literal key, which no
+// accessor defines unless the module makes a call to define one.
+function isOwnExportsMember(node: BabelNode): boolean {
+  return (
+    node.type === 'MemberExpression' &&
+    isExportsObject(node.object) &&
+    (node.computed !== true
+      ? node.property.type === 'Identifier'
+      : node.property.type === 'StringLiteral' ||
+        node.property.type === 'NumericLiteral')
+  );
+}
+
+// Whether evaluating the expression at the top level of a module runs no code
+// outside the module: no call, and no read or write that an accessor can
+// intercept.
+function isSelfContainedExpression(
+  node: BabelNode,
+  locals: ReadonlySet<string>,
+): boolean {
+  const isSelfContained = (child: ?BabelNode) =>
+    child != null && isSelfContainedExpression(child, locals);
+  switch (node.type) {
+    case 'Identifier':
+      return (
+        locals.has(node.name) ||
+        node.name === 'exports' ||
+        node.name === 'undefined'
+      );
+    case 'StringLiteral':
+    case 'NumericLiteral':
+    case 'BooleanLiteral':
+    case 'NullLiteral':
+    case 'FunctionExpression':
+    case 'ArrowFunctionExpression':
+      return true;
+    case 'MemberExpression':
+      return isExportsObject(node) || isOwnExportsMember(node);
+    case 'AssignmentExpression':
+      return (
+        node.operator === '=' &&
+        ((node.left.type === 'Identifier' && locals.has(node.left.name)) ||
+          getExportsObjectKind(node.left) === 'module.exports' ||
+          isOwnExportsMember(node.left)) &&
+        isSelfContained(node.right)
+      );
+    case 'SequenceExpression':
+      return node.expressions.every(isSelfContained);
+    case 'ConditionalExpression':
+      return (
+        isSelfContained(node.test) &&
+        isSelfContained(node.consequent) &&
+        isSelfContained(node.alternate)
+      );
+    case 'LogicalExpression':
+      return isSelfContained(node.left) && isSelfContained(node.right);
+    case 'UnaryExpression':
+      return (
+        (node.operator === '!' ||
+          node.operator === 'void' ||
+          node.operator === 'typeof') &&
+        isSelfContained(node.argument)
+      );
+    case 'ObjectExpression':
+      // A method or a spread has no `value`.
+      return node.properties.every(
+        property =>
+          property.computed !== true && isSelfContained(property.value),
+      );
+    case 'ArrayExpression':
+      return (node.elements ?? []).every(
+        element => element == null || isSelfContained(element),
+      );
+    case 'CallExpression':
+      // Defining the marker is the one call that is known to run no other code.
+      return getMarker(node) != null;
+    default:
+      return false;
+  }
+}
+
+function isSelfContainedStatement(
+  node: BabelNode,
+  locals: ReadonlySet<string>,
+): boolean {
+  switch (node.type) {
+    case 'FunctionDeclaration':
+    case 'EmptyStatement':
+      return true;
+    case 'ExpressionStatement':
+      return isSelfContainedExpression(node.expression, locals);
+    case 'VariableDeclaration':
+      return node.declarations.every(
+        ({id, init}) =>
+          id.type === 'Identifier' &&
+          (init == null || isSelfContainedExpression(init, locals)),
+      );
+    default:
+      return false;
+  }
+}
+
+// Whether loading the module runs no code outside the module, i.e. every
+// statement at its top level is self-contained.
+function hasSelfContainedTopLevel(ast: BabelNodeFile): boolean {
+  const body = ast.program.body;
+  const locals = new Set<string>();
+  for (const statement of body) {
+    for (const name of Object.keys(
+      types.getOuterBindingIdentifiers(statement),
+    )) {
+      locals.add(name);
+    }
+  }
+  return body.every(statement => isSelfContainedStatement(statement, locals));
+}
+
+function assignsModuleExports(root: BabelNode): boolean {
+  return !walk(
+    root,
+    (node, key) =>
+      !(key === 'left' && getExportsObjectKind(node) === 'module.exports'),
+  );
+}
+
+// Whether a function in the node assigns to `module.exports`, which it can do
+// at any time after the module has loaded.
+function hasFunctionAssigningModuleExports(node: BabelNode): boolean {
+  if (types.isFunction(node)) {
+    return assignsModuleExports(node);
+  }
+  return (VISITOR_KEYS[node.type] ?? []).some(key => {
+    // $FlowFixMe[invalid-computed-prop] Visitor keys name fields of this node type.
+    const child: ?BabelNode | ReadonlyArray<?BabelNode> = node[key];
+    return Array.isArray(child)
+      ? child.some(
+          element =>
+            element != null && hasFunctionAssigningModuleExports(element),
+        )
+      : child != null && hasFunctionAssigningModuleExports(child);
+  });
+}
+
+/**
+ * For a module that `definesESModuleInterop` accepts: returns whether another
+ * module may get the module's exports before the module replaces them, by
+ * requiring it while it is loading or, where a function replaces them,
+ * afterwards. Hermes caches the first result of a `require`, so a later one
+ * then returns the exports that were replaced.
+ *
+ * Other code can only run while the module loads if the module runs it. So
+ * this returns false for a module that never assigns to `module.exports`, and
+ * for one that only does so at its top level, where every statement is
+ * self-contained: it makes no call, and no read or write that an accessor can
+ * intercept.
+ */
+export function mayReplaceRequiredExports(ast: BabelNodeFile): boolean {
+  return (
+    assignsModuleExports(ast) &&
+    !(hasSelfContainedTopLevel(ast) && !hasFunctionAssigningModuleExports(ast))
+  );
+}
+
 /**
  * Returns whether the module might define `exports.__esModule` anywhere,
  * i.e. whether `definesESModuleInterop` returning false could be a false
