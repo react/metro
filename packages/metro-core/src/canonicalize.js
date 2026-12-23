@@ -10,6 +10,12 @@
  */
 
 export default function canonicalize(key: string, value: unknown): unknown {
+  // JSON.stringify writes every RegExp as `{}`, e.g. a `keep_fnames` pattern
+  // in `minifierConfig`, so a changed pattern would not change a cache key.
+  if (value instanceof RegExp) {
+    return value.toString();
+  }
+
   if (
     // eslint-disable-next-line lint/strictly-null
     value === null ||
