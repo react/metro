@@ -1415,16 +1415,11 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     });
   };
 
-  // Defines exports of the module `moduleId` on `exportTo`, the exports of an
-  // ES module: those in `names`, as `importedNames` where any of them differ,
-  // or without `names` every export but `default` that `exportTo` doesn't
-  // define itself (`export *`).
-  //
-  // An export that can no longer change is copied. Otherwise it's forwarded
-  // with a getter: while the module is loading, and where the module defines
-  // an accessor, which may be lazy or read a binding that is reassigned.
-  //
-  // With `isRedefinition`, `exportTo` already defines `names` as lazy exports.
+  // Defines exports of the module `moduleId` on `exportTo`, an ES module's
+  // exports: `names` (as `importedNames` where they differ), or with no `names`
+  // every export but `default` that `exportTo` doesn't define (`export *`).
+  // Exports that can no longer change are copied, and the rest forwarded with
+  // a getter. With `isRedefinition`, `names` are already lazy exports.
   const exportFrom = (
     moduleIdReallyIsNumber: number,
     exportTo: ExportsObject,
@@ -1501,15 +1496,12 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     exportAllFrom(exportTo, source, isLoaded);
   };
 
-  // Passed to module factories as an eighth argument, for an ES module to
-  // re-export from the module `moduleId`. With the calling module's exports
-  // and then the names to export, as `exportFrom`. With the names first, they
-  // are lazy exports: reading any of them requires the module and redefines
-  // them all as `exportFrom` defines them, so only the first read of an export
-  // that can no longer change goes through an accessor.
-  //
-  // In development, the module's name follows the last of these arguments, so
-  // `names` or `importedNames` may be that instead.
+  // Passed to module factories as an eighth argument, to re-export from the
+  // module `moduleId`. Takes the calling module's exports and then the names,
+  // as `exportFrom`. With the names first, they are lazy exports: the first
+  // read of any of them requires the module and redefines them all as
+  // `exportFrom` does. In development, the module's name follows the last
+  // argument, so `names` or `importedNames` may be that instead.
   var metroLinkExports: LinkExportsFn = (
     moduleId,
     exportTo,
