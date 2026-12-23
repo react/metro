@@ -782,7 +782,10 @@ test('emits a compact VlqMap for both the non-minified and minified paths', asyn
 });
 
 test("uses the minifier's decoded map, if it has one, without reading `map`", async () => {
-  const decodedMap = {mappings: [[[0, 0, 0, 0, 0]]], names: ['arbitrary']};
+  const decodedMap = {
+    mappings: [[[0, 0, 0, 0, 0] as [number, number, number, number, number]]],
+    names: ['arbitrary'],
+  };
   jest
     .requireMock('../utils/getMinifier')()
     .mockImplementationOnce(() => ({

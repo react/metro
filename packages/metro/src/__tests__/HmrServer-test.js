@@ -239,8 +239,8 @@ describe('HmrServer', () => {
     });
 
     for (const [client, app, platform] of [
-      [ios, 'dev.example.ios', 'ios'],
-      [android, 'dev.example.android', 'android'],
+      [ios, 'dev.example.ios', 'ios'] as [Client, string, string],
+      [android, 'dev.example.android', 'android'] as [Client, string, string],
       [unidentified, null, null] as [Client, null, null],
     ]) {
       await message(client, {type: 'log', level: 'error', data: ['Oops']});
