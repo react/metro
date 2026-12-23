@@ -845,17 +845,24 @@ test('export defer', () => {
 
   compare([markDeferred, importExportPlugin], code, expected, opts);
 
-  // With live bindings, `importDefault` returns an object to read the default
-  // export from.
+  // With live bindings, named exports are lazy re-exports, which evaluate the
+  // module when one of them is first read, and `importDefault` returns an
+  // object to read the default export from.
   compare(
     [markDeferred, importExportPlugin],
-    "export {default as A} from 'foo';",
+    `
+      export {default as A, b} from 'foo';
+      export * as ns from 'bar';
+      export {c} from 'baz';
+    `,
     `
       Object.defineProperty(exports, '__esModule', {value: true});
-      Object.defineProperty(exports, "A", {
+      _$$_LINK_EXPORTS('foo', ["A", "b"], exports, ["default", "b"]);
+      Object.defineProperty(exports, "ns", {
         enumerable: true,
-        get: function () { return _$$_IMPORT_DEFAULT('foo').default; }
+        get: function () { return _$$_IMPORT_ALL('bar'); }
       });
+      _$$_LINK_EXPORTS('baz', ["c"], exports);
     `,
     {...opts, linkExports: '_$$_LINK_EXPORTS'},
   );
