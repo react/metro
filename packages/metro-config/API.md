@@ -192,6 +192,7 @@ export type ServerConfigT = {
   rewriteRequestUrl: (url: string) => string;
   unstable_middleware: ReadonlyArray<ServerMiddleware>;
   unstable_onServerCreated: (metroServer: Server) => void;
+  unstable_prebundle: ReadonlyArray<string> | (() => Promise<ReadonlyArray<string>>);
   unstable_priorityMiddleware: ReadonlyArray<ServerMiddleware>;
   unstable_serverRoot: null | undefined | string;
   useGlobalHotkey: boolean;

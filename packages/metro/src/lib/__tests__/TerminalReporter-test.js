@@ -10,6 +10,7 @@
  */
 
 import TerminalReporter from '../TerminalReporter';
+import {stripVTControlCharacters} from 'node:util';
 
 describe('TerminalReporter', () => {
   beforeEach(() => {
@@ -53,23 +54,89 @@ describe('TerminalReporter', () => {
     expect(terminal.status.mock.calls[2][0]).toContain('(3/10)');
   });
 
-  test('labels a prebundle', () => {
-    const terminal = {log: jest.fn(), status: jest.fn()};
-    const reporter = new TerminalReporter(terminal as $FlowFixMe);
-    reporter.update({
-      buildID: 'build-1',
-      bundleDetails: {
-        bundleType: 'bundle',
-        customResolverOptions: {},
-        customTransformOptions: {},
-        dev: true,
-        entryFile: 'foo/bar.js',
-        minify: false,
-        platform: null,
-      },
-      isPrebundle: true,
-      type: 'bundle_build_started',
+  describe('prebundles', () => {
+    const startPrebundle = (reporter: TerminalReporter) =>
+      reporter.update({
+        buildID: 'build-1',
+        bundleDetails: {
+          bundleType: 'bundle',
+          customResolverOptions: {},
+          customTransformOptions: {},
+          dev: true,
+          entryFile: 'foo/bar.js',
+          minify: false,
+          platform: null,
+        },
+        isPrebundle: true,
+        type: 'bundle_build_started',
+      });
+
+    test('shows a prebundle in progress', () => {
+      const terminal = {log: jest.fn(), status: jest.fn()};
+      const reporter = new TerminalReporter(terminal as $FlowFixMe);
+      startPrebundle(reporter);
+      expect(terminal.status.mock.calls[0][0]).toContain('PREBUNDLE');
+      expect(terminal.status.mock.calls[0][0]).toContain('bar.js');
     });
-    expect(terminal.status.mock.calls[0][0]).toContain('PREBUNDLE');
+
+    test('shows a paused prebundle until it resumes', () => {
+      const terminal = {log: jest.fn(), status: jest.fn()};
+      const reporter = new TerminalReporter(terminal as $FlowFixMe);
+      startPrebundle(reporter);
+      reporter.update({buildID: 'build-1', type: 'prebundle_paused'});
+      expect(
+        stripVTControlCharacters(terminal.status.mock.calls[1][0]),
+      ).toContain(' PREBUNDLE   PAUSED ');
+      reporter.update({buildID: 'build-1', type: 'prebundle_resumed'});
+      expect(terminal.status.mock.calls[2][0]).toContain(' PREBUNDLE ');
+      expect(terminal.status.mock.calls[2][0]).not.toContain('PAUSED');
+      expect(terminal.log).not.toHaveBeenCalled();
+    });
+
+    test('drops the paused tag when a paused prebundle finishes', () => {
+      const terminal = {log: jest.fn(), status: jest.fn()};
+      const reporter = new TerminalReporter(terminal as $FlowFixMe);
+      startPrebundle(reporter);
+      reporter.update({buildID: 'build-1', type: 'prebundle_paused'});
+      reporter.update({buildID: 'build-1', type: 'bundle_build_done'});
+      expect(terminal.log.mock.calls[0][0]).toContain(' PREBUNDLE ');
+      expect(terminal.log.mock.calls[0][0]).not.toContain('PAUSED');
+    });
+
+    test('continues an upgraded prebundle as its request', () => {
+      const terminal = {log: jest.fn(), status: jest.fn()};
+      const reporter = new TerminalReporter(terminal as $FlowFixMe);
+      startPrebundle(reporter);
+      reporter.update({
+        buildID: 'build-1',
+        type: 'bundle_transform_progressed',
+        transformedFileCount: 9,
+        totalFileCount: 10,
+      });
+      reporter.update({
+        buildID: 'build-2',
+        bundleDetails: {
+          bundleType: 'bundle',
+          customResolverOptions: {},
+          customTransformOptions: {},
+          dev: true,
+          entryFile: 'foo/bar.js',
+          minify: false,
+          platform: null,
+        },
+        type: 'bundle_build_started',
+      });
+      reporter.update({
+        buildID: 'build-1',
+        requestBuildID: 'build-2',
+        type: 'prebundle_upgraded',
+      });
+      expect(terminal.log).not.toHaveBeenCalled();
+      const status = terminal.status.mock.calls[3][0];
+      expect(status).not.toContain('PREBUNDLE');
+      expect(status).toContain('BUNDLE');
+      expect(status).toContain('81% ');
+      expect(status).toContain('(9/10)');
+    });
   });
 });
