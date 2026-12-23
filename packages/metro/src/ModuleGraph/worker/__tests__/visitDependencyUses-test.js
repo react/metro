@@ -30,6 +30,7 @@ function fileFromCode(
       dynamicRequires: 'reject',
       inlineableCalls: ['_$$_IMPORT_DEFAULT', '_$$_IMPORT_ALL'],
       keepRequireNames: true,
+      linkExports: liveBindings === true ? '_$$_LINK_EXPORTS' : null,
       allowOptionalDependencies: false,
       dependencyMapName: null,
       unstable_allowRequireContext: false,
@@ -41,7 +42,10 @@ function fileFromCode(
     '_$$_IMPORT_ALL',
     dependencyMapName,
     '',
-    {unstable_useStaticHermesModuleFactory: staticHermesModuleFactory},
+    {
+      linkExportsName: liveBindings === true ? '_$$_LINK_EXPORTS' : undefined,
+      unstable_useStaticHermesModuleFactory: staticHermesModuleFactory,
+    },
   );
   return {
     ast: wrappedAst,
@@ -157,6 +161,65 @@ describe.each([false, true])(
         expect(visitors.visitNonAnalyzableRequire).not.toHaveBeenCalled();
         expect(visitors.visitOther).toHaveBeenCalledTimes(1);
         expect(visitors.visitOther.mock.calls[0][0].toString()).toBe(use);
+      });
+
+      test('visits a re-export from a dependency as any other use', () => {
+        const visitors = {
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(
+            `_$$_LINK_EXPORTS('foo', exports, ["D"], ["default"]);`,
+            {
+              liveBindings: true,
+              staticHermesModuleFactory,
+            },
+          ),
+          visitors,
+        );
+        expect(visitors.visitCall).not.toHaveBeenCalled();
+        expect(visitors.visitNonAnalyzableRequire).not.toHaveBeenCalled();
+        expect(visitors.visitOther).toHaveBeenCalledTimes(1);
+        expect(visitors.visitOther.mock.calls[0][0].toString()).toBe(
+          `_$$_LINK_EXPORTS(_dependencyMap[0], exports, ["D"], ["default"], "foo")`,
+        );
+      });
+
+      test('visits only the re-exports from dependencies that pass the filter', () => {
+        const visitors = {
+          dependencyFilter: (dep: {readonly name: string, ...}) =>
+            dep.name === 'bar',
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(
+            `_$$_LINK_EXPORTS('foo', exports); _$$_LINK_EXPORTS('bar', exports);`,
+            {liveBindings: true, staticHermesModuleFactory},
+          ),
+          visitors,
+        );
+        expect(visitors.visitOther).toHaveBeenCalledTimes(1);
+        expect(visitors.visitOther.mock.calls[0][1].name).toBe('bar');
+      });
+
+      test('reports any other use of the re-export function', () => {
+        const visitors = {
+          visitCall: jest.fn(),
+          visitOther: jest.fn(),
+          visitNonAnalyzableRequire: jest.fn(),
+        };
+        visitDependencyUses(
+          fileFromCode(`require('foo'); const f = _$$_LINK_EXPORTS;`, {
+            liveBindings: true,
+            staticHermesModuleFactory,
+          }),
+          visitors,
+        );
+        expect(visitors.visitNonAnalyzableRequire).toHaveBeenCalledTimes(1);
       });
 
       test('visits a call to a required dependency', () => {

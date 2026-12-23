@@ -43,6 +43,15 @@ type FactoryFn = (
   moduleObject: {exports: {...}, ...},
   exports: {...},
   dependencyMap: ?DependencyMap,
+  // Only with live bindings.
+  linkExports?: LinkExportsFn,
+) => void;
+type ExportsObject = {[key: string]: unknown};
+type LinkExportsFn = (
+  moduleId: ModuleID,
+  exportTo: ExportsObject,
+  names?: ReadonlyArray<string> | string,
+  importedNames?: ReadonlyArray<string> | string,
 ) => void;
 type HotModuleReloadingCallback = () => void;
 type HotModuleReloadingData = {
@@ -541,22 +550,45 @@ function loadModuleImplementation(
     // keep args in sync with defineModuleCode in
     // metro/src/Resolver/index.js
     // and metro/src/ModuleGraph/worker.js
-    factory(
-      global,
-      metroRequire,
-      metroImportDefault,
-      metroImportAll,
-      moduleObject,
-      moduleObject.exports,
-      // Omitted when inlined, but `import()` still reads `paths` from it.
-      dependencyMap ?? EMPTY,
-    );
+    // `dependencyMap` is omitted when inlined, but `import()` still reads `paths`
+    // from it.
+    typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__
+      ? factory(
+          global,
+          metroRequire,
+          metroImportDefault,
+          metroImportAll,
+          moduleObject,
+          moduleObject.exports,
+          dependencyMap ?? EMPTY,
+          metroLinkExports,
+        )
+      : factory(
+          global,
+          metroRequire,
+          metroImportDefault,
+          metroImportAll,
+          moduleObject,
+          moduleObject.exports,
+          dependencyMap ?? EMPTY,
+        );
 
     // avoid removing factory in DEV mode as it breaks HMR
     if (!__DEV__) {
       // $FlowFixMe[incompatible-type]: This is only sound because we never call `factory` again
       module.factory = undefined;
       module.dependencyMap = undefined;
+    }
+
+    if (
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+      __METRO_LIVE_BINDINGS__
+    ) {
+      // Strict equality is faster in Hermes.
+      // eslint-disable-next-line lint/strictly-null
+      if (pendingExportAll !== null) {
+        completeExportAll(pendingExportAll, moduleId, moduleObject.exports);
+      }
     }
 
     if (__DEV__) {
@@ -580,6 +612,12 @@ function loadModuleImplementation(
     module.error = e;
     module.isInitialized = false;
     module.publicModule.exports = undefined;
+    if (
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+      __METRO_LIVE_BINDINGS__
+    ) {
+      forgetExportAll(moduleId);
+    }
     throw e;
   } finally {
     if (__DEV__) {
@@ -1033,6 +1071,21 @@ if (__DEV__) {
     moduleExports: Exports,
     key: string,
   ): boolean => {
+    if (
+      typeof __METRO_LIVE_BINDINGS__ !== 'undefined' &&
+      __METRO_LIVE_BINDINGS__
+    ) {
+      // An export that forwards to another module's is not safe: that export
+      // may be lazy, or a binding that isn't initialized yet.
+      if (moduleExports != null && moduleExports.__esModule) {
+        const descriptor = Object.getOwnPropertyDescriptor(moduleExports, key);
+        return (
+          descriptor == null ||
+          descriptor.get == null ||
+          !forwardingGetters.has(descriptor.get)
+        );
+      }
+    }
     return (
       // Transformed ESM syntax uses getters to support live bindings - we
       // consider those safe. ESM itself does not allow user-defined getters
@@ -1169,3 +1222,208 @@ if (__DEV__) {
     );
   };
 }
+
+// #region Live bindings
+
+// This region is last so that a module system built without live bindings is
+// the same as if the region weren't here. Babel numbers the names that it
+// generates (e.g. `_key2`) in source order, counting those in code that is
+// then removed.
+if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
+  // `export *` declarations that ran while the module they export from, or one
+  // that it exports from in turn, was still loading. Keyed by the ID of the
+  // loading module, each list holds pairs: the exports to complete, and the
+  // exports to complete them from (null for the loading module's own).
+  var pendingExportAll: null | Map<number, Array<null | ExportsObject>> = null;
+
+  // Finds an accessor without creating a descriptor for each export, as
+  // `Object.getOwnPropertyDescriptor` does.
+  // $FlowFixMe[prop-missing] Annex B
+  const lookupGetter = Object.prototype.__lookupGetter__;
+
+  const forward = (
+    exportTo: ExportsObject,
+    exported: string,
+    get: () => unknown,
+  ): void => {
+    Object.defineProperty(exportTo, exported, {enumerable: true, get});
+    if (__DEV__) {
+      forwardingGetters.add(get);
+    }
+  };
+
+  const exportOneFrom = (
+    exportTo: ExportsObject,
+    exported: string,
+    source: Exports,
+    imported: string,
+    isFinal: boolean,
+  ): void => {
+    // Loose equality (`== null`) is slower in Hermes.
+    // eslint-disable-next-line lint/strictly-null
+    if (isFinal && lookupGetter.call(source, imported) === undefined) {
+      exportTo[exported] = source[imported];
+    } else {
+      forward(exportTo, exported, () => source[imported]);
+    }
+  };
+
+  const exportAllFrom = (
+    exportTo: ExportsObject,
+    source: Exports,
+    isLoaded: boolean,
+  ): void => {
+    const keys = Object.keys(source);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      // An ES module's exports already have their own `__esModule`.
+      if (key !== 'default' && !hasOwnProperty.call(exportTo, key)) {
+        exportOneFrom(exportTo, key, source, key, isLoaded);
+      }
+    }
+  };
+
+  // Whether one of the pending `export *` declarations in the list will add to
+  // the given exports.
+  const isExportAllPendingTo = (
+    pending: ReadonlyArray<null | ExportsObject>,
+    exports: Exports,
+  ): boolean => {
+    for (let i = 0; i < pending.length; i += 2) {
+      if (pending[i] === exports) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Forgets the `export *` declarations that were waiting for a module that
+  // threw while loading, from which nothing more will come.
+  var forgetExportAll = (moduleId: number): void => {
+    const pendingByModule = pendingExportAll;
+    if (pendingByModule != null && pendingByModule.delete(moduleId)) {
+      if (pendingByModule.size === 0) {
+        pendingExportAll = null;
+      }
+    }
+  };
+
+  // Gives the `export *` declarations that were waiting for the module to load
+  // the exports that it defined after they ran.
+  var completeExportAll = (
+    pendingByModule: Map<number, Array<null | ExportsObject>>,
+    moduleId: number,
+    exports: Exports,
+  ): void => {
+    const pending = pendingByModule.get(moduleId);
+    if (pending == null) {
+      return;
+    }
+    pendingByModule.delete(moduleId);
+    for (let i = 0; i < pending.length; i += 2) {
+      // $FlowFixMe[incompatible-type] Even entries are never null
+      const exportTo: ExportsObject = pending[i];
+      const source = pending[i + 1] ?? exports;
+      // A CommonJS module may have replaced its exports with nothing.
+      if (source != null) {
+        exportAllFrom(exportTo, source, true);
+      }
+    }
+    if (pendingByModule.size === 0) {
+      pendingExportAll = null;
+      return;
+    }
+    // If these exports are themselves waiting for another module, then so is
+    // everything that was waiting for them.
+    pendingByModule.forEach(otherPending => {
+      if (isExportAllPendingTo(otherPending, exports)) {
+        for (let i = 0; i < pending.length; i++) {
+          otherPending.push(pending[i]);
+        }
+      }
+    });
+  };
+
+  // Passed to module factories as an eighth argument. Defines exports of the
+  // module `moduleId` on `exportTo`, the exports of the calling ES module:
+  // those in `names`, as `importedNames` where any of them differ, or without
+  // `names` every export but `default` that `exportTo` doesn't define itself
+  // (`export *`). In development, the module's name follows the last of these
+  // arguments, so `names` or `importedNames` may be that instead.
+  //
+  // An export that can no longer change is copied. Otherwise it's forwarded
+  // with a getter: while the module is loading, and where the module defines
+  // an accessor, which may be lazy or read a binding that is reassigned.
+  var metroLinkExports: LinkExportsFn = (
+    moduleId,
+    exportTo,
+    names,
+    importedNames,
+  ) => {
+    const source: Exports = metroRequire(moduleId);
+    // $FlowFixMe[incompatible-type] `metroRequire` throws for an unknown module
+    const module: ModuleDefinition = modules.get(moduleId);
+    const isLoaded = !isLoading(moduleId, module);
+
+    // A loaded module still has exports to come while an `export *` of its own
+    // is pending.
+    let isComplete = isLoaded;
+    const pendingByModule = pendingExportAll;
+    if (pendingByModule != null) {
+      pendingByModule.forEach(pending => {
+        if (isExportAllPendingTo(pending, source)) {
+          isComplete = false;
+          if (!Array.isArray(names)) {
+            pending.push(exportTo, source);
+          }
+        }
+      });
+    }
+
+    if (Array.isArray(names)) {
+      for (let i = 0; i < names.length; i++) {
+        const exported = names[i];
+        const imported = Array.isArray(importedNames)
+          ? importedNames[i]
+          : exported;
+        if (imported !== 'default' || (source && source.__esModule)) {
+          exportOneFrom(exportTo, exported, source, imported, isComplete);
+        } else if (isLoaded) {
+          // The default export of a CommonJS module is its exports.
+          exportTo[exported] = source;
+        } else {
+          forward(exportTo, exported, () => metroRequire(moduleId));
+        }
+      }
+      return;
+    }
+
+    if (source == null) {
+      return;
+    }
+    if (!isLoaded) {
+      let waiting = pendingExportAll;
+      if (waiting == null) {
+        waiting = pendingExportAll = new Map();
+      }
+      const pending = waiting.get(moduleId);
+      if (pending == null) {
+        waiting.set(moduleId, [exportTo, null]);
+      } else {
+        pending.push(exportTo, null);
+      }
+    }
+    // What a loaded module has already exported is final, even if it has more
+    // to come.
+    exportAllFrom(exportTo, source, isLoaded);
+  };
+
+  if (__DEV__) {
+    // The getters of exports that forward to another module's. Fast Refresh
+    // doesn't call them: the other module's export may be a CommonJS getter,
+    // or a binding that isn't initialized yet.
+    var forwardingGetters: WeakSet<() => unknown> = new WeakSet();
+  }
+}
+
+// #endregion
