@@ -36,6 +36,9 @@ import template from '@babel/template';
 import nullthrows from 'nullthrows';
 
 export type Options = Readonly<{
+  // With live bindings, whether to check that imports copied from a JSX
+  // runtime are defined (see `JSX_RUNTIMES`).
+  dev?: boolean,
   importDefault: string,
   importAll: string,
   // Give imports and exports ES module live bindings. The name of the function
@@ -146,6 +149,17 @@ const exportDeferredTemplate = template.statement(`
 const esModuleExportTemplate = template.statement(`
   Object.defineProperty(exports, '__esModule', {value: true});
 `);
+
+/**
+ * With live bindings, imports of these exports of React's JSX runtimes are
+ * copied when the importing module loads, as without live bindings. The
+ * runtimes are CommonJS modules that assign each export once, and Node also
+ * copies the named exports of a CommonJS module once it has run. A copy is
+ * only undefined if the runtime is still loading, i.e. in a cycle, and the
+ * runtimes require nothing but `react`.
+ */
+const JSX_RUNTIMES = new Set(['react/jsx-runtime', 'react/jsx-dev-runtime']);
+const JSX_RUNTIME_EXPORTS = new Set(['Fragment', 'jsx', 'jsxDEV', 'jsxs']);
 
 /**
  * Resolution template in case it is requested.
@@ -875,7 +889,8 @@ export default function importExportPlugin({
    * exports, or of `importDefault(m)` for a default import, so that it sees the
    * binding's current value. An import that the module exports is re-exported
    * from its module instead, and a string-named import used as a JSX element
-   * name is copied, because JSX has no computed member access.
+   * name is copied, because JSX has no computed member access. Imports from a
+   * JSX runtime are copied too (see `JSX_RUNTIMES`).
    */
   function lowerImports(
     path: NodePath<Program>,
@@ -908,6 +923,8 @@ export default function importExportPlugin({
         );
       };
       const call = (callee: string) => callWithModule(callee, source, state);
+      const isJSXRuntime = JSX_RUNTIMES.has(source.value);
+      const copiesFromJSXRuntime: Array<Identifier> = [];
       const holders = new Map<string, Identifier>();
       const holderFor = (imported: string): Identifier => {
         const kind = imported === 'default' ? 'default' : 'named';
@@ -959,6 +976,11 @@ export default function importExportPlugin({
                 t.stringLiteral(imported),
                 true,
               );
+        if (isJSXRuntime && JSX_RUNTIME_EXPORTS.has(imported)) {
+          declare(t.identifier(local), read());
+          copiesFromJSXRuntime.push(t.identifier(local));
+          continue;
+        }
         if (
           !isIdentifier &&
           binding.referencePaths.some(reference => reference.isJSXIdentifier())
@@ -971,6 +993,29 @@ export default function importExportPlugin({
         );
       }
 
+      if (state.opts.dev === true && copiesFromJSXRuntime.length > 0) {
+        declarations.push(
+          withLocation(
+            t.ifStatement(
+              copiesFromJSXRuntime
+                .map((id): Expression =>
+                  t.binaryExpression('==', id, t.nullLiteral()),
+                )
+                .reduce((a, b) => t.logicalExpression('||', a, b)),
+              t.throwStatement(
+                t.newExpression(t.identifier('Error'), [
+                  t.stringLiteral(
+                    `Imports from '${source.value}' are undefined. With live ` +
+                      'bindings, they are copied when this module loads, ' +
+                      'so the runtime must not depend on this module.',
+                  ),
+                ]),
+              ),
+            ),
+            loc,
+          ),
+        );
+      }
       if (reexports.length > 0) {
         declarations.push(
           createReexport(source, reexports, loc, state, linkExports),
