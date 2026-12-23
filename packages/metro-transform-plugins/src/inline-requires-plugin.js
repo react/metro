@@ -701,6 +701,9 @@ function isBranch(t: Types, node: Node) {
     // A default value is only evaluated for `undefined`.
     t.isAssignmentPattern(node) ||
     t.isConditionalExpression(node) ||
+    // Field initializers and computed keys of a class run when the class is
+    // defined or when an instance is created, not in source order.
+    t.isClassBody(node) ||
     t.isSwitchStatement(node) ||
     t.isSwitchCase(node) ||
     t.isForStatement(node) ||

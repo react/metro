@@ -733,6 +733,44 @@ describe('processRequest', () => {
     },
   );
 
+  test.each(['code', {code: 'code', map: 'custom map'}])(
+    'serves only the code when a custom serializer returns %j',
+    async bundle => {
+      const processModuleFilter = jest.fn(() => true);
+      server = new Server(
+        mergeConfig(config, {
+          serializer: {
+            customSerializer: async () => bundle,
+            processModuleFilter,
+          },
+        }),
+      );
+
+      const response = await makeRequest('mybundle.bundle');
+
+      expect(response.statusCode).toBe(200);
+      expect(response._getString()).toBe('code');
+      expect(processModuleFilter).not.toHaveBeenCalled();
+    },
+  );
+
+  test('uses the default serializer when an untyped config sets customSerializer to false', async () => {
+    const defaultConfig = mergeConfig(config, {});
+    Reflect.set(defaultConfig.serializer, 'customSerializer', false);
+    server = new Server(defaultConfig);
+
+    const response = await makeRequest('mybundle.bundle');
+    expect(response.statusCode).toBe(200);
+    expect(response._getString()).toContain('__d(function() {entry();}');
+
+    const {code} = await server.build({
+      ...Server.DEFAULT_BUNDLE_OPTIONS,
+      entryFile: 'mybundle.js',
+      platform: undefined,
+    });
+    expect(code).toContain('__d(function() {entry();}');
+  });
+
   test('does not rebuild the graph when requesting the sourcemaps after having requested the same bundle', async () => {
     expect((await makeRequest('mybundle.bundle?platform=ios')).statusCode).toBe(
       200,
@@ -1234,6 +1272,28 @@ describe('processRequest', () => {
           expect.any(Object),
           expect.objectContaining({excludeSource}),
         );
+      },
+    );
+
+    test.each([
+      ['code', expect.stringContaining('"version":3')],
+      [{code: 'code', map: 'custom map'}, 'custom map'],
+    ])(
+      'returns code and a map when a custom serializer returns %j',
+      async (bundle, expectedMap) => {
+        server = new Server(
+          mergeConfig(config, {
+            serializer: {customSerializer: async () => bundle},
+          }),
+        );
+
+        const result = await server.build({
+          ...Server.DEFAULT_BUNDLE_OPTIONS,
+          entryFile: 'mybundle.js',
+          platform: undefined,
+        });
+
+        expect(result).toEqual({code: 'code', map: expectedMap});
       },
     );
 

@@ -10,7 +10,9 @@
 
 'use strict';
 
-const {transform} = require('../index.js');
+const {getCacheKey, transform} = require('../index.js');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const PROJECT_ROOT = path.sep === '/' ? '/my/project' : 'C:\\my\\project';
@@ -151,3 +153,51 @@ test.each([
     expect(callerValue).toBe(expected);
   },
 );
+
+describe('getCacheKey', () => {
+  let projectRoot;
+
+  beforeEach(() => {
+    projectRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'metro-babel-transformer-'),
+    );
+    fs.writeFileSync(path.join(projectRoot, 'package.json'), '{}');
+  });
+
+  afterEach(() => {
+    fs.rmSync(projectRoot, {recursive: true, force: true});
+  });
+
+  test.each(['.babelrc', 'babel.config.json'])(
+    'changes when %s in the project root changes',
+    configFile => {
+      const configPath = path.join(projectRoot, configFile);
+      fs.writeFileSync(configPath, '{"plugins": []}');
+      const before = getCacheKey({projectRoot});
+      fs.writeFileSync(configPath, '{"plugins": [], "comments": false}');
+      const after = getCacheKey({projectRoot});
+
+      expect(before).not.toBe('');
+      expect(after).not.toBe(before);
+    },
+  );
+
+  test('changes when the "babel" key of package.json changes', () => {
+    const packagePath = path.join(projectRoot, 'package.json');
+    fs.writeFileSync(packagePath, '{"babel": {"plugins": []}}');
+    const before = getCacheKey({projectRoot});
+    fs.writeFileSync(packagePath, '{"babel": {"comments": false}}');
+
+    expect(before).not.toBe('');
+    expect(getCacheKey({projectRoot})).not.toBe(before);
+  });
+
+  test('accepts a config with "ignore" patterns', () => {
+    fs.writeFileSync(
+      path.join(projectRoot, 'babel.config.json'),
+      '{"ignore": ["./vendor"]}',
+    );
+
+    expect(getCacheKey({projectRoot})).not.toBe('');
+  });
+});

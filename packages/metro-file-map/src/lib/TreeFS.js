@@ -528,7 +528,7 @@ export default class TreeFS implements MutableFileSystem {
           metadata[H.VISITED] === 1
         ) {
           // Content matches - update modified time but don't revisit
-          const updatedMetadata = [...metadata];
+          const updatedMetadata: FileMetadata = [...metadata];
           updatedMetadata[H.MTIME] = newMetadata[H.MTIME];
           changedFiles.set(canonicalPath, updatedMetadata);
         } else if (

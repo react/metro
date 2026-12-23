@@ -182,6 +182,10 @@ export default async function main(
           lineBuffer = lines[lines.length - 1];
           callback();
         },
+        flush(callback) {
+          // The last line may not end with a newline.
+          callback(null, lineBuffer);
+        },
       });
 
       const symbolicateLines: Transform = new Transform({
@@ -195,6 +199,8 @@ export default async function main(
         objectMode: true,
       });
 
+      // Don't split multi-byte characters between chunks.
+      stdin.setEncoding('utf8');
       await waitForStream(
         stdin.pipe(streamToLines).pipe(symbolicateLines).pipe(stdout),
       );

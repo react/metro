@@ -574,6 +574,57 @@ describe('inline-requires', () => {
     });
   });
 
+  test.each([
+    [
+      'a static field',
+      'const foo = require("foo");',
+      'class A { x = foo.a; static y = foo.a; }',
+      'A.y',
+    ],
+    [
+      'a computed key',
+      'const foo = require("foo");',
+      'class A { x = foo.a; [foo.a] = 2; }',
+      'Object.keys(instance)[1]',
+    ],
+    [
+      'a static field, destructured',
+      'const {a} = require("foo");',
+      'class A { x = a; static y = a; }',
+      'A.y',
+    ],
+  ])(
+    'memoizes a require in a class body when a later field, in %s, runs first',
+    (_, declaration, classDeclaration, read) => {
+      const code = nullthrows(
+        babel.transformSync(
+          [
+            declaration,
+            'out.push("before class");',
+            classDeclaration,
+            'out.push("after class");',
+            'const instance = new A();',
+            `out.push(${read}, instance.x);`,
+          ].join('\n'),
+          {
+            babelrc: false,
+            configFile: false,
+            plugins: [[inlineRequiresPlugin, {memoizeCalls: true}]],
+          },
+        )?.code,
+      );
+      const out: Array<unknown> = [];
+      vm.runInNewContext(code, {
+        require: () => {
+          out.push('require');
+          return {a: 'k'};
+        },
+        out,
+      });
+      expect(out).toEqual(['before class', 'require', 'after class', 'k', 'k']);
+    },
+  );
+
   const transform = (
     source: ReadonlyArray<string>,
     plugins?: Plugins = [[inlineRequiresPlugin, {}]],

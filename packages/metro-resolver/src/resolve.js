@@ -649,9 +649,13 @@ function resolveHastePackage(
 }
 
 class MissingFileInHastePackageError extends Error {
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   candidates: FileAndDirCandidates;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   moduleName: string;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   packageName: string;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   pathInModule: string;
 
   constructor(opts: {

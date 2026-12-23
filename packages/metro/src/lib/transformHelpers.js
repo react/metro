@@ -36,6 +36,7 @@ type TransformOptionsWithRawInlines = Readonly<{
 const baseIgnoredInlineRequires = [
   'React',
   'react',
+  'react/compiler-runtime',
   'react/jsx-dev-runtime',
   'react/jsx-runtime',
   'react-compiler-runtime',
