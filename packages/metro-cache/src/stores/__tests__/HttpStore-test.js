@@ -307,6 +307,34 @@ describe('HttpStore', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  test.each(['get', 'set'])(
+    '%s() retries a connection lost mid-response when retryNetworkErrors is set',
+    async method => {
+      jest.useRealTimers();
+      const store = new HttpStore({
+        endpoint: 'http://example.com',
+        maxAttempts: 2,
+        retryNetworkErrors: true,
+      });
+      const {request} = jest.requireMock('node:http');
+
+      request.mockImplementation((opts, callback) => {
+        const err = new Error('aborted');
+        err.code = 'ECONNRESET';
+        callback(
+          request.mock.calls.length === 1
+            ? responseError(err)
+            : responseHttpOk('{"foo":42}'),
+        );
+        return new PassThrough().resume();
+      });
+
+      await store[method](Buffer.from('key'), {foo: 42});
+
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
   test('get() includes HTTP error body in rejection with debug: true', done => {
     const store = new HttpStore({endpoint: 'http://example.com', debug: true});
     const promise = store.get(Buffer.from('key'));
@@ -377,7 +405,7 @@ describe('HttpStore', () => {
     jest.runAllTimers();
 
     promise.catch(err => {
-      expect(err).toBeInstanceOf(Error);
+      expect(err).toBeInstanceOf(HttpStore.NetworkError);
       expect(err.message).toBe('ENOTFOUND');
       done();
     });
@@ -454,7 +482,7 @@ describe('HttpStore', () => {
     jest.runAllTimers();
 
     promise.catch(err => {
-      expect(err).toBeInstanceOf(Error);
+      expect(err).toBeInstanceOf(HttpStore.NetworkError);
       expect(err.message).toBe('ENOTFOUND');
       done();
     });

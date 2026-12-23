@@ -283,7 +283,10 @@ export default class HttpStore<T> {
           }
         });
 
-        res.on('error', err => gunzipped.emit('error', err));
+        // The connection can still fail once the response has started.
+        res.on('error', err => {
+          reject(new NetworkError(err.message, err.code));
+        });
       });
 
       req.on('error', err => {
@@ -386,7 +389,7 @@ export default class HttpStore<T> {
         }
 
         res.on('error', err => {
-          reject(err);
+          reject(new NetworkError(err.message, err.code));
         });
 
         res.on('end', () => {
