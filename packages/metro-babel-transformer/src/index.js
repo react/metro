@@ -18,6 +18,7 @@ import {
   transformFromAstSync,
 } from '@babel/core';
 import {getCacheKey as getFileCacheKey} from 'metro-cache-key';
+import path from 'node:path';
 import nullthrows from 'nullthrows';
 
 type BabelTransformOptions = NonNullable<
@@ -185,6 +186,11 @@ function getCacheKey(options?: BabelTransformerCacheKeyOptions): string {
   const partialConfig = loadPartialConfigSync({
     cwd: options.projectRoot,
     root: options.projectRoot,
+    // Babel looks for `.babelrc` and `package.json#babel` files from the file
+    // it compiles, and matches `only` and `ignore` against it. Without a
+    // filename it skips the former and throws on the latter. The file doesn't
+    // need to exist.
+    filename: path.join(options.projectRoot ?? process.cwd(), 'index.js'),
     babelrc: options.enableBabelRCLookup ?? true,
   });
 
