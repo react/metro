@@ -859,6 +859,7 @@ export default function importExportPlugin({
           );
         }
       }
+      t.inheritLeadingComments(declarations[0], node);
       lowered.set(node, declarations);
     }
 
