@@ -62,6 +62,11 @@ export type Options = Readonly<{
   // Whether the modules have live bindings, in which case each is defined with
   // its flags after the dependency map: `__d(factory, id, deps, flags)`.
   unstable_liveBindings?: boolean,
+  // Whether the dependency at a path is an ES module that keeps its exports
+  // object, so that its imports can skip their helpers (see
+  // `requireESModuleImports`). False for a module with
+  // `unstable_mayReplaceRequiredExports` in its output.
+  unstable_isKnownESModule?: (absolutePath: string) => boolean,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
   // `isResolvedDependency` has narrowed the dep. Default builds a `.bundle?`
@@ -85,19 +90,43 @@ export function wrapModule(module: Module<>, options: Options): string {
     return output.data.code;
   }
 
-  const code = inlineModuleIdPlaceholder(
+  let code = inlineModuleIdPlaceholder(
     output.data.code,
     options.createModuleId(module.path),
   );
 
+  const liveImportCallNames = output.data.unstable_liveImportCallNames;
+  const isKnownESModule = options.unstable_isKnownESModule;
+  const dependencyMapReservedName =
+    options.unstable_inlineDependencyMap === true
+      ? options.dependencyMapReservedName
+      : null;
+  // Only a `require` of a literal module ID is cheaper than the helper.
   if (
-    options.unstable_inlineDependencyMap === true &&
-    options.dependencyMapReservedName != null
+    liveImportCallNames != null &&
+    isKnownESModule != null &&
+    dependencyMapReservedName != null
   ) {
+    const dependencies = Array.from(module.dependencies.values());
+    code = requireESModuleImports(
+      code,
+      liveImportCallNames,
+      dependencyMapReservedName,
+      index => {
+        const dependency = dependencies[index];
+        return (
+          isResolvedDependency(dependency) &&
+          isKnownESModule(dependency.absolutePath)
+        );
+      },
+    );
+  }
+
+  if (dependencyMapReservedName != null) {
     return wrapModuleWithInlinedDependencyIds(
       module,
       code,
-      options.dependencyMapReservedName,
+      dependencyMapReservedName,
       options,
     );
   }
@@ -138,6 +167,49 @@ export function inlineModuleIdPlaceholder(
     code.slice(0, index) +
     idStr.padEnd(MODULE_ID_PLACEHOLDER.length) +
     code.slice(index + MODULE_ID_PLACEHOLDER.length)
+  );
+}
+
+// Whitespace that keeps what follows it on the same line.
+const WS = '[\t ]*';
+
+// The source of a pattern that matches a dependency map reference, as
+// `inlineModuleIdReferences` defines one, and captures its index.
+function getDependencyMapReferencePattern(
+  dependencyMapReservedName: string,
+): string {
+  return (
+    escapeRegex(dependencyMapReservedName) + `${WS}\\[${WS}([0-9]+)${WS}\\]`
+  );
+}
+
+/**
+ * Rewrites calls of the given import helpers for known ES modules to
+ * `require(<dependency>)`, which returns the same object unless the module
+ * throws while loading, padded so that each token keeps its position and the
+ * source map stays valid:
+ *
+ *   _$$_IMPORT_DEFAULT(_dependencyMap[0]).default
+ *   require           (_dependencyMap[0]).default
+ *
+ * Calls are found by pattern, as in `inlineModuleIdReferences`.
+ */
+export function requireESModuleImports(
+  code: string,
+  importCallNames: ReadonlyArray<string>,
+  dependencyMapReservedName: string,
+  isESModuleDependency: (dependencyIndex: number) => boolean,
+): string {
+  return code.replace(
+    new RegExp(
+      `(${importCallNames.map(escapeRegex).join('|')})` +
+        `(${WS}\\(${WS}${getDependencyMapReferencePattern(dependencyMapReservedName)}${WS}\\))`,
+      'g',
+    ),
+    (call, callName, dependencyArgument, dependencyIndex) =>
+      isESModuleDependency(Number.parseInt(dependencyIndex, 10))
+        ? 'require'.padEnd(callName.length) + dependencyArgument
+        : call,
   );
 }
 
@@ -382,9 +454,8 @@ export function inlineModuleIdReferences(
         'This is an internal error in Metro.',
     );
   }
-  const WS = '[\t ]*';
   const depMapReferenceRegex = new RegExp(
-    escapeRegex(dependencyMapReservedName) + `${WS}\\[${WS}([0-9]+)${WS}\\]`,
+    getDependencyMapReferencePattern(dependencyMapReservedName),
     'g',
   );
   const inlinedCode = code.replace(depMapReferenceRegex, (match, depIndex) => {

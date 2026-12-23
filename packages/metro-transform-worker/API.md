@@ -21,6 +21,8 @@ export type JsOutput = Readonly<{
     map: VlqMap;
     functionMap: null | undefined | FBSourceFunctionMap;
     isESModule?: boolean | undefined;
+    unstable_liveImportCallNames?: ReadonlyArray<string> | undefined;
+    unstable_mayReplaceRequiredExports?: true | undefined;
     unstable_isMarkedByModuleSystem?: true | undefined;
     unstable_exportsOwnValues?: true | undefined;
     unstable_assetUrlPath?: string | undefined;
