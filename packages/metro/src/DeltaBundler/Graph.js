@@ -97,12 +97,12 @@ type InternalOptions<T> = Readonly<{
   onDependencyAdd: () => unknown,
   onDependencyAdded: () => unknown,
   resolve: Options<T>['resolve'],
-  transform: Options<T>['transform'],
+  transformFn: Options<T>['transformFn'],
   shallow: boolean,
 }>;
 
 function getInternalOptions<T>({
-  transform,
+  transformFn,
   resolve,
   onProgress,
   lazy,
@@ -117,7 +117,7 @@ function getInternalOptions<T>({
     onDependencyAdded: () => onProgress && onProgress(++numProcessed, total),
     resolve,
     shallow,
-    transform,
+    transformFn,
   };
 }
 
@@ -380,9 +380,9 @@ export class Graph<T = MixedOutput> {
           moduleFilter(dependency.absolutePath, virtualSource)
         );
       },
-      transform: async (absolutePath, virtualSource) => {
+      transformFn: async (absolutePath, virtualSource) => {
         options.onDependencyAdd();
-        const result = await options.transform(absolutePath, virtualSource);
+        const result = await options.transformFn(absolutePath, virtualSource);
         options.onDependencyAdded();
         return result;
       },

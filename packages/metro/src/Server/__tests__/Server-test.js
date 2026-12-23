@@ -835,7 +835,7 @@ describe('processRequest', () => {
       onProgress: expect.any(Function),
       resolve: expect.any(Function),
       shallow: false,
-      transform: expect.any(Function),
+      transformFn: expect.any(Function),
       transformOptions: {
         customTransformOptions: {},
         dev: true,
@@ -938,7 +938,7 @@ describe('processRequest', () => {
       onProgress: expect.any(Function),
       resolve: expect.any(Function),
       shallow: false,
-      transform: expect.any(Function),
+      transformFn: expect.any(Function),
       transformOptions: {
         customTransformOptions: {},
         dev: true,
@@ -1326,7 +1326,7 @@ describe('processRequest', () => {
         onProgress: null,
         resolve: expect.any(Function),
         shallow: false,
-        transform: expect.any(Function),
+        transformFn: expect.any(Function),
         transformOptions: {
           customTransformOptions: {},
           dev: true,

@@ -46,7 +46,7 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
       throw new Error('Never called');
     },
     shallow: false,
-    transform: (modulePath: string) => {
+    transformFn: (modulePath: string) => {
       throw new Error('Never called');
     },
     transformOptions: {

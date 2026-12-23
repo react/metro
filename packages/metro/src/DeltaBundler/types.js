@@ -220,7 +220,7 @@ export type BundlerResolution =
 
 export type Options<T = MixedOutput> = Readonly<{
   resolve: ResolveFn,
-  transform: TransformFn<T>,
+  transformFn: TransformFn<T>,
   transformOptions: TransformInputOptions,
   onProgress: ?(numProcessed: number, total: number) => unknown,
   lazy: boolean,
