@@ -125,7 +125,7 @@ describe('inline constants', () => {
       var b = a.__METRO_LIVE_BINDINGS__ ? __METRO_LIVE_BINDINGS__ : null;
       var c = a ? typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__ : null;
       if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
-        var live = 1;
+        const live = 1;
         live();
       }
       if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) live();
@@ -143,8 +143,10 @@ describe('inline constants', () => {
             var a = true;
             var b = a.__METRO_LIVE_BINDINGS__ ? __METRO_LIVE_BINDINGS__ : null;
             var c = a ? true : null;
-            var live = 1;
-            live();
+            {
+              const live = 1;
+              live();
+            }
             live();
             live(1);
           `,

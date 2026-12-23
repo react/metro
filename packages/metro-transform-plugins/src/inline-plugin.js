@@ -193,8 +193,6 @@ export default function inlinePlugin(
           const branch = value ? parent.consequent : parent.alternate;
           if (branch == null) {
             parentPath?.remove();
-          } else if (branch.type === 'BlockStatement') {
-            parentPath?.replaceWithMultiple([...branch.body]);
           } else {
             parentPath?.replaceWith(branch);
           }
