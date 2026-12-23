@@ -33,26 +33,35 @@ function record({
 function changes({
   addedOrRemoved = [],
   modified = [],
+  symlinks = [],
   hasteNames = [],
 }: {
   addedOrRemoved?: ReadonlyArray<string>,
   modified?: ReadonlyArray<string>,
+  symlinks?: ReadonlyArray<string>,
   hasteNames?: ReadonlyArray<string> | 'all',
 }): ObservedChanges {
   return {
-    addedOrRemoved: new Set(addedOrRemoved),
+    // As from a change event, in which a symlink is also added or modified.
+    addedOrRemoved: new Set([...addedOrRemoved, ...symlinks]),
     modified: new Set(modified),
+    symlinks: new Set(symlinks),
     hasteNames: hasteNames === 'all' ? 'all' : new Set(hasteNames),
   };
 }
 
 describe('ObservationIndex', () => {
   let index: ObservationIndex<string>;
+  // A path missing beneath a real directory
+  const missingInDir = path.join('src', 'node_modules', '@s');
 
   beforeEach(() => {
     index = new ObservationIndex();
     // Lookups that observed one path's existence, given as the path
-    index.set('existence', record({lookups: ['a.ios.js', 'node_modules']}));
+    index.set(
+      'existence',
+      record({lookups: ['a.ios.js', 'node_modules', missingInDir]}),
+    );
     index.set(
       'content',
       record({lookups: [{existence: ['b.ios.js'], content: ['link', 'dir']}]}),
@@ -65,6 +74,11 @@ describe('ObservationIndex', () => {
     [{addedOrRemoved: ['a.ios.js']}, ['existence']],
     [{addedOrRemoved: ['node_modules']}, ['existence']],
     [{modified: ['a.ios.js']}, []],
+    // And by a symlink above it, which may replace a real directory
+    [{symlinks: [path.join('src', 'node_modules')]}, ['existence']],
+    [{symlinks: ['src']}, ['existence']],
+    [{symlinks: [path.join('src', 'node')]}, []],
+    [{symlinks: [missingInDir]}, ['existence']],
     // Content by modification, as well as by addition or removal
     [{modified: ['link']}, ['content']],
     [{modified: ['dir']}, ['content']],
@@ -86,6 +100,16 @@ describe('ObservationIndex', () => {
     expect(index.getInvalidated(changes(given))).toEqual(new Set(expected));
   });
 
+  test('invalidates a key whose lookup observed a path beneath a symlink', () => {
+    index.set(
+      'nested',
+      record({lookups: [{existence: [path.join('lib', 'x.js')], content: []}]}),
+    );
+    expect(index.getInvalidated(changes({symlinks: ['lib']}))).toEqual(
+      new Set(['nested']),
+    );
+  });
+
   test('sees content first observed after a batch that only modified it', () => {
     const modification = changes({modified: ['g.json']});
     expect(index.getInvalidated(modification)).toEqual(new Set());
@@ -95,6 +119,19 @@ describe('ObservationIndex', () => {
       record({lookups: [{existence: [], content: ['g.json']}]}),
     );
     expect(index.getInvalidated(modification)).toEqual(new Set(['later']));
+  });
+
+  test.each([
+    [[path.join('src', 'node_modules'), 'lib'], ['existence']],
+    [['src', path.join('x', 'y', 'z')], ['existence']],
+    [[path.join('src', 'node'), path.join('src', 'node_modules', '@')], []],
+  ])('symlinks %j among many others invalidate %j', (given, expected) => {
+    const others = Array.from({length: 10000}, (_, i) =>
+      path.join('others', String(i), 'x'.repeat(i % 50)),
+    );
+    expect(
+      index.getInvalidated(changes({symlinks: [...others, ...given]})),
+    ).toEqual(new Set(expected));
   });
 
   test('replaces, and forgets, what a key observed', () => {
@@ -151,13 +188,24 @@ describe('getObservedChanges', () => {
     [{addedFiles: [file(inParent)]}, [inParent], ['..']],
     // A modified file doesn't
     [{modifiedFiles: [file(inDir)]}, [], [inDir]],
-    // A symlink is reported as modified when it replaces a file
-    [{modifiedFiles: [file(inDir, true)]}, [inDir], [inDir]],
   ])('changes %j add or remove %j and modify %j', (given, added, modified) => {
     expect(getObservedChanges(changeEvent(given), null)).toEqual(
       changes({addedOrRemoved: added, modified}),
     );
   });
+
+  test.each([
+    [{addedFiles: [file(inDir, true)]}, [inDir], ['dir']],
+    // A symlink is reported as modified when it replaces a file
+    [{modifiedFiles: [file(inDir, true)]}, [inDir], [inDir]],
+  ])(
+    'changes %j to a symlink add or remove %j and modify %j',
+    (given, added, modified) => {
+      expect(getObservedChanges(changeEvent(given), null)).toEqual(
+        changes({addedOrRemoved: added, modified, symlinks: [inDir]}),
+      );
+    },
+  );
 
   const hastePlugin = new HastePlugin({
     enableHastePackages: false,
