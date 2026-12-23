@@ -215,11 +215,9 @@ export type JsOutput = Readonly<{
     // whether the runtime interop helpers treat it as an ES module. Unset when
     // that can't be determined statically.
     isESModule?: boolean,
-    // With `unstable_liveBindings`, set for an ES module that doesn't define
-    // `__esModule` on its exports, because the module system does so before
-    // the module runs. The serializer passes this on in the module's flags
-    // (see `MODULE_FLAGS`). Unlike `isESModule`, it is also set for a module
-    // that replaces `module.exports`.
+    // With `unstable_liveBindings`, set for an ES module whose `__esModule` the
+    // module system defines, through its flags (`MODULE_FLAGS`). Unlike
+    // `isESModule`, also set for a module that replaces `module.exports`.
     unstable_isMarkedByModuleSystem?: true,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
