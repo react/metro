@@ -1618,12 +1618,16 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
     exportAllFrom(exportTo, source, isLoaded, isCopyable);
   };
 
-  // Passed to module factories as an eighth argument, to re-export from the
-  // module `moduleId`. Takes the calling module's exports and then the names,
-  // as `exportFrom`. With the names first, they are lazy exports: the first
-  // read of any of them requires the module and redefines them all as
-  // `exportFrom` does. In development, the module's name follows the last
-  // argument, so `names` or `importedNames` may be that instead.
+  // Passed to module factories as an eighth argument, for an ES module to
+  // re-export from the module `moduleId`. With the calling module's exports
+  // and then the names to export, as `exportFrom`. With the names first, they
+  // are lazy exports, unless the module has already loaded: reading any of
+  // them requires the module and redefines them all as `exportFrom` defines
+  // them, so only the first read of an export that can no longer change goes
+  // through an accessor.
+  //
+  // In development, the module's name follows the last of these arguments, so
+  // `names` or `importedNames` may be that instead.
   var metroLinkExports: LinkExportsFn = (
     moduleId,
     exportTo,
@@ -1636,6 +1640,22 @@ if (typeof __METRO_LIVE_BINDINGS__ !== 'undefined' && __METRO_LIVE_BINDINGS__) {
       const lazyNames = exportTo;
       // $FlowFixMe[incompatible-type] The calling module's exports follow the names
       const lazyExportTo: ExportsObject = names;
+      // Reading the exports of a module that has loaded loads nothing.
+      const sourceModule = modules.get(moduleIdReallyIsNumber);
+      if (
+        sourceModule &&
+        sourceModule.isInitialized &&
+        !isLoading(moduleIdReallyIsNumber, sourceModule)
+      ) {
+        exportFrom(
+          moduleIdReallyIsNumber,
+          lazyExportTo,
+          lazyNames,
+          importedNames,
+          false,
+        );
+        return;
+      }
       const load = () =>
         exportFrom(
           moduleIdReallyIsNumber,
