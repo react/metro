@@ -239,6 +239,10 @@ export type JsOutput = Readonly<{
     // value that the module assigns itself, which can be copied once the
     // module has loaded. Also passed on in the module's flags.
     unstable_exportsOwnValues?: true,
+    // With `unstable_isMarkedByModuleSystem`, set where the module may assign
+    // an export again after it has loaded, so that its exports can't be
+    // copied. Also passed on in the module's flags.
+    unstable_mayReassignExports?: true,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
@@ -380,7 +384,11 @@ async function transformJS(
   // so the module doesn't define `__esModule` itself.
   const moduleSystemMarksESModule =
     liveBindings && config.unstable_disableModuleWrapping !== true;
-  const importExportOut: {isESModule: boolean, exportsOwnValues?: boolean} = {
+  const importExportOut: {
+    isESModule: boolean,
+    exportsOwnValues?: boolean,
+    mayReassignExports?: boolean,
+  } = {
     isESModule: false,
   };
   if (options.experimentalImportSupport === true) {
@@ -485,11 +493,17 @@ async function transformJS(
   const markedByModuleSystemData: {
     unstable_isMarkedByModuleSystem?: true,
     unstable_exportsOwnValues?: true,
-  } = isMarkedByModuleSystem
-    ? importExportOut.exportsOwnValues === true
-      ? {unstable_isMarkedByModuleSystem: true, unstable_exportsOwnValues: true}
-      : {unstable_isMarkedByModuleSystem: true}
-    : {};
+    unstable_mayReassignExports?: true,
+  } = {};
+  if (isMarkedByModuleSystem) {
+    markedByModuleSystemData.unstable_isMarkedByModuleSystem = true;
+    if (importExportOut.exportsOwnValues === true) {
+      markedByModuleSystemData.unstable_exportsOwnValues = true;
+    }
+    if (importExportOut.mayReassignExports === true) {
+      markedByModuleSystemData.unstable_mayReassignExports = true;
+    }
+  }
   const minify =
     options.minify &&
     options.unstable_transformProfile !== 'hermes-canary' &&

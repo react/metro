@@ -54,8 +54,14 @@ export type Options = Readonly<{
   resolve: boolean,
   // With live bindings, `out.exportsOwnValues` says whether every export of an
   // ES module is a value that the module assigns to its exports itself, so
-  // that none is an accessor or a re-export.
-  out?: {isESModule: boolean, exportsOwnValues?: boolean, ...},
+  // that none is an accessor or a re-export, and none changes once the module
+  // has loaded. `out.mayReassignExports` says whether one may change then.
+  out?: {
+    isESModule: boolean,
+    exportsOwnValues?: boolean,
+    mayReassignExports?: boolean,
+    ...
+  },
 }>;
 
 type State = {
@@ -75,6 +81,8 @@ type State = {
   // Whether the source refers to the module's `exports` or `module` itself,
   // e.g. to define an accessor.
   usesModuleObjects: boolean,
+  // Whether the module may assign an export again after it has loaded.
+  mayReassignExports: boolean,
   importDefault: Node,
   importAll: Node,
   opts: Options,
@@ -813,6 +821,7 @@ export default function importExportPlugin({
           state.deferredExports = [];
           state.usesModuleObjects =
             path.scope.hasGlobal('exports') || path.scope.hasGlobal('module');
+          state.mayReassignExports = false;
           state.importAll = t.identifier(state.opts.importAll);
           state.importDefault = t.identifier(state.opts.importDefault);
 
@@ -892,11 +901,14 @@ export default function importExportPlugin({
                 state.exportAll.length === 0 &&
                 state.reexported.length === 0 &&
                 state.deferredExports.length === 0 &&
-                !state.usesModuleObjects;
+                !state.usesModuleObjects &&
+                !state.mayReassignExports;
+              state.opts.out.mayReassignExports = state.mayReassignExports;
             }
           } else if (state.opts.out) {
             state.opts.out.isESModule = false;
             state.opts.out.exportsOwnValues = false;
+            state.opts.out.mayReassignExports = false;
           }
         },
       },
@@ -1138,10 +1150,77 @@ export default function importExportPlugin({
     }
   }
 
+  /** An expression that assigns `value` to each of the exports `names`. */
+  function assignToExports(
+    names: ReadonlyArray<string>,
+    value: Expression,
+  ): Expression {
+    return names.reduce<Expression>(
+      (assigned, name) =>
+        t.assignmentExpression(
+          '=',
+          t.memberExpression(t.identifier('exports'), t.identifier(name)),
+          assigned,
+        ),
+      value,
+    );
+  }
+
   /**
-   * Exports each top-level binding as soon as it's defined. Function
-   * declarations, and bindings exported through an accessor because they are
-   * reassigned or `export defer`, are exported before any import is evaluated.
+   * Whether an assignment to an exported binding can assign its exports too:
+   * any operator assigning the binding alone, where `exports` is the module's.
+   * Destructuring, `for…in` and `for…of` heads and redeclarations don't, and
+   * any one of them exports the binding through an accessor instead.
+   */
+  function canExportWhereAssigned(violation: NodePath<>): boolean {
+    const {node} = violation;
+    return (
+      (node.type === 'UpdateExpression' ||
+        (node.type === 'AssignmentExpression' &&
+          node.left.type === 'Identifier')) &&
+      violation.scope.getBinding('exports') == null
+    );
+  }
+
+  /**
+   * Has an assignment to `local` assign its exports `remotes` too, so that
+   * `x = v` and `++x` become `exports.x = x = v` and `exports.x = ++x`.
+   */
+  function exportWhereAssigned(
+    violation: NodePath<>,
+    local: string,
+    remotes: ReadonlyArray<string>,
+  ): void {
+    const {node} = violation;
+    const assign = (value: Expression) =>
+      withLocation(assignToExports(remotes, value), node.loc);
+    if (node.type !== 'UpdateExpression' || node.prefix === true) {
+      // $FlowFixMe[incompatible-type] Only assignments and updates get here
+      violation.replaceWith(assign(node));
+    } else if (violation.parent.type === 'ExpressionStatement') {
+      violation.replaceWith(
+        assign(t.updateExpression(node.operator, node.argument, true)),
+      );
+    } else {
+      // `x++` whose value is used becomes `(_x = x++, exports.x = x, _x)`, with
+      // `_x` declared in the module, as no code runs between its uses.
+      const previous = violation.scope
+        .getProgramParent()
+        .generateDeclaredUidIdentifier(local);
+      violation.replaceWith(
+        t.sequenceExpression([
+          t.assignmentExpression('=', t.cloneNode(previous), node),
+          assign(t.identifier(local)),
+          t.cloneNode(previous),
+        ]),
+      );
+    }
+  }
+
+  /**
+   * Exports each top-level binding as soon as it's defined, and again wherever
+   * it's reassigned. Function declarations, and bindings exported through an
+   * accessor, e.g. `export defer`, are exported before any import is evaluated.
    * With `export *`, explicit exports that aren't defined yet are declared
    * first, so that `export *` skips them.
    */
@@ -1149,6 +1228,10 @@ export default function importExportPlugin({
     const body = path.node.body;
     const declarations = new Map<string, Statement>();
     for (const statement of body) {
+      // An export follows its declaration, not a loop or a label of its name.
+      if (!isDeclaration(statement)) {
+        continue;
+      }
       for (const name of Object.keys(t.getOuterBindingIdentifiers(statement))) {
         declarations.set(name, statement);
       }
@@ -1158,10 +1241,33 @@ export default function importExportPlugin({
     const afterStatement = new Map<Node, Array<Statement>>();
     const atEnd: Array<Statement> = [];
     const definedLater: Array<string> = [...state.reexported];
+    const reassigned = new Map<
+      string,
+      {readonly violations: ReadonlyArray<NodePath<>>, remotes: Array<string>},
+    >();
     getLocalExports(state).forEach(({local, remote, loc}) => {
-      if ((path.scope.getBinding(local)?.constantViolations.length ?? 0) > 0) {
-        exportDeferred(remote, t.identifier(local), loc, state);
-        return;
+      const violations = path.scope.getBinding(local)?.constantViolations;
+      if (violations != null && violations.length > 0) {
+        // An assignment in a function or a class may run after the module has
+        // loaded, and only the module's flags tell other modules not to copy
+        // its exports then.
+        const mayChangeAfterLoad = violations.some(
+          violation =>
+            violation.findParent(p => p.isFunction() || p.isClass()) != null,
+        );
+        if (
+          !violations.every(canExportWhereAssigned) ||
+          (mayChangeAfterLoad && state.opts.moduleSystemMarksESModule !== true)
+        ) {
+          exportDeferred(remote, t.identifier(local), loc, state);
+          return;
+        }
+        if (mayChangeAfterLoad) {
+          state.mayReassignExports = true;
+        }
+        const assigned = reassigned.get(local) ?? {violations, remotes: []};
+        assigned.remotes.push(remote);
+        reassigned.set(local, assigned);
       }
       const assignment = withLocation(
         exportTemplate({
@@ -1185,17 +1291,18 @@ export default function importExportPlugin({
       }
     });
 
+    reassigned.forEach(({violations, remotes}, local) =>
+      violations.forEach(violation =>
+        exportWhereAssigned(violation, local, remotes),
+      ),
+    );
+
     const declared: Array<Statement> = [];
     if (state.exportAll.length > 0 && definedLater.length > 0) {
       declared.push(
         t.expressionStatement(
-          definedLater.reduce<Expression>(
-            (value, name) =>
-              t.assignmentExpression(
-                '=',
-                t.memberExpression(t.identifier('exports'), t.identifier(name)),
-                value,
-              ),
+          assignToExports(
+            definedLater,
             t.unaryExpression('void', t.numericLiteral(0)),
           ),
         ),

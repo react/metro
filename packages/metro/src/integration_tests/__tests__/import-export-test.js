@@ -222,6 +222,24 @@ test.each([[false], [true]])(
   },
 );
 
+test.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  'reads exports that their module reassigns through re-exports with unstable_liveBindings (dev: %s, inline requires: %s)',
+  async (dev, inlineRequires) => {
+    const result = await build('import-export-reassigned/index.js', {
+      dev,
+      inlineRequires,
+      liveBindings: true,
+    });
+
+    expect(execBundle(result.code).default).toEqual([1, 1, 1]);
+  },
+);
+
 test.each([[false], [true]])(
   'builds the module system and polyfills with the unstable_liveBindings of the bundle (%s)',
   async liveBindings => {
