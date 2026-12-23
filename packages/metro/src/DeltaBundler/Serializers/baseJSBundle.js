@@ -18,6 +18,7 @@ import type {
 import type {Bundle} from 'metro-runtime/src/modules/types';
 
 import getAppendScripts from '../../lib/getAppendScripts';
+import hasLiveBindings from '../../lib/hasLiveBindings';
 import processModules from './helpers/processModules';
 
 export default function baseJSBundle(
@@ -41,6 +42,9 @@ export default function baseJSBundle(
     sourceUrl: options.sourceUrl,
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
+    unstable_liveBindings: hasLiveBindings(
+      graph.transformOptions.customTransformOptions,
+    ),
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
   };
 

@@ -16,6 +16,7 @@ import type {GetTransformOptions} from 'metro-config';
 
 import {createRamBundleGroups} from '../../Bundler/util';
 import getAppendScripts from '../../lib/getAppendScripts';
+import hasLiveBindings from '../../lib/hasLiveBindings';
 import getTransitiveDependencies from './helpers/getTransitiveDependencies';
 import {isJsModule, wrapModule} from './helpers/js';
 import {sourceMapObject} from './sourceMapObject';
@@ -50,12 +51,18 @@ export default async function getRamBundleInfo(
 
   modules.forEach((module: Module<>) => options.createModuleId(module.path));
 
+  const wrapOptions = {
+    ...options,
+    unstable_liveBindings: hasLiveBindings(
+      graph.transformOptions.customTransformOptions,
+    ),
+  };
   const ramModules: Array<RamModuleTransport> = modules
     .filter(isJsModule)
     .filter(options.processModuleFilter)
     .map((module: Module<>): RamModuleTransport => ({
       id: options.createModuleId(module.path),
-      code: wrapModule(module, options),
+      code: wrapModule(module, wrapOptions),
       map: sourceMapObject([module], {
         excludeSource: options.excludeSource,
         processModuleFilter: options.processModuleFilter,

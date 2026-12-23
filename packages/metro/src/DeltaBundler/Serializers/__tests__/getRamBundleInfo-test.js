@@ -197,3 +197,28 @@ test('should use the preloadedModules and ramGroup configs to build a RAM bundle
     ]),
   );
 });
+
+test('defines the modules of a graph with live bindings with their flags', async () => {
+  const {startupModules, lazyModules} = await getRamBundleInfo(
+    '/root/entry.js',
+    pre,
+    {
+      ...graph,
+      entryPoints: new Set(['/root/entry.js']),
+      transformOptions: {
+        ...transformOptions,
+        customTransformOptions: {unstable_liveBindings: true},
+      },
+    },
+    baseOptions,
+  );
+  expect(
+    [...startupModules, ...lazyModules]
+      .filter(module => module.name === 'bar.js' || module.name === 'pre.js')
+      .map(module => module.code),
+  ).toEqual([
+    // A script has no define call.
+    '__d(function() {pre()});',
+    '__d(function() {bar()},"/root/bar.js",null,0,"bar.js");',
+  ]);
+});

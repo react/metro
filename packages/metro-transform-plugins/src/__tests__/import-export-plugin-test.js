@@ -943,6 +943,22 @@ describe('with live bindings', () => {
     compare([importExportPlugin], code, expected, liveOpts);
   });
 
+  test.each([
+    ['export const a = 1;', true, 'const a = 1; exports.a = a;'],
+    ['import "foo"; a();', false, 'require("foo"); a();'],
+  ])(
+    'leaves the exports for the module system to mark, and says whether to (%s)',
+    (code, isESModule, expected) => {
+      const out = {isESModule: !isESModule};
+      compare([importExportPlugin], code, expected, {
+        ...liveOpts,
+        moduleSystemMarksESModule: true,
+        out,
+      });
+      expect(out.isESModule).toBe(isESModule);
+    },
+  );
+
   test('reads imports at each use', () => {
     const code = `
       import D, {a, b as c, 'd-e' as de, default as D2} from 'foo';

@@ -13,6 +13,7 @@ import type {Module, ReadOnlyGraph, SerializerOptions} from '../types';
 import type {LazyModuleSwitchEntry} from './helpers/lazyModuleSwitch';
 
 import getAppendScripts from '../../lib/getAppendScripts';
+import hasLiveBindings from '../../lib/hasLiveBindings';
 import getSourceMapInfo from './helpers/getSourceMapInfo';
 import {isJsModule, wrapModule} from './helpers/js';
 import {appendLazyModuleSwitch} from './helpers/lazyModuleSwitch';
@@ -65,6 +66,9 @@ export default function baseJSBundleWithLazyModuleDefinition(
     sourceUrl: options.sourceUrl,
     dependencyMapReservedName: options.dependencyMapReservedName,
     unstable_inlineDependencyMap: options.unstable_inlineDependencyMap,
+    unstable_liveBindings: hasLiveBindings(
+      graph.transformOptions.customTransformOptions,
+    ),
     unstable_getAsyncDependencyPath: options.unstable_getAsyncDependencyPath,
   };
 
