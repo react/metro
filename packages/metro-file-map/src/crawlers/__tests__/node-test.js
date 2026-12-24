@@ -339,6 +339,38 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     expect(removedFiles).toEqual(new Set());
   });
 
+  test('warns when fs.lstat fails for a crawled file', async () => {
+    nodeCrawl = require('../node').default;
+    const fs = require('node:fs');
+    fs.lstat.mockImplementation((file, callback) =>
+      setTimeout(() => callback({code: 'EACCES'}, undefined), 0),
+    );
+
+    const mockConsole = {
+      ...global.console,
+      warn: jest.fn(),
+    };
+
+    // A scoped recrawl stats regular files, so both files hit lstat.
+    const {changedFiles, removedFiles} = await crawl({
+      console: mockConsole,
+      previousState: {fileSystem: emptyFS},
+      extensions: ['js'],
+      ignore: pearMatcher,
+      rootDir,
+      roots: [p('/project/fruits')],
+      subpath: p('fruits'),
+    });
+
+    expect(mockConsole.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Error "EACCES" reading "${p('/project/fruits/tomato.js')}"`,
+      ),
+    );
+    expect(changedFiles).toEqual(new Map());
+    expect(removedFiles).toEqual(new Set());
+  });
+
   test('uses the withFileTypes option with readdir', async () => {
     nodeCrawl = require('../node').default;
     const fs = require('node:fs');
