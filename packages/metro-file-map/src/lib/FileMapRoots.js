@@ -19,10 +19,18 @@ import {getDirectoryIdentity} from './directoryIdentity';
 import pollForDirectory from './pollForDirectory';
 import relativePathWithin from './relativePathWithin';
 import {RootPathUtils} from './RootPathUtils';
+import debugModule from 'debug';
 import * as path from 'node:path';
+import {setTimeout} from 'node:timers/promises';
+
+const debug = debugModule('Metro:FileMap');
 
 // How often to check whether a pending root's directory has appeared.
 const POLL_INTERVAL = 250;
+
+// Delays before each retry of a root whose directory exists but couldn't be
+// watched or crawled again, e.g. because Watchman is restarting.
+const RETRY_DELAYS_MS: ReadonlyArray<number> = [0, 1000, 2000, 4000, 8000];
 
 type RootRecord = {
   readonly absolutePath: string,
@@ -42,6 +50,9 @@ type RootRecord = {
   poller: ?DirectoryPoller,
   // Settles once the root has been added.
   added: Promise<void>,
+  // The latest of the root's changes between live and pending, which run one
+  // at a time.
+  transition: Promise<void>,
 };
 
 type FileMapRootsOptions = Readonly<{
@@ -96,6 +107,7 @@ export class FileMapRoots {
         mapped: true,
         poller: null,
         added: Promise.resolve(),
+        transition: Promise.resolve(),
       });
     }
   }
@@ -130,6 +142,7 @@ export class FileMapRoots {
       mapped: false,
       poller: null,
       added: Promise.resolve(),
+      transition: Promise.resolve(),
     };
     this.#records.set(absolutePath, record);
     // A root within an existing one has nothing of its own to crawl or watch,
@@ -141,8 +154,19 @@ export class FileMapRoots {
       this.#updateRoots();
       throw error;
     });
+    record.transition = record.added.catch(() => {});
     this.#updateRoots();
     return record.added;
+  }
+
+  /** Handle the loss of the watch of a root. */
+  onLost(absoluteRoot: string): void {
+    const record = this.#records.get(absoluteRoot);
+    // An added root that failed is no longer recorded.
+    if (record != null) {
+      debug('Re-establishing %s', absoluteRoot);
+      this.#transition(record);
+    }
   }
 
   /**
@@ -152,21 +176,15 @@ export class FileMapRoots {
   async #establish(record: RootRecord): Promise<void> {
     const identity = await getDirectoryIdentity(record.absolutePath);
     if (identity != null) {
-      let crawlError = null;
       try {
         await this.#crawlAndWatch(record);
-      } catch (error) {
-        crawlError = error;
-      }
-      // The directory may have been deleted or replaced since it was found,
-      // which can fail the crawl or watch. Some backends watch a deleted
-      // directory without error, but report nothing from it.
-      if (identity === (await getDirectoryIdentity(record.absolutePath))) {
-        if (crawlError != null) {
-          throw crawlError;
-        }
         this.#setPending(record, false);
         return;
+      } catch (error) {
+        // The directory may have been deleted or replaced since it was found.
+        if (identity === (await getDirectoryIdentity(record.absolutePath))) {
+          throw error;
+        }
       }
     }
     await this.#unwatchAndClear(record);
@@ -175,28 +193,52 @@ export class FileMapRoots {
   }
 
   /**
-   * Bring a pending root in line with its directory in the background.
+   * Bring a root in line with its directory in the background, after any
+   * change already under way. A root's watch may be lost while it is being
+   * established.
    */
   #transition(record: RootRecord): void {
-    this.#establish(record).catch((error: Error) => {
-      if (this.#abortSignal.aborted) {
+    record.transition = record.transition
+      .then(() => this.#reestablish(record))
+      .catch((error: Error) => {
+        if (this.#abortSignal.aborted) {
+          return;
+        }
+        this.#console.error(
+          `metro-file-map: Failed to update root ${record.absolutePath}:\n` +
+            `  ${error.stack ?? error.message}\n`,
+        );
+        this.#release(record);
+        // Wait for the directory to be replaced before trying again.
+        this.#setPending(record, true);
+        this.#poll(record, {reportExisting: false});
+      });
+  }
+
+  async #reestablish(record: RootRecord): Promise<void> {
+    if (this.#records.get(path.resolve(record.absolutePath)) !== record) {
+      // It was lost while being added, which then failed.
+      return;
+    }
+    for (const delay of RETRY_DELAYS_MS) {
+      try {
+        await this.#establish(record);
         return;
+      } catch (error) {
+        debug('Could not establish %s: %s', record.absolutePath, error.message);
       }
-      this.#console.error(
-        `metro-file-map: Failed to update root ${record.absolutePath}:\n` +
-          `  ${error.stack ?? error.message}\n`,
-      );
-      this.#release(record);
-      // Wait for the directory to be replaced before trying again.
-      this.#setPending(record, true);
-      this.#poll(record, {reportExisting: false});
-    });
+      await setTimeout(delay, null, {ref: false, signal: this.#abortSignal});
+    }
+    await this.#establish(record);
   }
 
   #poll(
     record: RootRecord,
     {reportExisting}: Readonly<{reportExisting: boolean}>,
   ): void {
+    // A root lost again while it was pending is already polled.
+    record.poller?.stop();
+    record.poller = null;
     if (!this.#watch || this.#abortSignal.aborted) {
       return;
     }

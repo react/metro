@@ -83,6 +83,12 @@ export default class FallbackWatcher extends AbstractWatcher {
   }
 
   async startWatching(): Promise<void> {
+    if (!(await this.recordRootIdentity())) {
+      return;
+    }
+    // inotify and Windows handles follow a directory that is moved, e.g.
+    // with an ancestor, and report nothing about the move.
+    this.pollRoot();
     this.#watchdir(this.root);
     if (this.#crawlFed) {
       return;
@@ -242,6 +248,11 @@ export default class FallbackWatcher extends AbstractWatcher {
             );
             return;
           }
+          // inotify reports the deletion or move of the watched directory
+          // itself under its own basename.
+          if (dir === this.root && filename === path.basename(dir)) {
+            void this.checkRoot();
+          }
           this.#normalizeChange(dir, event, filename);
         },
       );
@@ -305,6 +316,7 @@ export default class FallbackWatcher extends AbstractWatcher {
     }
     if (dir === this.root) {
       await this.#stopWatching(dir);
+      this.emitRootLost();
       return;
     }
     await this.#stopWatchingTree(dir);
