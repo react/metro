@@ -676,7 +676,7 @@ describe('constant expressions', () => {
   });
 
   test('keeps a function declared in a block that is used outside the block', () => {
-    // React Native's CommonJS output is not strict, so the function is also
+    // CommonJS output with strictMode: false is not strict, so the function is also
     // visible outside the block once the block has run (Annex B).
     const code = `
       if ('production' === 'production') {
