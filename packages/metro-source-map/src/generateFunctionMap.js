@@ -11,11 +11,8 @@
 
 import type {FBSourceFunctionMap} from './source-map';
 import type {PluginObj} from '@babel/core';
-import type {NodePath} from '@babel/traverse';
 import type {
   CallExpression as BabelNodeCallExpression,
-  Class as BabelNodeClass,
-  Function as BabelNodeFunction,
   Identifier as BabelNodeIdentifier,
   JSXIdentifier as BabelNodeJSXIdentifier,
   JSXMemberExpression as BabelNodeJSXMemberExpression,
@@ -24,12 +21,10 @@ import type {
   Node as BabelNode,
   OptionalCallExpression as BabelNodeOptionalCallExpression,
   OptionalMemberExpression as BabelNodeOptionalMemberExpression,
-  Program as BabelNodeProgram,
   SourceLocation as BabelNodeSourceLocation,
 } from '@babel/types';
 
 import B64Builder from './B64Builder';
-import {traverse} from '@babel/core';
 import * as t from '@babel/types';
 import {
   isAssignmentExpression,
@@ -79,18 +74,27 @@ type RangeMapping = {
   start: Position,
   ...
 };
-type FunctionMapVisitor = {
-  enter: (
-    path: | NodePath<BabelNodeProgram>
-    | NodePath<BabelNodeFunction>
-    | NodePath<BabelNodeClass>,
-  ) => void,
-  exit: (
-    path: | NodePath<BabelNodeProgram>
-    | NodePath<BabelNodeFunction>
-    | NodePath<BabelNodeClass>,
-  ) => void,
+// The parts of a NodePath that naming a function or class reads.
+interface AncestorPath {
+  readonly node: BabelNode;
+  readonly parent: BabelNode;
+  readonly parentPath: ?AncestorPath;
+}
+
+// The parts of @babel/types that finding functions and classes reads.
+type Types = {
+  readonly VISITOR_KEYS: {readonly [type: string]: ReadonlyArray<string>},
+  readonly FLIPPED_ALIAS_KEYS: {
+    readonly [alias: string]: ReadonlyArray<string>,
+  },
+  ...
 };
+
+type FunctionMapVisitor = {
+  enter: (path: AncestorPath) => void,
+  exit: (path: AncestorPath) => void,
+};
+
 export type Context = {filename?: ?string, ...};
 
 /**
@@ -105,8 +109,16 @@ function generateFunctionMap(
   ast: BabelNode,
   context?: Context,
 ): FBSourceFunctionMap {
+  return encodeFunctionMap(ast, context, t);
+}
+
+function encodeFunctionMap(
+  ast: BabelNode,
+  context: ?Context,
+  types: Types,
+): FBSourceFunctionMap {
   const encoder = new MappingEncoder();
-  forEachMapping(ast, context, mapping => encoder.push(mapping));
+  forEachMapping(ast, context, mapping => encoder.push(mapping), types);
   return encoder.getResult();
 }
 
@@ -127,7 +139,13 @@ function generateFunctionMappingsArray(
   return mappings;
 }
 
-function functionMapBabelPlugin(): PluginObj<> {
+function functionMapBabelPlugin(api?: {
+  readonly types?: Types,
+  ...
+}): PluginObj<> {
+  // Find functions and classes through the host Babel's visitor keys, as its
+  // traversal does.
+  const types = api?.types ?? t;
   return {
     // Eagerly traverse the tree on `pre`, before any visitors have run, so
     // that regardless of plugin order we're dealing with the AST before any
@@ -135,27 +153,14 @@ function functionMapBabelPlugin(): PluginObj<> {
     visitor: {},
     pre: ({path, metadata, opts}) => {
       const {filename} = nullthrows(opts);
-      const encoder = new MappingEncoder();
-      const visitor = getFunctionMapVisitor({filename}, mapping =>
-        encoder.push(mapping),
-      );
       invariant(
         path && t.isProgram(path.node),
         'path missing or not a program node',
       );
-      const programPath: NodePath<BabelNodeProgram> = path as $FlowFixMe;
-
-      visitor.enter(programPath);
-      programPath.traverse({
-        Function: visitor,
-        Class: visitor,
-      });
-      visitor.exit(programPath);
+      const functionMap = encodeFunctionMap(path.parent, {filename}, types);
 
       // $FlowFixMe[incompatible-type] Babel `File` is not generically typed
       const metroMetadata: FunctionMapFileMetadata = metadata;
-
-      const functionMap = encoder.getResult();
 
       // Set the result on a metadata property
       if (!metroMetadata.metro) {
@@ -234,17 +239,87 @@ function forEachMapping(
   ast: BabelNode,
   context: ?Context,
   pushMapping: (mapping: RangeMapping) => void,
+  types: Types = t,
 ) {
-  const visitor = getFunctionMapVisitor(context, pushMapping);
-
-  traverse(ast, {
-    // Our visitor doesn't care about scope
-    noScope: true,
-
-    Function: visitor,
-    Program: visitor,
-    Class: visitor,
+  visitChildren(ast, null, {
+    keys: types.VISITOR_KEYS,
+    namedTypes: new Set([
+      'Program',
+      ...types.FLIPPED_ALIAS_KEYS.Function,
+      ...types.FLIPPED_ALIAS_KEYS.Class,
+    ]),
+    visitor: getFunctionMapVisitor(context, pushMapping),
   });
+}
+
+type Walk = {
+  keys: {readonly [type: string]: ReadonlyArray<string>},
+  // The types of the nodes that `visitor` names.
+  namedTypes: ReadonlySet<string>,
+  visitor: FunctionMapVisitor,
+};
+
+/**
+ * Calls the visitor on entering and exiting each program, function and class
+ * below `parent`, in the order a Babel traversal of `parent` visits them.
+ * Unlike a Babel traversal, this creates no paths or scopes, only the
+ * ancestry that naming reads.
+ */
+function visitChildren(
+  parent: BabelNode,
+  parentPath: ?AncestorPath,
+  walk: Walk,
+): void {
+  const keys = walk.keys[parent.type];
+  if (keys == null) {
+    return;
+  }
+  for (let i = 0; i < keys.length; i++) {
+    // $FlowFixMe[invalid-computed-prop] Visitor keys index the node's own children.
+    const child: unknown = parent[keys[i]];
+    if (!Array.isArray(child)) {
+      visitNode(child, parent, parentPath, walk);
+      continue;
+    }
+    // Like Babel, visit a node that recurs in one list only once.
+    const seen = child.length > 1 ? new Set<unknown>() : null;
+    for (let j = 0; j < child.length; j++) {
+      const element = child[j];
+      if (seen != null) {
+        if (seen.has(element)) {
+          continue;
+        }
+        seen.add(element);
+      }
+      visitNode(element, parent, parentPath, walk);
+    }
+  }
+}
+
+function visitNode(
+  child: unknown,
+  parent: BabelNode,
+  parentPath: ?AncestorPath,
+  walk: Walk,
+): void {
+  if (
+    child == null ||
+    typeof child !== 'object' ||
+    typeof child.type !== 'string'
+  ) {
+    return;
+  }
+  // $FlowFixMe[incompatible-type] An object with a type is a node.
+  const node: BabelNode = child;
+  const path: AncestorPath = {node, parent, parentPath};
+  const isNamed = walk.namedTypes.has(node.type);
+  if (isNamed) {
+    walk.visitor.enter(path);
+  }
+  visitChildren(node, path, walk);
+  if (isNamed) {
+    walk.visitor.exit(path);
+  }
 }
 
 const ANONYMOUS_NAME = '<anonymous>';
@@ -253,7 +328,7 @@ const ANONYMOUS_NAME = '<anonymous>';
  * Derive a contextual name for the given AST node (Function, Program, Class or
  * ObjectExpression).
  */
-function getNameForPath(path: NodePath<>): string {
+function getNameForPath(path: AncestorPath): string {
   const {node, parent, parentPath} = path;
   if (isProgram(node)) {
     return '<global>';
