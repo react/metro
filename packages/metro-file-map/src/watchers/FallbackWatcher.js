@@ -244,7 +244,7 @@ export default class FallbackWatcher extends AbstractWatcher {
           // basename instead, so this branch is Windows-only.
           if (filename != null && path.isAbsolute(filename)) {
             this.#reconcileWatchedDirectory(dir, watcher).catch(error =>
-              this.emitError(error),
+              this.#recover(dir === this.root ? dir : path.dirname(dir), error),
             );
             return;
           }
@@ -269,7 +269,9 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (this.#watched[dir] === watcher) {
         delete this.#watched[dir];
       }
-      this.#checkedEmitError(error);
+      // A deleted directory is reported by its parent, or for the root, by
+      // the root's own checks, so needs no recovery.
+      this.#recover(dir, error, {watchFailed: true});
     });
 
     return true;
@@ -339,12 +341,37 @@ export default class FallbackWatcher extends AbstractWatcher {
    */
   #normalizeChange(dir: string, event: string, file: string) {
     if (!file) {
-      this.#processUnnamedChange(dir).catch(error => this.emitError(error));
+      this.#processUnnamedChange(dir).catch(error => this.#recover(dir, error));
     } else {
       this.#processChange(dir, event, path.normalize(file)).catch(error =>
-        this.emitError(error),
+        this.#recover(dir, error),
       );
     }
+  }
+
+  /**
+   * Watch a directory again, and have the file map recrawl it, after an error
+   * that leaves what has changed under it uncertain. Watch limits are reported
+   * as errors instead.
+   */
+  #recover(
+    dir: string,
+    error: Error,
+    {watchFailed = false}: Readonly<{watchFailed?: boolean}> = {},
+  ): void {
+    if (isIgnorableFileError(error)) {
+      return;
+    }
+    if (common.isWatchLimitError(error)) {
+      this.emitError(error);
+      return;
+    }
+    void this.recover(
+      path.relative(this.root, dir),
+      error,
+      () => this.#processUnnamedChange(dir),
+      {watchFailed},
+    );
   }
 
   /**
@@ -366,7 +393,11 @@ export default class FallbackWatcher extends AbstractWatcher {
   /**
    * Process changes.
    */
-  async #processChange(dir: string, event: string, file: string) {
+  async #processChange(
+    dir: string,
+    event: string,
+    file: string,
+  ): Promise<void> {
     const fullPath = path.join(dir, file);
     const relativePath = path.join(path.relative(this.root, dir), file);
     const latest = {
@@ -421,12 +452,11 @@ export default class FallbackWatcher extends AbstractWatcher {
         }
       }
     } catch (error) {
-      if (!isIgnorableFileError(error)) {
-        this.emitError(error);
-        return;
-      }
       if (this.#latestChanges.get(fullPath) !== latest) {
         return;
+      }
+      if (!isIgnorableFileError(error)) {
+        throw error;
       }
       if (
         dir !== this.root &&
@@ -456,13 +486,19 @@ export default class FallbackWatcher extends AbstractWatcher {
       }
     }
     if (crawlDirectory) {
+      // What's under a directory that can't be read in full is unknown, so it
+      // is recovered.
+      const onError = (error: Error) => this.#recover(fullPath, error);
       await recReaddir(
-        path.resolve(this.root, relativePath),
-        dir => (this.#watchdir(dir) ? this.#touch(dir, 'd') : null),
-        file => (this.#register(file, 'f') ? this.#touch(file, 'f') : null),
+        fullPath,
+        dir => (this.#watchdir(dir) ? this.#touch(dir, 'd', onError) : null),
+        file =>
+          this.#register(file, 'f') ? this.#touch(file, 'f', onError) : null,
         symlink =>
-          this.#register(symlink, 'l') ? this.#touch(symlink, 'l') : null,
-        this.#checkedEmitError,
+          this.#register(symlink, 'l')
+            ? this.#touch(symlink, 'l', onError)
+            : null,
+        onError,
         this.ignored,
       );
       // What was reported here before has been replaced by a directory, or
@@ -480,12 +516,13 @@ export default class FallbackWatcher extends AbstractWatcher {
   async #touch(
     fullPath: string,
     type: ChangeEventMetadata['type'],
+    onError: (error: Error) => void,
   ): Promise<void> {
     let stats;
     try {
       stats = await fsPromises.lstat(fullPath);
     } catch (error) {
-      this.#checkedEmitError(error);
+      onError(error);
       return;
     }
     const change: WatcherBackendChangeEventWithoutRoot = {

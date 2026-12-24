@@ -30,6 +30,12 @@ export type Listeners = Readonly<{
   onError: (error: Error) => void,
 }>;
 
+// A path may be recovered (watched again and recrawled) at most this many
+// times within the window. Beyond that its watch keeps failing, so the error
+// is reported instead of looping on recovery.
+const MAX_RECOVERIES = 3;
+const RECOVERY_WINDOW_MS = 60000;
+
 export class AbstractWatcher implements WatcherBackend {
   readonly root: string;
   readonly ignored: ?RegExp;
@@ -38,6 +44,10 @@ export class AbstractWatcher implements WatcherBackend {
 
   #emitter: EventEmitter = new EventEmitter();
   #rootIdentity: ?string = null;
+  // Recent recovery times, by root-relative path.
+  readonly #recoveries: Map<string, Array<number>> = new Map();
+  // Root-relative paths being recovered.
+  readonly #recovering: Set<string> = new Set();
   #rootLost: boolean = false;
   #rootPollTimeout: ?Timeout = null;
   #stopped: boolean = false;
@@ -169,6 +179,48 @@ export class AbstractWatcher implements WatcherBackend {
    */
   emitRootLost() {
     this.emitFileEvent({event: LOST_EVENT, relativePath: ''});
+  }
+
+  /**
+   * Recover from an error that leaves what has changed under a root-relative
+   * path uncertain, e.g. a watch that failed, or an entry that couldn't be
+   * read. `resync` watches the path again if need be, then emits a recrawl of
+   * it, so that nothing is missed in between. A root that is gone or replaced
+   * is reported lost instead. The error is reported if the path has already
+   * been recovered too often recently.
+   *
+   * Any recovery of the path under way covers an entry that couldn't be read,
+   * since it is yet to recrawl. It doesn't cover a watch that failed, which may
+   * be the one it has just opened.
+   */
+  async recover(
+    relativePath: string,
+    error: Error,
+    resync: () => Promise<void> | void,
+    {watchFailed}: Readonly<{watchFailed: boolean}>,
+  ): Promise<void> {
+    if (this.#stopped || (!watchFailed && this.#recovering.has(relativePath))) {
+      return;
+    }
+    const now = Date.now();
+    const recent = (this.#recoveries.get(relativePath) ?? []).filter(
+      time => now - time < RECOVERY_WINDOW_MS,
+    );
+    if (recent.length >= MAX_RECOVERIES) {
+      this.emitError(error);
+      return;
+    }
+    this.#recoveries.set(relativePath, [...recent, now]);
+    this.#recovering.add(relativePath);
+    try {
+      if (await this.isRootLost()) {
+        this.emitRootLost();
+      } else if (!this.#stopped) {
+        await resync();
+      }
+    } finally {
+      this.#recovering.delete(relativePath);
+    }
   }
 
   /**
