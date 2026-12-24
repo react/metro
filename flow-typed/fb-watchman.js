@@ -174,6 +174,9 @@ declare module 'fb-watchman' {
 
   declare type WatchmanQuery = {
     defer?: ReadonlyArray<string>,
+    // Subscriptions only: on a fresh instance, report no files rather than
+    // every file.
+    empty_on_fresh_instance?: boolean,
     expression?: WatchmanExpression,
     fields: ReadonlyArray<string>,
     glob?: ReadonlyArray<string>,
@@ -185,6 +188,7 @@ declare module 'fb-watchman' {
     relative_root?: string,
     since?: WatchmanQuerySince,
     suffix?: string | ReadonlyArray<string>,
+    sync_timeout?: number,
   };
 
   declare class Client {
