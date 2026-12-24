@@ -847,6 +847,30 @@ describe('indexed (sectioned) maps', () => {
       expect(consumer.sourceContentFor('b.js', true)).toBe('content of b.js');
     });
 
+    test('distinguishes the same relative source under different roots', () => {
+      const consumer = new Consumer({
+        version: 3,
+        sections: ['/a', '/b'].map((sourceRoot, line) => ({
+          offset: {line, column: 0},
+          map: {
+            version: 3,
+            mappings: '',
+            names: [],
+            sourceRoot,
+            sources: ['index.js'],
+            sourcesContent: [`content of ${sourceRoot}/index.js`],
+          },
+        })),
+      });
+      expect(consumer.sourceContentFor('/a/index.js', true)).toBe(
+        'content of /a/index.js',
+      );
+      expect(consumer.sourceContentFor('/b/index.js', true)).toBe(
+        'content of /b/index.js',
+      );
+      expect(consumer.sourceContentFor('index.js', true)).toBeNull();
+    });
+
     test('found in a nested section', () => {
       const consumer = new Consumer({
         version: 3,
@@ -921,31 +945,70 @@ describe('source path normalization', () => {
     ).toBe('foo.js');
   });
 
-  test('if sourceRoot is absolute, relativize absolute sources', () => {
-    const consumer = new Consumer({
-      version: 3,
-      mappings: 'AAAA',
-      names: [],
-      sources: ['/some/other/absolute/path/foo.js'],
-      sourceRoot: '/some/absolute/path',
-    });
-    expect(
-      consumer.originalPositionFor({line: add1(0), column: add0(0)}).source,
-    ).toBe('../../other/absolute/path/foo.js');
-  });
+  test.each([
+    ['/root', 'foo.js', '/root/foo.js'],
+    ['/root/', './foo.js', '/root/foo.js'],
+    ['/root/a', '../b/foo.js', '/root/b/foo.js'],
+    ['root', 'foo.js', 'root/foo.js'],
+    ['../root', 'foo.js', '../root/foo.js'],
+    ['', './foo.js', 'foo.js'],
+    ['C:\\root', 'foo.js', 'C:\\root/foo.js'],
+    ['http://example.com/root', 'foo.js', 'http://example.com/root/foo.js'],
+    ['webpack://', 'foo.js', 'webpack://foo.js'],
+    ['webpack:///', './foo.js', 'webpack:///foo.js'],
+    ['webpack://my-app/', './src/foo.js', 'webpack://my-app/src/foo.js'],
+  ])(
+    'sourceRoot %j: relative source %j -> %j',
+    (sourceRoot, source, expected) => {
+      expectResolvedSource(sourceRoot, source, expected);
+    },
+  );
 
-  test('if sourceRoot is absolute, keep relative sources relative', () => {
-    const consumer = new Consumer({
+  test.each([
+    ['/root', '/root/foo.js', '/root/foo.js'],
+    ['/root', '/other/foo.js', '/other/foo.js'],
+    ['root', '/other/foo.js', '/other/foo.js'],
+    ['/root', 'http://example.com/foo.js', 'http://example.com/foo.js'],
+    ['C:\\root', 'C:\\root\\foo.js', 'C:\\root\\foo.js'],
+    ['C:/root', 'D:/other/foo.js', 'D:/other/foo.js'],
+  ])(
+    'sourceRoot %j: absolute source %j -> %j',
+    (sourceRoot, source, expected) => {
+      expectResolvedSource(sourceRoot, source, expected);
+    },
+  );
+
+  // Checks every method that returns or accepts a source, for a basic map and
+  // for the same map as a section.
+  function expectResolvedSource(
+    sourceRoot: string,
+    source: string,
+    expected: string,
+  ) {
+    const map: MixedSourceMap = {
       version: 3,
       mappings: 'AAAA',
       names: [],
-      sources: ['more/directories/foo.js'],
-      sourceRoot: '/some/absolute/path',
-    });
-    expect(
-      consumer.originalPositionFor({line: add1(0), column: add0(0)}).source,
-    ).toBe('more/directories/foo.js');
-  });
+      sources: [source],
+      sourcesContent: ['content'],
+      sourceRoot,
+    };
+    for (const consumer of [
+      new Consumer(map),
+      new Consumer({
+        version: 3,
+        sections: [{offset: {line: 0, column: 0}, map}],
+      }),
+    ]) {
+      expect(
+        consumer.originalPositionFor({line: add1(0), column: add0(0)}).source,
+      ).toBe(expected);
+      expect(
+        Array.from(consumer.generatedMappings(), mapping => mapping.source),
+      ).toEqual([expected]);
+      expect(consumer.sourceContentFor(expected, true)).toBe('content');
+    }
+  }
 });
 
 describe('known bugs in source-map', () => {

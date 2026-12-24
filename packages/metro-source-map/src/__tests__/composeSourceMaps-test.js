@@ -9,7 +9,12 @@
  * @oncall react_native
  */
 
-import type {BasicSourceMap, IndexMap, MixedSourceMap} from '../source-map';
+import type {
+  BasicSourceMap,
+  FBSourceMetadata,
+  IndexMap,
+  MixedSourceMap,
+} from '../source-map';
 
 import composeSourceMaps from '../composeSourceMaps';
 import Consumer from '../Consumer';
@@ -309,6 +314,82 @@ describe('composeSourceMaps', () => {
       'content of 2.js',
       'content of 1.js',
     ]);
+  });
+
+  test('resolves sources against sourceRoot', () => {
+    const map1: MixedSourceMap = {
+      version: 3,
+      sourceRoot: '/packages/a/',
+      sources: ['index.js'],
+      sourcesContent: ['content of a'],
+      names: [],
+      mappings: 'AAAA',
+    };
+    const map2: MixedSourceMap = {
+      version: 3,
+      sources: ['bundle.js'],
+      names: [],
+      mappings: 'AAAA',
+    };
+    const composed = composeSourceMaps([map1, map2]);
+    expect(composed).toEqual(
+      objectContaining({
+        sources: ['/packages/a/index.js'],
+        sourcesContent: ['content of a'],
+      }),
+    );
+    expect(composed).not.toHaveProperty('sourceRoot');
+  });
+
+  test('keeps the same relative source under different roots separate', () => {
+    const metadataA: FBSourceMetadata = [{names: ['a'], mappings: 'AAA'}];
+    const metadataB: FBSourceMetadata = [{names: ['b'], mappings: 'AAA'}];
+    const map1: MixedSourceMap = {
+      version: 3,
+      sections: [
+        {
+          offset: {line: 0, column: 0},
+          map: {
+            version: 3,
+            sourceRoot: '/packages/a/',
+            sources: ['index.js'],
+            sourcesContent: ['content of a'],
+            x_facebook_sources: [metadataA],
+            names: [],
+            mappings: 'AAAA',
+          },
+        },
+        {
+          offset: {line: 1, column: 0},
+          map: {
+            version: 3,
+            sourceRoot: '/packages/b/',
+            sources: ['index.js'],
+            sourcesContent: ['content of b'],
+            x_facebook_sources: [metadataB],
+            ignoreList: [0],
+            names: [],
+            mappings: 'AAAA',
+          },
+        },
+      ],
+    };
+    const map2: MixedSourceMap = {
+      version: 3,
+      sources: ['bundle.js'],
+      names: [],
+      mappings: 'AAAA;AACA',
+    };
+    expect(composeSourceMaps([map1, map2])).toEqual({
+      version: 3,
+      sources: ['/packages/a/index.js', '/packages/b/index.js'],
+      sourcesContent: ['content of a', 'content of b'],
+      x_facebook_sources: [metadataA, metadataB],
+      ignoreList: [1],
+      x_google_ignoreList: [1],
+      names: [],
+      mappings: 'AAAA;ACAA',
+    });
   });
 
   test('merges two maps', () => {

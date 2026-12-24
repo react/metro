@@ -35,7 +35,7 @@ export default class SectionsConsumer
   implements IConsumer
 {
   _consumers: ReadonlyArray<[GeneratedOffset, IConsumer]>;
-  _basicMaps: ?ReadonlyArray<BasicSourceMap>;
+  _basicMaps: ReadonlyArray<BasicSourceMap>;
   _contentBySource: ?ReadonlyMap<string, string>;
 
   constructor(sourceMap: IndexMap) {
@@ -118,21 +118,16 @@ export default class SectionsConsumer
   }
 
   sourceContentFor(source: string, nullOnMissing: true): ?string {
-    const contentBySource = this._buildAndCacheContentBySource();
-    if (contentBySource) {
-      return contentBySource.get(normalizeSourcePath(source, {})) ?? null;
-    }
-    for (const [_, consumer] of this._consumers) {
-      const content = consumer.sourceContentFor(source, nullOnMissing);
-      if (content != null) {
-        return content;
-      }
-    }
-    return null;
+    // `source` is already resolved against its section's `sourceRoot`.
+    return (
+      this._buildAndCacheContentBySource().get(
+        normalizeSourcePath(source, {}),
+      ) ?? null
+    );
   }
 
-  _buildAndCacheContentBySource(): ?ReadonlyMap<string, string> {
-    if (!this._contentBySource && this._basicMaps) {
+  _buildAndCacheContentBySource(): ReadonlyMap<string, string> {
+    if (!this._contentBySource) {
       this._contentBySource = buildContentBySource(this._basicMaps);
     }
     return this._contentBySource;
@@ -142,15 +137,11 @@ export default class SectionsConsumer
 function getBasicMaps(
   sourceMap: IndexMap,
   basicMaps: Array<BasicSourceMap> = [],
-): ?Array<BasicSourceMap> {
+): Array<BasicSourceMap> {
   for (const {map} of sourceMap.sections) {
     // eslint-disable-next-line lint/strictly-null
     if (map.mappings === undefined) {
-      if (getBasicMaps(map, basicMaps) == null) {
-        return null;
-      }
-    } else if (map.sourceRoot != null) {
-      return null;
+      getBasicMaps(map, basicMaps);
     } else {
       basicMaps.push(map);
     }
