@@ -68,6 +68,8 @@ export function fileMatchesContext(
 
   const filePath = path.relative(nullthrows(context.from), testPath);
   const filter = context.filter;
+  // With the `g` or `y` flag, test() starts from the previous match.
+  filter.lastIndex = 0;
   if (
     // Ignore everything outside of the provided `root`.
     !(filePath && !filePath.startsWith('..')) ||
