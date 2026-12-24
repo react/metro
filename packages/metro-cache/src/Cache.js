@@ -9,7 +9,7 @@
  * @oncall react_native
  */
 
-import type {CacheStore} from './types';
+import type {CacheStore, CacheStoreInitOptions} from './types';
 
 import {Logger} from 'metro-core';
 
@@ -31,9 +31,47 @@ export default class Cache<T> {
   readonly #stores: ReadonlyArray<CacheStore<T>>;
   readonly #hits: WeakMap<Buffer, CacheStore<T>> = new WeakMap();
   readonly #reading: WeakMap<Buffer, Reading> = new WeakMap();
+  // Per store, its `init` until that resolves. A rejected `init` is kept.
+  readonly #pendingInits: Array<?Promise<void>>;
 
   constructor(stores: ReadonlyArray<CacheStore<T>>) {
     this.#stores = stores;
+    this.#pendingInits = stores.map(() => null);
+  }
+
+  /**
+   * Calls `init` on each store that has one. Reads and writes of a store wait
+   * for its `init` to settle, and fail if it rejected.
+   */
+  init(options: CacheStoreInitOptions): void {
+    const stores = this.#stores;
+    for (let i = 0; i < stores.length; i++) {
+      const store = stores[i];
+      if (store.init == null) {
+        continue;
+      }
+      const storeName = store.name ?? store.constructor.name;
+      const pending = (async () => {
+        try {
+          await store.init?.(options);
+        } catch (e) {
+          throw new Error(`Cache store ${storeName} failed to initialize`, {
+            cause: e,
+          });
+        }
+      })();
+      this.#pendingInits[i] = pending;
+      pending.then(
+        () => {
+          if (this.#pendingInits[i] === pending) {
+            this.#pendingInits[i] = null;
+          }
+        },
+        // A rejected init is kept, so every read and write of the store
+        // rethrows its error.
+        () => {},
+      );
+    }
   }
 
   async get(key: Buffer): Promise<?T> {
@@ -58,6 +96,10 @@ export default class Cache<T> {
         );
 
         try {
+          const pendingInit = this.#pendingInits[i];
+          if (pendingInit != null) {
+            await pendingInit;
+          }
           const valueOrPromise = store.get(key);
 
           if (valueOrPromise && typeof valueOrPromise.then === 'function') {
@@ -172,6 +214,10 @@ export default class Cache<T> {
       promises.push(
         (async () => {
           try {
+            const pendingInit = this.#pendingInits[i];
+            if (pendingInit != null) {
+              await pendingInit;
+            }
             await store.set(key, value);
             Logger.log(Logger.createActionEndEntry(logStart));
           } catch (e) {

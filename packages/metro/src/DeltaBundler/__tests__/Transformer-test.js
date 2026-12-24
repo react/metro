@@ -101,6 +101,23 @@ describe('Transformer', function () {
     getTransformCacheKey.mockClear();
   });
 
+  test('initializes cache stores with the global cache key and project root', () => {
+    const init = jest.fn();
+
+    // eslint-disable-next-line no-new
+    new Transformer(
+      {
+        ...commonOptions,
+        cacheStores: [{init, get: jest.fn(), set: jest.fn(), clear: jest.fn()}],
+        watchFolders,
+      },
+      {getOrComputeSha1},
+    );
+
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(init).toHaveBeenCalledWith({globalCacheKey: 'hash', projectRoot});
+  });
+
   test('uses new cache layers when transforming if requested to do so', async () => {
     const get = jest.fn();
     const set = jest.fn();

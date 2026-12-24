@@ -12,6 +12,7 @@ export class AutoCleanFileStore<T> extends FileStore<T> {
 class Cache_2<T> {
   constructor(stores: ReadonlyArray<CacheStore<T>>);
   get(key: Buffer): Promise<null | undefined | T>;
+  init(options: CacheStoreInitOptions): void;
   get isDisabled(): boolean;
   set(key: Buffer, value: T): Promise<void>;
 }
@@ -20,9 +21,15 @@ export {Cache_2 as Cache};
 export interface CacheStore<T> {
   clear(): void | Promise<void>;
   get(key: Buffer): (null | undefined | T) | Promise<null | undefined | T>;
+  init?: ((options: CacheStoreInitOptions) => void | Promise<void>) | undefined;
   name?: string | undefined;
   set(key: Buffer, value: T): void | Promise<void>;
 }
+
+export type CacheStoreInitOptions = Readonly<{
+  globalCacheKey: string;
+  projectRoot: string;
+}>;
 
 export type FileOptions = Readonly<{root: string}>;
 
