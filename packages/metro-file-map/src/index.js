@@ -840,6 +840,18 @@ export default class FileMap extends EventEmitter {
       /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
        * Array.{includes,indexOf,lastIndexOf} */
       if (['ENOENT', 'EACCES'].includes(error.code)) {
+        if (error.code === 'EACCES') {
+          // Regular files are not stat'd during the startup crawl, so an
+          // unreadable file (e.g. a dehydrated cloud-synced file) is only
+          // discovered here, when processing fails. Warn instead of
+          // silently dropping it from the file map. ENOENT is a normal
+          // deletion race and stays quiet. See #1146.
+          this.#console.warn(
+            `Error "${error.code}" reading "${this.#pathUtils.normalToAbsolute(
+              normalFilePath,
+            )}", skipping. Add this file to your ignore list to exclude it.`,
+          );
+        }
         delta.changedFiles.delete(normalFilePath);
         fileSystem.remove(normalFilePath, changeAggregator);
       } else {
