@@ -51,7 +51,7 @@ import {FileSystemChangeAggregator} from './lib/FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './lib/normalizePathSeparatorsToPosix';
 import {RootPathUtils} from './lib/RootPathUtils';
 import TreeFS from './lib/TreeFS';
-import {Watcher} from './Watcher';
+import {Watcher, type WatchError} from './Watcher';
 import debugModule from 'debug';
 import invariant from 'invariant';
 import EventEmitter from 'node:events';
@@ -150,6 +150,7 @@ export type {HasteChanges} from './plugins/HastePlugin';
 
 export type {HasteMap} from './flow-types';
 export type {HealthCheckResult} from './Watcher';
+export {WatchError} from './Watcher';
 export type {
   CacheManager,
   CacheManagerFactory,
@@ -591,8 +592,8 @@ export default class FileMap extends EventEmitter {
           abortSignal: this.#crawlerAbortController.signal,
           changeQueue,
           configuredRoots: this.#configuredRoots,
-          console: this.#console,
           fileSystem,
+          onError: error => this.#onWatchError(error),
           rootDir,
           watch: this.#options.watch,
           watcher,
@@ -716,6 +717,7 @@ export default class FileMap extends EventEmitter {
     });
     const watcher = this.#watcher;
     watcher.on('status', status => this.emit('status', status));
+    watcher.on('error', error => this.#onWatchError(error));
     return watcher;
   }
 
@@ -781,15 +783,6 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('applyFileDelta_start');
     const {changedFiles, removedFiles} = delta;
     this.#startupPerfLogger?.point('applyFileDelta_preprocess_start');
-    // Remove files first so that we don't mistake moved modules
-    // modules as duplicates.
-    this.#startupPerfLogger?.point('applyFileDelta_remove_start');
-    const changeAggregator = new FileSystemChangeAggregator();
-    for (const relativeFilePath of removedFiles) {
-      fileSystem.remove(relativeFilePath, changeAggregator);
-    }
-    this.#startupPerfLogger?.point('applyFileDelta_remove_end');
-
     const readLinkPromises: Array<Promise<void>> = [];
     const readLinkErrors: Array<{
       normalFilePath: string,
@@ -835,6 +828,28 @@ export default class FileMap extends EventEmitter {
     ]);
     this.#startupPerfLogger?.point('applyFileDelta_process_end');
 
+    const unreadableFiles: Array<string> = [];
+    for (const {normalFilePath, error} of batchResult.errors.concat(
+      readLinkErrors,
+    )) {
+      /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
+       * Array.{includes,indexOf,lastIndexOf} */
+      if (!['ENOENT', 'EACCES'].includes(error.code)) {
+        // Anything else is fatal. Nothing has been applied yet.
+        throw error;
+      }
+      unreadableFiles.push(normalFilePath);
+    }
+
+    // Remove files first so that we don't mistake moved modules
+    // modules as duplicates.
+    this.#startupPerfLogger?.point('applyFileDelta_remove_start');
+    const changeAggregator = new FileSystemChangeAggregator();
+    for (const relativeFilePath of removedFiles) {
+      fileSystem.remove(relativeFilePath, changeAggregator);
+    }
+    this.#startupPerfLogger?.point('applyFileDelta_remove_end');
+
     // It's possible that a file could be deleted (or become unreadable)
     // between being seen by the crawler and our attempt to process it, or be
     // unreadable to begin with. For our purposes, this is equivalent to the
@@ -846,18 +861,9 @@ export default class FileMap extends EventEmitter {
     // it if it already exists. We're not emitting events at this point in
     // startup, so there's nothing more to do.
     this.#startupPerfLogger?.point('applyFileDelta_missing_start');
-    for (const {normalFilePath, error} of batchResult.errors.concat(
-      readLinkErrors,
-    )) {
-      /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
-       * Array.{includes,indexOf,lastIndexOf} */
-      if (['ENOENT', 'EACCES'].includes(error.code)) {
-        delta.changedFiles.delete(normalFilePath);
-        fileSystem.remove(normalFilePath, changeAggregator);
-      } else {
-        // Anything else is fatal.
-        throw error;
-      }
+    for (const normalFilePath of unreadableFiles) {
+      delta.changedFiles.delete(normalFilePath);
+      fileSystem.remove(normalFilePath, changeAggregator);
     }
 
     this.#startupPerfLogger?.point('applyFileDelta_missing_end');
@@ -933,11 +939,15 @@ export default class FileMap extends EventEmitter {
       onChange: changeEvent => {
         this.emit('change', changeEvent);
       },
-      onError: error => {
+      onError: (error, change) => {
         this.#console.error(
           // $FlowFixMe[incompatible-type]
           `metro-file-map: watch error:\n  ${error.stack}\n`,
         );
+        if (change.event === 'recrawl') {
+          // Watch and crawl the whole root again, or clear it if it's gone.
+          this.#onRootLost(change.root);
+        }
       },
       perfLoggerFactory: this.#options.perfLoggerFactory,
       processFile: async (normalPath, fileMetadata) => {
@@ -998,6 +1008,20 @@ export default class FileMap extends EventEmitter {
       );
     }
     this.#startupPerfLogger?.point('watch_end');
+  }
+
+  /**
+   * The file map can't be kept up to date. With no 'error' listener, this ends
+   * the process.
+   */
+  #onWatchError(error: WatchError): void {
+    // On the next tick, because what a missing listener throws would otherwise
+    // be caught where the error was raised.
+    process.nextTick(() => {
+      if (!this.#crawlerAbortController.signal.aborted) {
+        this.emit('error', error);
+      }
+    });
   }
 
   #onRootLost(absoluteRoot: string): void {

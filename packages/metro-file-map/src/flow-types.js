@@ -713,6 +713,10 @@ export interface MutableFileSystem extends FileSystem {
   ): void;
 }
 
+export interface MaybeCodedError extends Error {
+  code?: string;
+}
+
 export type Path = string;
 
 export type ProcessFileFunction = (

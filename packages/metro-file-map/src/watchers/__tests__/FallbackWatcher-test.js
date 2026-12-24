@@ -284,6 +284,7 @@ describe('FallbackWatcher', () => {
   test.each([
     ['ENOSPC', 1],
     ['ENOENT', 0],
+    ['EACCES', 0],
   ])(
     'crawls past a directory it cannot watch (%s)',
     async (code, expectedErrors) => {
