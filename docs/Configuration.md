@@ -32,7 +32,7 @@ A config file exports a config object, or a function that receives Metro's defau
 
 :::info TypeScript Config Support
 
-Metro loads `.*ts` config files with Node.js native TypeScript support: _erasable_ TypeScript works out of the box on Node.js 22.18.0+ or 24.0.0+, and with the `--experimental-strip-types` flag on 22.6.0 to 22.17.x. See https://nodejs.org/learn/typescript/run-natively.
+Metro loads `.*ts` config files with Node.js native TypeScript support: _erasable_ TypeScript works out of the box on all supported Node.js versions. See https://nodejs.org/learn/typescript/run-natively.
 
 :::
 

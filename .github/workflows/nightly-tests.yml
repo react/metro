@@ -24,7 +24,7 @@ jobs:
         runs-on: ['ubuntu-latest', 'windows-latest', 'macos-latest']
         # Sync with build-test-and-deploy.yml
         node-version: [  # https://github.com/nodejs/release#release-schedule
-          '22.13.0', # minimum supported
+          '22.18.0', # minimum supported
           'lts/*',   # latest lts
           '*'        # latest stable node version ('latest' includes prereleases)
         ]
