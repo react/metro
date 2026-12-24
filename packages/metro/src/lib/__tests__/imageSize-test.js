@@ -79,6 +79,35 @@ describe('getImageDimensions', () => {
     },
   );
 
+  test.each([
+    [
+      'an example tag',
+      `<!-- Usage: <svg width="1" height="1"/> --><svg width="${WIDTH}" height="${HEIGHT}"/>`,
+    ],
+    [
+      'a commented-out root',
+      `<!--<svg viewBox="0 0 1 1">--><svg viewBox="0 0 ${WIDTH} ${HEIGHT}"/>`,
+    ],
+    [
+      'two comments',
+      `<!-- a --><!-- <svg width="1" height="1"> --><svg width="${WIDTH}" height="${HEIGHT}"/>`,
+    ],
+  ])('skips <svg> tags inside XML comments: %s', (_, svg) => {
+    expect(
+      getImageDimensions('svg', Buffer.from(svg), '/root/icon.svg'),
+    ).toEqual({width: WIDTH, height: HEIGHT});
+  });
+
+  test('rejects an SVG whose only root is inside an unterminated comment', () => {
+    expect(() =>
+      getImageDimensions(
+        'svg',
+        Buffer.from('<!-- <svg width="1" height="1"/>'),
+        '/root/unterminated.svg',
+      ),
+    ).toThrow('Invalid svg image asset: /root/unterminated.svg');
+  });
+
   test('rejects unsupported SVG units', () => {
     expect(() =>
       getImageDimensions(
