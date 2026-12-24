@@ -396,6 +396,7 @@ export default class FileMap extends EventEmitter {
       absolutePath,
       rootRelativePath: this.#pathUtils.absoluteToNormal(absolutePath),
       dynamic: false,
+      status: 'live',
     }));
     this.#startupPerfLogger?.point('constructor_end');
     this.#crawlerAbortController = new AbortController();
@@ -587,10 +588,13 @@ export default class FileMap extends EventEmitter {
         );
         await this.#watch(watcher, changeQueue, watchmanClocks);
         this.#roots = new FileMapRoots({
+          abortSignal: this.#crawlerAbortController.signal,
           changeQueue,
           configuredRoots: this.#configuredRoots,
+          console: this.#console,
           fileSystem,
           rootDir,
+          watch: this.#options.watch,
           watcher,
         });
         return {fileSystem};
@@ -605,7 +609,8 @@ export default class FileMap extends EventEmitter {
   /**
    * The directories whose files this file map holds: the `roots` it was
    * constructed with, followed by any added with `addRoot`, in the order they
-   * were added. The same array is returned until the roots change.
+   * were added. The same array is returned until the roots or their statuses
+   * change.
    */
   getRoots(): ReadonlyArray<FileMapRoot> {
     return this.#roots?.getRoots() ?? this.#configuredRoots;
@@ -615,6 +620,10 @@ export default class FileMap extends EventEmitter {
    * Add a directory to the file map after `build()`, crawling it and (in
    * watch mode) watching it for the lifetime of this instance. Resolves once
    * its files are available, after a 'change' event for any that are new.
+   *
+   * The directory need not exist. Once it is found missing, the root is
+   * 'pending' (see `getRoots()`), and in watch mode is checked periodically,
+   * then crawled and watched once it appears.
    *
    * A root reached through a symlink in the file map is added at the
    * symlink's target. A path through any other symlink should be given as its

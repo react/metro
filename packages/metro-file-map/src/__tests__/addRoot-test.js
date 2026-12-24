@@ -94,6 +94,49 @@ jest.mock('../crawlers/node', () => ({
   default: mockNodeCrawler,
 }));
 
+// Absolute path -> a number to tell a directory from the one it replaced.
+let mockDirectoryInodes: Map<string, number>;
+
+// A directory exists, as stat sees it, if it holds a mock file.
+function mockDirectoryIdentity(absolutePath: string) {
+  const exists = Array.from(mockFiles.keys()).some(file =>
+    file.startsWith(absolutePath + path.sep),
+  );
+  return exists ? String(mockDirectoryInodes.get(absolutePath) ?? 1) : null;
+}
+
+jest.mock('../lib/directoryIdentity', () => ({
+  getDirectoryIdentity: async (absolutePath: string) =>
+    mockDirectoryIdentity(absolutePath),
+}));
+
+type MockPoller = {
+  onDirectory: () => void,
+  reportExisting: boolean,
+  stopped: boolean,
+};
+// Absolute path -> the latest poller started for it.
+let mockPollers: Map<string, MockPoller>;
+
+jest.mock('../lib/pollForDirectory', () => ({
+  __esModule: true,
+  default: (
+    absolutePath: string,
+    {
+      onDirectory,
+      reportExisting,
+    }: {onDirectory: () => void, reportExisting: boolean, ...},
+  ) => {
+    const poller = {onDirectory, reportExisting, stopped: false};
+    mockPollers.set(absolutePath, poller);
+    return {
+      stop: () => {
+        poller.stopped = true;
+      },
+    };
+  },
+}));
+
 let mockWatchers: Map<string, MockWatcher>;
 
 class MockWatcher extends AbstractWatcher {
@@ -127,6 +170,7 @@ const ROOT_DIR = path.resolve('/', 'repo', 'project');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
 const EXTERNAL_DIR = path.resolve('/', 'external');
 const EXTERNAL_FILE = path.join(EXTERNAL_DIR, 'lib', 'helper.js');
+const MISSING_DIR = path.resolve('/', 'missing');
 
 function createFileMap(
   opts?: Readonly<{
@@ -166,6 +210,22 @@ function createFileMap(
 const rootPaths = (fileMap: FileMapT) =>
   fileMap.getRoots().map(root => root.absolutePath);
 
+const rootStatuses = (fileMap: FileMapT) =>
+  fileMap.getRoots().map(root => [root.absolutePath, root.status]);
+
+async function until(predicate: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error('Timed out');
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+const nextChange = (fileMap: FileMapT): Promise<ChangeEvent> =>
+  new Promise(resolve => fileMap.once('change', resolve));
+
 const filePaths = (
   files: Iterable<Readonly<[string, unknown]>>,
 ): Array<string> => Array.from(files, ([file]) => file);
@@ -184,6 +244,8 @@ describe('FileMap.addRoot', () => {
       [path.join(EXTERNAL_DIR, 'other.js'), 1],
     ]);
     mockSymlinks = new Map();
+    mockPollers = new Map();
+    mockDirectoryInodes = new Map();
     ({default: FileMap} = require('../'));
     fileMap = createFileMap();
   });
@@ -203,7 +265,12 @@ describe('FileMap.addRoot', () => {
     const {fileSystem} = await fileMap.build();
     expect(fileSystem.exists(EXTERNAL_FILE)).toBe(false);
     expect(fileMap.getRoots()).toEqual([
-      {absolutePath: SRC_DIR, rootRelativePath: 'src', dynamic: false},
+      {
+        absolutePath: SRC_DIR,
+        rootRelativePath: 'src',
+        dynamic: false,
+        status: 'live',
+      },
     ]);
 
     const onChange = jest.fn<[ChangeEvent], void>();
@@ -212,11 +279,17 @@ describe('FileMap.addRoot', () => {
 
     expect(fileSystem.exists(EXTERNAL_FILE)).toBe(true);
     expect(fileMap.getRoots()).toEqual([
-      {absolutePath: SRC_DIR, rootRelativePath: 'src', dynamic: false},
+      {
+        absolutePath: SRC_DIR,
+        rootRelativePath: 'src',
+        dynamic: false,
+        status: 'live',
+      },
       {
         absolutePath: EXTERNAL_DIR,
         rootRelativePath: path.relative(ROOT_DIR, EXTERNAL_DIR),
         dynamic: true,
+        status: 'live',
       },
     ]);
     expect(mockNodeCrawler).toHaveBeenCalledTimes(2);
@@ -474,6 +547,27 @@ describe('FileMap.addRoot', () => {
     expect(fileSystem.exists(path.join(SRC_DIR, 'index.js'))).toBe(true);
   });
 
+  test('adds a missing directory as a pending root, without crawling or polling it', async () => {
+    const {fileSystem} = await fileMap.build();
+    const onChange = jest.fn<[ChangeEvent], void>();
+    fileMap.on('change', onChange);
+    await fileMap.addRoot(MISSING_DIR);
+    expect(rootStatuses(fileMap)).toEqual([
+      [SRC_DIR, 'live'],
+      [MISSING_DIR, 'pending'],
+    ]);
+    expect(mockNodeCrawler).toHaveBeenCalledTimes(1);
+    expect(mockPollers.size).toBe(0);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(fileSystem.exists(path.join(MISSING_DIR, 'index.js'))).toBe(false);
+    // Its absence is known.
+    expect(
+      fileSystem.isMapped(
+        path.relative(ROOT_DIR, path.join(MISSING_DIR, 'index.js')),
+      ),
+    ).toBe(true);
+  });
+
   describe('in watch mode', () => {
     beforeEach(() => {
       fileMap = createFileMap({watch: true});
@@ -518,6 +612,18 @@ describe('FileMap.addRoot', () => {
       expect(stopWatching).toHaveBeenCalled();
     });
 
+    test('stops watching a root that fails to be added', async () => {
+      await fileMap.build();
+      mockNodeCrawler.mockImplementationOnce(() =>
+        Promise.reject(new Error('EACCES')),
+      );
+      const stopWatching = jest.spyOn(MockWatcher.prototype, 'stopWatching');
+      await expect(fileMap.addRoot(EXTERNAL_DIR)).rejects.toThrow('EACCES');
+      expect(stopWatching.mock.instances).toEqual([
+        mockWatchers.get(EXTERNAL_DIR),
+      ]);
+    });
+
     test('stops watching a root that is still being added on end()', async () => {
       await fileMap.build();
       const stopWatching = jest.spyOn(MockWatcher.prototype, 'stopWatching');
@@ -527,6 +633,178 @@ describe('FileMap.addRoot', () => {
       expect(stopWatching.mock.instances).toContain(
         mockWatchers.get(EXTERNAL_DIR),
       );
+    });
+
+    describe('a pending root', () => {
+      test('is polled, then crawled and watched once its directory appears', async () => {
+        const {fileSystem} = await fileMap.build();
+        await fileMap.addRoot(MISSING_DIR);
+        expect(rootStatuses(fileMap)).toEqual([
+          [SRC_DIR, 'live'],
+          [MISSING_DIR, 'pending'],
+        ]);
+        expect([...mockWatchers.keys()]).toEqual([SRC_DIR]);
+        const poller = mockPollers.get(MISSING_DIR);
+        expect(poller).toMatchObject({reportExisting: true, stopped: false});
+
+        mockFiles.set(path.join(MISSING_DIR, 'index.js'), 1);
+        const changed = nextChange(fileMap);
+        poller?.onDirectory();
+        const {changes} = await changed;
+
+        expect(filePaths(changes.addedFiles)).toEqual([
+          path.relative(ROOT_DIR, path.join(MISSING_DIR, 'index.js')),
+        ]);
+        expect(fileSystem.exists(path.join(MISSING_DIR, 'index.js'))).toBe(
+          true,
+        );
+        expect([...mockWatchers.keys()]).toEqual([SRC_DIR, MISSING_DIR]);
+        await until(() => fileMap.getRoots()[1].status === 'live');
+      });
+
+      test('stays pending, and is polled again, if its directory is gone by the time it is checked', async () => {
+        await fileMap.build();
+        await fileMap.addRoot(MISSING_DIR);
+        const poller = mockPollers.get(MISSING_DIR);
+        poller?.onDirectory();
+        await until(() => mockPollers.get(MISSING_DIR) !== poller);
+        expect(rootStatuses(fileMap)[1]).toEqual([MISSING_DIR, 'pending']);
+        expect([...mockWatchers.keys()]).toEqual([SRC_DIR]);
+      });
+
+      test.each([
+        ['deleted', (file: string) => mockFiles.delete(file)],
+        ['replaced', () => mockDirectoryInodes.set(MISSING_DIR, 2)],
+      ])(
+        'stays pending, to be found again, if its directory is %s before it is watched',
+        async (_, change) => {
+          await fileMap.build();
+          const file = path.join(MISSING_DIR, 'index.js');
+          mockFiles.set(file, 1);
+          jest
+            .spyOn(MockWatcher.prototype, 'startWatching')
+            .mockImplementationOnce(async () => {
+              change(file);
+              throw new Error('ENOENT');
+            });
+          await fileMap.addRoot(MISSING_DIR);
+          expect(rootStatuses(fileMap)[1]).toEqual([MISSING_DIR, 'pending']);
+          expect(mockPollers.get(MISSING_DIR)?.reportExisting).toBe(true);
+        },
+      );
+
+      test.each([
+        ['deleted', (file: string) => mockFiles.delete(file)],
+        ['replaced', () => mockDirectoryInodes.set(MISSING_DIR, 2)],
+      ])(
+        'stays pending, without its files, if its directory is %s while it is watched without error',
+        async (_, change) => {
+          const {fileSystem} = await fileMap.build();
+          const file = path.join(MISSING_DIR, 'index.js');
+          mockFiles.set(file, 1);
+          jest
+            .spyOn(MockWatcher.prototype, 'startWatching')
+            .mockImplementationOnce(async () => {
+              change(file);
+            });
+          const stopWatching = jest.spyOn(
+            MockWatcher.prototype,
+            'stopWatching',
+          );
+          await fileMap.addRoot(MISSING_DIR);
+          expect(rootStatuses(fileMap)[1]).toEqual([MISSING_DIR, 'pending']);
+          expect(mockPollers.get(MISSING_DIR)?.reportExisting).toBe(true);
+          expect(fileSystem.exists(file)).toBe(false);
+          expect(stopWatching).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      test.each([
+        [
+          'watched',
+          () =>
+            jest
+              .spyOn(MockWatcher.prototype, 'startWatching')
+              .mockRejectedValueOnce(new Error('EACCES')),
+        ],
+        [
+          'crawled',
+          () =>
+            mockNodeCrawler.mockImplementationOnce(() =>
+              Promise.reject(new Error('EACCES')),
+            ),
+        ],
+      ])(
+        'is unwatched and unmapped, and waits for its directory to be replaced, if it cannot be %s once it appears',
+        async (_, fail) => {
+          const consoleError = jest
+            .spyOn(console, 'error')
+            .mockImplementation(() => {});
+          const {fileSystem} = await fileMap.build();
+          await fileMap.addRoot(MISSING_DIR);
+          const poller = mockPollers.get(MISSING_DIR);
+          const file = path.join(MISSING_DIR, 'index.js');
+          mockFiles.set(file, 1);
+          fail();
+          const stopWatching = jest.spyOn(
+            MockWatcher.prototype,
+            'stopWatching',
+          );
+          poller?.onDirectory();
+          await until(() => mockPollers.get(MISSING_DIR) !== poller);
+
+          expect(consoleError).toHaveBeenCalledWith(
+            expect.stringContaining(`Failed to update root ${MISSING_DIR}`),
+          );
+          expect(rootStatuses(fileMap)[1]).toEqual([MISSING_DIR, 'pending']);
+          expect(mockPollers.get(MISSING_DIR)?.reportExisting).toBe(false);
+          expect(fileSystem.isMapped(path.relative(ROOT_DIR, file))).toBe(
+            false,
+          );
+          expect(stopWatching).toHaveBeenCalled();
+        },
+      );
+
+      test('has roots within it pending with it, polled once, and live with it', async () => {
+        await fileMap.build();
+        const nested = path.join(MISSING_DIR, 'nested');
+        await fileMap.addRoot(MISSING_DIR);
+        await fileMap.addRoot(nested);
+        expect(rootStatuses(fileMap)).toEqual([
+          [SRC_DIR, 'live'],
+          [MISSING_DIR, 'pending'],
+          [nested, 'pending'],
+        ]);
+        expect([...mockPollers.keys()]).toEqual([MISSING_DIR]);
+
+        mockFiles.set(path.join(nested, 'index.js'), 1);
+        mockPollers.get(MISSING_DIR)?.onDirectory();
+        await until(() => fileMap.getRoots()[2].status === 'live');
+        expect(rootStatuses(fileMap)[1]).toEqual([MISSING_DIR, 'live']);
+      });
+
+      test('within a root added after it goes live by itself', async () => {
+        await fileMap.build();
+        const nested = path.join(EXTERNAL_DIR, 'nested');
+        await fileMap.addRoot(nested);
+        await fileMap.addRoot(EXTERNAL_DIR);
+        expect(rootStatuses(fileMap).slice(1)).toEqual([
+          [nested, 'pending'],
+          [EXTERNAL_DIR, 'live'],
+        ]);
+
+        mockFiles.set(path.join(nested, 'index.js'), 1);
+        mockPollers.get(nested)?.onDirectory();
+        await until(() => fileMap.getRoots()[1].status === 'live');
+        expect(mockWatchers.has(nested)).toBe(true);
+      });
+
+      test('stops being polled on end()', async () => {
+        await fileMap.build();
+        await fileMap.addRoot(MISSING_DIR);
+        await fileMap.end();
+        expect(mockPollers.get(MISSING_DIR)?.stopped).toBe(true);
+      });
     });
   });
 });
