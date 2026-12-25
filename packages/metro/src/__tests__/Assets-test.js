@@ -382,6 +382,37 @@ describe('getAssetData', () => {
     );
   });
 
+  test('lists a directory once for assets requested together', async () => {
+    writeImages({'a.png': 'a', 'b.png': 'b', 'b@2x.png': 'b2'});
+    const readdir = jest.spyOn(fs.promises, 'readdir');
+    const getFiles = async (name: string) =>
+      (
+        await getAssetData(
+          p(`/root/imgs/${name}.png`),
+          p(`imgs/${name}.png`),
+          [],
+          null,
+          '/assets',
+        )
+      ).files;
+
+    try {
+      expect(await Promise.all([getFiles('a'), getFiles('b')])).toEqual([
+        [p('/root/imgs/a.png')],
+        [p('/root/imgs/b.png'), p('/root/imgs/b@2x.png')],
+      ]);
+      expect(readdir).toHaveBeenCalledTimes(1);
+
+      writeImages({'a@2x.png': 'a2'});
+      expect(await getFiles('a')).toEqual([
+        p('/root/imgs/a.png'),
+        p('/root/imgs/a@2x.png'),
+      ]);
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
   test('should get assetData for non-png images', async () => {
     writeImages({
       'b@1x.jpg': 'b1 image',
