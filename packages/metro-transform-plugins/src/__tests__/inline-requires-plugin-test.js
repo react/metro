@@ -471,6 +471,38 @@ describe('inline-requires', () => {
   );
 
   test.each([
+    ['a namespace', "var foo = require('foo');", 'foo.n'],
+    ['an imported name', "var foo = require('foo').foo;", 'foo.n'],
+    ['a computed key', "var foo = require('foo'), key = 'n';", 'foo[key]'],
+  ])(
+    'with memoizeCalls, a property of %s read in its own statement is read at load',
+    (_, declaration, property) => {
+      const code = nullthrows(
+        babel.transformSync(
+          [
+            declaration,
+            `const initial = ${property};`,
+            'exports.f = () => initial;',
+          ].join('\n'),
+          {
+            babelrc: false,
+            configFile: false,
+            plugins: [[inlineRequiresPlugin, {memoizeCalls: true}]],
+          },
+        )?.code,
+      );
+      const foo: {n: number, foo?: unknown} = {n: 1};
+      foo.foo = foo;
+      const requireFoo = jest.fn(() => foo);
+      const exports: {f?: () => unknown} = {};
+      vm.runInNewContext(code, {require: requireFoo, exports});
+      foo.n = 2;
+      expect(nullthrows(exports.f)()).toBe(1);
+      expect(requireFoo).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each([
     ['an optional call', 'cb?.(foo.a);'],
     ['an optional member', 'cb?.[foo.a];'],
     ['a later link of an optional chain', 'cb?.x.y(foo.a);'],

@@ -280,15 +280,16 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
 
               const memoVarName = parseResult.identifierName;
 
-              // In a top-level `var b = foo.b` that can be inlined, `foo` is
-              // replaced with its require rather than memoized, so that `b` is
-              // inlined, and memoized, in turn.
+              // In `var foo = require('foo'), b = foo.b`, if `b` can be inlined,
+              // its `foo` is replaced with the require rather than memoized, so
+              // that `b` is inlined, and memoized, in turn.
               const memberAliasReferences = new Set(
                 memoizeCalls
                   ? binding.referencePaths.filter(referencePath =>
                       isInlineableMemberAliasObject(
                         t,
                         referencePath,
+                        declarationPath,
                         moduleName,
                         state,
                       ),
@@ -380,11 +381,13 @@ export default ({types: t, traverse}: Babel): PluginObj<State> => ({
   },
 });
 
-// Whether `path` is `foo` in a top-level `var b = foo.b`, where `b` can be
-// inlined as `require('foo').b`.
+// Whether `path` is the `foo` of `b = foo.b`, where `b` can be inlined as
+// `require('foo').b`. `b` must be declared together with `foo`, as compiled
+// imports are. A separate `var b = foo.b` may be a deliberate read at load.
 function isInlineableMemberAliasObject(
   t: Types,
   path: NodePath<>,
+  requireDeclaratorPath: NodePath<>,
   moduleName: string,
   state: State,
 ): boolean {
@@ -394,7 +397,7 @@ function isInlineableMemberAliasObject(
     member.type !== 'MemberExpression' ||
     member.object !== path.node ||
     declaratorPath == null ||
-    declaratorPath.parentPath?.parent.type !== 'Program'
+    declaratorPath.parent !== requireDeclaratorPath.parent
   ) {
     return false;
   }
