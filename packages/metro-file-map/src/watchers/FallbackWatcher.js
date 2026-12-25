@@ -21,6 +21,7 @@ import type {
 import type {WatcherOptions} from './common';
 import type {Dirent, FSWatcher} from 'node:fs';
 
+import {PathMap} from '../lib/PathMap';
 import {AbstractWatcher} from './AbstractWatcher';
 import * as common from './common';
 import fs from 'node:fs';
@@ -60,10 +61,9 @@ export default class FallbackWatcher extends AbstractWatcher {
   // Directories and symlinks we have registered. Regular files aren't
   // tracked: whether a deletion is wanted follows from the file's name, and the
   // file map removes a directory's files when told the directory is deleted.
-  readonly #knownDirs: Set<string> = new Set();
-  readonly #knownSymlinks: Set<string> = new Set();
-  readonly #watched: {[key: string]: FSWatcher, __proto__: null} =
-    Object.create(null);
+  readonly #knownDirs: PathMap<true> = new PathMap();
+  readonly #knownSymlinks: PathMap<true> = new PathMap();
+  readonly #watched: PathMap<FSWatcher> = new PathMap();
 
   #closed: boolean = false;
   #longPathRoot: ?string;
@@ -169,7 +169,7 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (known.has(filepath)) {
         return false;
       }
-      known.add(filepath);
+      known.set(filepath, true);
     }
     return true;
   }
@@ -182,12 +182,10 @@ export default class FallbackWatcher extends AbstractWatcher {
     if (!this.#knownDirs.has(filepath)) {
       return;
     }
-    const prefix = filepath + path.sep;
+    this.#knownDirs.delete(filepath);
     for (const known of [this.#knownDirs, this.#knownSymlinks]) {
-      for (const entry of known) {
-        if (entry === filepath || entry.startsWith(prefix)) {
-          known.delete(entry);
-        }
+      for (const entry of known.keysBeneath(filepath)) {
+        known.delete(entry);
       }
     }
   }
@@ -216,7 +214,7 @@ export default class FallbackWatcher extends AbstractWatcher {
    * Watch a directory.
    */
   #watchdir: (dir: string) => boolean = (dir: string) => {
-    if (this.#closed || this.#watched[dir]) {
+    if (this.#closed || this.#watched.has(dir)) {
       return false;
     }
     if (this.root !== dir) {
@@ -251,14 +249,14 @@ export default class FallbackWatcher extends AbstractWatcher {
       this.#checkedEmitError(error);
       return false;
     }
-    this.#watched[dir] = watcher;
+    this.#watched.set(dir, watcher);
 
     watcher.on('error', error => {
       // Node has already closed the watcher, and will not emit 'close'. Forget
       // it, so that stopping doesn't wait on it and the path can be watched
       // again.
-      if (this.#watched[dir] === watcher) {
-        delete this.#watched[dir];
+      if (this.#watched.get(dir) === watcher) {
+        this.#watched.delete(dir);
       }
       this.#checkedEmitError(error);
     });
@@ -270,11 +268,12 @@ export default class FallbackWatcher extends AbstractWatcher {
    * Stop watching a directory.
    */
   async #stopWatching(dir: string): Promise<void> {
-    if (this.#watched[dir]) {
+    const watcher = this.#watched.get(dir);
+    if (watcher != null) {
       await new Promise(resolve => {
-        this.#watched[dir].once('close', () => process.nextTick(resolve));
-        this.#watched[dir].close();
-        delete this.#watched[dir];
+        watcher.once('close', () => process.nextTick(resolve));
+        watcher.close();
+        this.#watched.delete(dir);
       });
     }
   }
@@ -283,12 +282,10 @@ export default class FallbackWatcher extends AbstractWatcher {
    * Stop watching a directory and every directory beneath it.
    */
   async #stopWatchingTree(dirpath: string): Promise<void> {
-    const prefix = dirpath + path.sep;
-    const nested = Object.keys(this.#watched).filter(watchedDir =>
-      watchedDir.startsWith(prefix),
-    );
     await Promise.all(
-      [dirpath, ...nested].map(watchedDir => this.#stopWatching(watchedDir)),
+      [dirpath, ...this.#watched.keysBeneath(dirpath)].map(watchedDir =>
+        this.#stopWatching(watchedDir),
+      ),
     );
   }
 
@@ -300,7 +297,7 @@ export default class FallbackWatcher extends AbstractWatcher {
     dir: string,
     watcher: FSWatcher,
   ): Promise<void> {
-    if (this.#watched[dir] !== watcher) {
+    if (this.#watched.get(dir) !== watcher) {
       return;
     }
     if (dir === this.root) {
@@ -318,9 +315,7 @@ export default class FallbackWatcher extends AbstractWatcher {
     // A walk or crawl may still be listing directories.
     this.#closed = true;
     await super.stopWatching();
-    const promises = Object.keys(this.#watched).map(dir =>
-      this.#stopWatching(dir),
-    );
+    const promises = this.#watched.keys().map(dir => this.#stopWatching(dir));
     await Promise.all(promises);
   }
 
@@ -421,7 +416,7 @@ export default class FallbackWatcher extends AbstractWatcher {
       if (
         dir !== this.root &&
         !this.#knownDirs.has(dir) &&
-        this.#watched[dir] == null
+        !this.#watched.has(dir)
       ) {
         // `dir` has since been reported deleted itself, which removes
         // everything under it.
@@ -437,7 +432,7 @@ export default class FallbackWatcher extends AbstractWatcher {
       // also follows the directory if it was moved (as npm moves a package
       // aside to update it), so it goes on watching the old copy. macOS
       // watches by path, so there an open handle is merely redundant.
-      if (isKnownDir || this.#watched[fullPath]) {
+      if (isKnownDir || this.#watched.has(fullPath)) {
         await this.#stopWatchingTree(fullPath);
       }
     } finally {
