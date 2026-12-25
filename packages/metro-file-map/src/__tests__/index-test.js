@@ -2952,6 +2952,45 @@ describe('FileMap', () => {
       );
 
       fm_it(
+        'recrawl event changes neither the file system nor plugins if processing fails',
+        async ({fileMap, hasteMap}) => {
+          const {fileSystem} = await fileMap.build();
+          const fruitsRoot = p('/project/fruits');
+          const banana = path.join(fruitsRoot, 'Banana.js');
+          const link = path.join(fruitsRoot, 'Link.js');
+          mockNodeCrawler.mockImplementationOnce(async ({rootDir}) => ({
+            changedFiles: new Map([
+              [path.relative(rootDir, link), [100, 0, 0, null, 1, null]],
+            ]),
+            removedFiles: new Set([path.relative(rootDir, banana)]),
+          }));
+          // $FlowFixMe[incompatible-type] readlink is a Jest mock
+          fs.promises.readlink.mockImplementationOnce(async () => {
+            const error = new Error('mock error');
+            // $FlowFixMe[prop-missing] code
+            error.code = 'EPERM';
+            throw error;
+          });
+          const errorLogged = new Promise(resolve => {
+            // $FlowFixMe[prop-missing] console.error is a Jest mock
+            console.error.mockImplementationOnce(resolve);
+          });
+
+          mockEmitters[fruitsRoot].emitFileEvent({
+            event: 'recrawl',
+            relativePath: '',
+          });
+
+          expect(await errorLogged).toContain('mock error');
+          expect([
+            fileSystem.exists(banana),
+            hasteMap.getModule('Banana'),
+          ]).toEqual([true, banana]);
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
         'recrawl event detects both added and removed files',
         async ({fileMap, hasteMap}) => {
           const {fileSystem} = await fileMap.build();

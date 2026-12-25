@@ -923,10 +923,18 @@ export default class FileMap extends EventEmitter {
     ]);
     this.#startupPerfLogger?.point('applyFileDelta_process_end');
 
-    // Change the file system and plugins with no await in between, so that no
-    // snapshot (e.g. an auto-save) pairs the new state of one with the old
-    // state of the other. Remove files first so that we don't mistake moved
-    // modules as duplicates.
+    const processErrors = batchResult.errors.concat(readLinkErrors);
+    const fatalError = processErrors.find(
+      ({error}) => error.code !== 'ENOENT' && error.code !== 'EACCES',
+    );
+    if (fatalError != null) {
+      throw fatalError.error;
+    }
+
+    // Change the file system and plugins with nothing in between that awaits or
+    // may throw, so that no snapshot (e.g. an auto-save) pairs the new state of
+    // one with the old state of the other. Remove files first so that we don't
+    // mistake moved modules as duplicates.
     this.#startupPerfLogger?.point('applyFileDelta_remove_start');
     const changeAggregator = new FileSystemChangeAggregator();
     for (const relativeFilePath of removedFiles) {
@@ -945,18 +953,9 @@ export default class FileMap extends EventEmitter {
     // it if it already exists. We're not emitting events at this point in
     // startup, so there's nothing more to do.
     this.#startupPerfLogger?.point('applyFileDelta_missing_start');
-    for (const {normalFilePath, error} of batchResult.errors.concat(
-      readLinkErrors,
-    )) {
-      /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
-       * Array.{includes,indexOf,lastIndexOf} */
-      if (['ENOENT', 'EACCES'].includes(error.code)) {
-        delta.changedFiles.delete(normalFilePath);
-        fileSystem.remove(normalFilePath, changeAggregator);
-      } else {
-        // Anything else is fatal.
-        throw error;
-      }
+    for (const {normalFilePath} of processErrors) {
+      changedFiles.delete(normalFilePath);
+      fileSystem.remove(normalFilePath, changeAggregator);
     }
 
     this.#startupPerfLogger?.point('applyFileDelta_missing_end');
