@@ -343,12 +343,9 @@ describe.each([['win32'], ['posix']])('node crawler on %s', platform => {
     nodeCrawl = require('../node').default;
     const fs = require('node:fs');
     // $FlowFixMe[prop-missing] `fs` is mocked with jest.fn in this suite.
-    fs.lstat.mockImplementation((file, callback) =>
-      setTimeout(
-        // $FlowFixMe[incompatible-call] Mock error need not be a Stats.
-        () => callback({code: 'EACCES'}, undefined),
-        0,
-      ),
+    fs.lstat.mockImplementation(
+      (file: string, callback: (err: unknown) => void) =>
+        setTimeout(() => callback({code: 'EACCES'}), 0),
     );
 
     const mockConsole = {
