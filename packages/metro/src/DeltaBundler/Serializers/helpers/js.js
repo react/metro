@@ -18,6 +18,7 @@ import type {
 import type {JsOutput} from 'metro-transform-worker';
 
 import {isResolvedDependency} from '../../../lib/isResolvedDependency';
+import {LOADED_MODULES_URL_PARAM} from '../../../lib/LoadedModules';
 import {
   VIRTUAL_MODULE_URL_PARAM,
   getModuleDisplayPath,
@@ -46,6 +47,7 @@ export type Options = Readonly<{
   // references, instead of being appended as a dependency-map array argument.
   dependencyMapReservedName?: ?string,
   unstable_inlineDependencyMap?: boolean,
+  unstable_asyncBundleLoadedModulesKey?: ?string,
   // Overrides how the value stored in the `__d(...)` `paths` object for an
   // async dependency is computed. Called once per async dependency, only after
   // `isResolvedDependency` has narrowed the dep. Default builds a `.bundle?`
@@ -155,6 +157,14 @@ function getDefaultAsyncDependencyPath(
   }
   searchParams.set('modulesOnly', 'true');
   searchParams.set('runModule', 'false');
+  // `sourceUrl` may have the key that this bundle itself was requested with.
+  searchParams.delete(LOADED_MODULES_URL_PARAM);
+  if (options.unstable_asyncBundleLoadedModulesKey != null) {
+    searchParams.set(
+      LOADED_MODULES_URL_PARAM,
+      options.unstable_asyncBundleLoadedModulesKey,
+    );
+  }
   if (isVirtualModulePath(dependency.absolutePath)) {
     searchParams.set(VIRTUAL_MODULE_URL_PARAM, 'true');
   }

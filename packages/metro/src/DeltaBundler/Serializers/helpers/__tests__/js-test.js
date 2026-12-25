@@ -159,6 +159,34 @@ describe('wrapModule()', () => {
     );
   });
 
+  test.each([
+    ['replaces', 'own', '&unstable_loadedModules=own'],
+    ['drops', null, ''],
+  ])(
+    'an async bundle path %s the loaded modules key of the source URL',
+    (_, unstable_asyncBundleLoadedModulesKey, expectedParam) => {
+      const dep = nullthrows(myModule.dependencies.get('bar'));
+      myModule.dependencies.set('bar', {
+        ...dep,
+        data: {...dep.data, data: {...dep.data.data, asyncType: 'async'}},
+      });
+      expect(
+        wrapModule(myModule, {
+          createModuleId: createModuleIdFactory(),
+          dev: false,
+          includeAsyncPaths: true,
+          projectRoot: p('/root'),
+          serverRoot: p('/root'),
+          sourceUrl:
+            'http://localhost/Main.bundle?unstable_loadedModules=parent',
+          unstable_asyncBundleLoadedModulesKey,
+        }),
+      ).toContain(
+        `"/../bar.js.bundle?modulesOnly=true&runModule=false${expectedParam}"`,
+      );
+    },
+  );
+
   test('names a virtual module by its virtual path, in its own namespace', () => {
     expect(
       raw(

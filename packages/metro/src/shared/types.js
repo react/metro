@@ -54,6 +54,7 @@ export type BundleOptions = {
   readonly excludeSource: boolean,
   readonly inlineSourceMap: boolean,
   readonly lazy: boolean,
+  readonly loadedModulesKey?: ?string,
   minify: boolean,
   readonly modulesOnly: boolean,
   onProgress: ?(doneCont: number, totalCount: number) => unknown,
@@ -88,6 +89,7 @@ export type SerializerOptions = {
   readonly runModule: boolean,
   readonly excludeSource: boolean,
   readonly inlineSourceMap: boolean,
+  readonly loadedModulesKey?: ?string,
   readonly modulesOnly: boolean,
   readonly sourcePaths: SourcePathsMode,
 };

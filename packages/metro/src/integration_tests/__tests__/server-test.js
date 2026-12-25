@@ -64,7 +64,11 @@ describe('Metro development server serves bundles via HTTP', () => {
       // $FlowFixMe[incompatible-use] - the server is listening on a TCP port
       'http://localhost:' + httpServer.address().port + pathname,
     );
-    bundlesDownloaded.add(pathname.replaceAll('\\', '/'));
+    bundlesDownloaded.add(
+      pathname
+        .replaceAll('\\', '/')
+        .replace(/(&unstable_loadedModules=)[0-9a-f]{40}$/, '$1<key>'),
+    );
 
     const body = await response.text();
 
@@ -129,10 +133,10 @@ describe('Metro development server serves bundles via HTTP', () => {
     expect(bundlesDownloaded).toEqual(
       new Set([
         '/import-export/index.bundle?platform=ios&dev=true&minify=false&lazy=true',
-        '/import-export/export-5.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false',
-        '/import-export/export-6.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false',
-        '/import-export/export-7.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false',
-        '/import-export/export-8.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false',
+        '/import-export/export-5.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false&unstable_loadedModules=<key>',
+        '/import-export/export-6.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false&unstable_loadedModules=<key>',
+        '/import-export/export-7.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false&unstable_loadedModules=<key>',
+        '/import-export/export-8.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false&unstable_loadedModules=<key>',
       ]),
     );
   });
@@ -148,9 +152,62 @@ describe('Metro development server serves bundles via HTTP', () => {
     expect(bundlesDownloaded).toEqual(
       new Set([
         '/async-platform/index.ios.bundle?dev=true&minify=false&lazy=true',
-        '/async-platform/chunk.js.bundle?dev=true&minify=false&lazy=true&platform=ios&modulesOnly=true&runModule=false',
+        '/async-platform/chunk.js.bundle?dev=true&minify=false&lazy=true&platform=ios&modulesOnly=true&runModule=false&unstable_loadedModules=<key>',
       ]),
     );
+  });
+
+  test('lazy bundles leave out modules that their importer has loaded', async () => {
+    const sourcesByBundle: Array<ReadonlyArray<string>> = [];
+    const fetchText = async (pathname: string) => {
+      const response = await fetchAndClose(
+        // $FlowFixMe[incompatible-use] - the server is listening on a TCP port
+        `http://localhost:${httpServer.address().port}${pathname}`,
+      );
+      expect(response.ok).toBe(true);
+      return await response.text();
+    };
+    const getSources = async (pathname: string) =>
+      sourcesOfIndexMap(
+        JSON.parse(await fetchText(pathname.replace('.bundle?', '.map?'))),
+      )
+        .map(source => path.basename(source))
+        .sort();
+    const context: {[key: string]: unknown} = {
+      __DOWNLOAD_AND_EXEC_FOR_TESTS__: async (pathname: string) => {
+        sourcesByBundle.push(await getSources(pathname));
+        const code = await fetchText(pathname);
+        const defined = [...code.matchAll(/"([^"]*\.js)"\);$/gm)].map(match =>
+          path.basename(match[1]),
+        );
+        expect(defined.sort()).toEqual(sourcesByBundle.at(-1));
+        return execBundle(code, context);
+      },
+    };
+
+    // $FlowFixMe[unclear-type]
+    const main: any = await downloadAndExec(
+      '/lazy-shared/index.bundle?platform=ios&dev=true&minify=false&lazy=true',
+      context,
+    );
+    const first = await main.load();
+    await first.loadNested();
+
+    expect(sourcesByBundle).toEqual([
+      ['first-only.js', 'first.js'],
+      ['second.js'],
+    ]);
+    expect(main.instances).toEqual(['first-only', 'first', 'second']);
+
+    // A key from another server, as after a restart, leaves nothing out.
+    for (const query of ['', '&unstable_loadedModules=unknown']) {
+      expect(
+        await getSources(
+          '/lazy-shared/second.js.bundle?platform=ios&dev=true&minify=false&lazy=true&modulesOnly=true&runModule=false' +
+            query,
+        ),
+      ).toEqual(['first-only.js', 'second.js', 'shared.js']);
+    }
   });
 
   test('should serve non-lazy bundles by default', async () => {

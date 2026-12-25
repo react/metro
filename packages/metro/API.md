@@ -347,6 +347,7 @@ export type SerializerOptions = Readonly<{
   sourceMapUrl?: null | undefined | string;
   sourceUrl?: null | undefined | string;
   getSourceUrl?: null | undefined | ((module: Module) => string);
+  unstable_asyncBundleLoadedModulesKey?: null | undefined | string;
   unstable_inlineDependencyMap?: boolean | undefined;
   unstable_getAsyncDependencyPath?: ((dependency: ResolvedDependency, options: unknown) => null | undefined | ReadonlyJsonData) | undefined;
 }>;
