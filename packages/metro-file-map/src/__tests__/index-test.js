@@ -1517,6 +1517,14 @@ describe('FileMap', () => {
 
       // Ensure this file is not part of the file list.
       expect(fileSystem.exists(invalidFilePath)).toBe(false);
+
+      // EACCES warns; ENOENT stays quiet.
+      const absolutePath = p('/project/fruits/invalid/file.js');
+      expect(jest.mocked(console.warn).mock.calls).toEqual(
+        code === 'EACCES'
+          ? [[expect.stringContaining(`"EACCES" reading "${absolutePath}"`)]]
+          : [],
+      );
     },
   );
 
@@ -2231,6 +2239,23 @@ describe('FileMap', () => {
           });
           expect(hasteMap.getModule('Banana')).toBeNull();
           expect(console.error).not.toHaveBeenCalled();
+          // EACCES warns for each unreadable file; ENOENT stays quiet.
+          // (Filter out unrelated warnings, e.g. Haste collisions.)
+          const bananaPath = path.join(fruitsRoot, 'Banana.js');
+          const tomatoPath = path.join(fruitsRoot, 'Tomato.js');
+          const readingWarnings = jest
+            .mocked(console.warn)
+            .mock.calls.filter(([message]) =>
+              String(message).includes('reading "'),
+            );
+          expect(readingWarnings).toEqual(
+            code === 'EACCES'
+              ? [
+                  [expect.stringContaining(`"EACCES" reading "${bananaPath}"`)],
+                  [expect.stringContaining(`"EACCES" reading "${tomatoPath}"`)],
+                ]
+              : [],
+          );
         } finally {
           await fileMap.end();
         }

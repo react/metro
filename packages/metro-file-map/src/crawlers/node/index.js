@@ -143,6 +143,15 @@ async function find(
             fs.lstat(file, (err, stat) => {
               activeCalls--;
 
+              if (err && err.code !== 'ENOENT') {
+                // A file that cannot be stat'd would otherwise vanish
+                // from the file map with no diagnostic. ENOENT is
+                // expected when a file is deleted between readdir and
+                // lstat, so stay quiet then.
+                console.warn(
+                  `Error "${err.code ?? err.message}" reading "${file}", skipping. Add this file to your ignore list to exclude it.`,
+                );
+              }
               if (!err && stat) {
                 result.set(childNormal, [
                   stat.mtime.getTime(),
