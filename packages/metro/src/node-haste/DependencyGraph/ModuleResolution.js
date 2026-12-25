@@ -43,9 +43,10 @@ type Options = Readonly<{
     filePath: string,
     observations?: ?ResolutionObservations,
   ) => ReturnType<FileSystemLookup>,
-  // What the file map holds at a path, without following a symlink there:
-  // 'f' for a regular file, 'd' for a directory, 'l' for a symlink.
-  fileSystemPathType: (absolutePath: string) => 'f' | 'd' | 'l' | null,
+  // What the file map holds at a path, absolute or relative to the project root,
+  // without following a symlink there: 'f' for a regular file, 'd' for a
+  // directory, 'l' for a symlink.
+  fileSystemPathType: (filePath: string) => 'f' | 'd' | 'l' | null,
   getHasteModulePath: (name: string, platform: ?string) => ?string,
   getHastePackagePath: (name: string, platform: ?string) => ?string,
   // Whether any file can have a Haste name. If not, lookups are not observed.
@@ -185,6 +186,7 @@ export class ModuleResolver {
         platform,
         resolverOptions,
         observations,
+        this._logWarning,
       );
       return this._getFileResolvedModule(result, observations);
     } catch (error) {
@@ -289,6 +291,8 @@ export class ModuleResolver {
         platform,
         resolverOptions,
         observations,
+        // The first attempt has already logged any warnings.
+        () => {},
       );
     } catch {
       return observations;
@@ -316,10 +320,7 @@ export class ModuleResolver {
     const describe = (canonicalPaths: ReadonlySet<string>) => {
       const described = new Map<string, 'f' | 'd' | 'l' | null>();
       for (const canonicalPath of canonicalPaths) {
-        described.set(
-          canonicalPath,
-          fileSystemPathType(path.resolve(projectRoot, canonicalPath)),
-        );
+        described.set(canonicalPath, fileSystemPathType(canonicalPath));
       }
       return described;
     };
@@ -343,6 +344,7 @@ export class ModuleResolver {
     platform: string | null,
     resolverOptions: ResolverInputOptions,
     observations: ?{...ResolutionObservations},
+    logWarning: (message: string) => void,
   ): Resolution {
     const {
       assetExts,
@@ -422,7 +424,7 @@ export class ModuleResolver {
         unstable_conditionsByPlatform,
         unstable_enablePackageExports,
         unstable_resolveExportsFromPackageRoot,
-        unstable_logWarning: this._logWarning,
+        unstable_logWarning: logWarning,
       },
       dependency.name,
       platform,

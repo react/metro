@@ -3769,6 +3769,73 @@ function dep(name: string): TransformResultDependency {
           message: expect.stringContaining('succeeded on a retry'),
         });
       });
+
+      test('a warning from a failed resolution is not repeated by the replay', async () => {
+        setMockFileSystem({
+          'index.js': '',
+          node_modules: {
+            pkg: {
+              'package.json': JSON.stringify({
+                name: 'pkg',
+                exports: {'.': './index.js'},
+              }),
+              'index.js': '',
+            },
+          },
+        });
+        const update = jest.fn();
+        resolver = await createResolver({reporter: {update}}, 'ios');
+        resolveError(p('/root/index.js'), dep('pkg/private'));
+        expect(
+          update.mock.calls.filter(([{type}]) => type === 'resolver_warning'),
+        ).toEqual([
+          [
+            {
+              type: 'resolver_warning',
+              message: expect.stringContaining(joinPath('pkg', 'private')),
+            },
+          ],
+        ]);
+      });
+
+      if (osPlatform === 'win32') {
+        test('a file on another drive is described', async () => {
+          const createModuleResolver =
+            require('../../node-haste/DependencyGraph/createModuleResolver').default;
+          const {PackageCache} = require('../../node-haste/PackageCache');
+          const TreeFS = require('metro-file-map/private/lib/TreeFS').default;
+          const canonicalPath = '..\\..\\..\\D:\\store\\a.js';
+          const moduleResolver = createModuleResolver({
+            config: mergeConfig(
+              await getDefaultConfig('C:\\some\\root'),
+              defaultConfig,
+              {projectRoot: 'C:\\some\\root'},
+            ),
+            fileSystem: new TreeFS({
+              rootDir: 'C:\\some\\root',
+              files: new Map([[canonicalPath, [1, 1, 0, null, 0, null]]]),
+              processFile: () => {
+                throw new Error('Not implemented');
+              },
+            }),
+            hasteMap: null,
+            packageCache: new PackageCache({getClosestPackage: () => null}),
+          });
+          let error;
+          try {
+            moduleResolver.resolveDependency(
+              'D:\\store\\b.js',
+              dep('./a.js/missing'),
+              false,
+              null,
+              {dev: true},
+            );
+          } catch (e) {
+            error = e;
+          }
+          expect(error?.observations?.existence.get(canonicalPath)).toBe('f');
+        });
+      }
     });
 
     describe('schemeResolvers', () => {

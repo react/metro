@@ -51,4 +51,19 @@ describe('formatBundlingError', () => {
       targetModuleName: 'target',
     });
   });
+
+  test('UnableToResolveError does not include observations', () => {
+    expect(
+      formatBundlingError(
+        new UnableToResolveError('/origin/module.js', 'target', 'message', {
+          observations: {
+            rootDir: '/origin',
+            existence: new Map([['target.js', null]]),
+            content: new Map(),
+            haste: null,
+          },
+        }),
+      ),
+    ).not.toHaveProperty('observations');
+  });
 });
