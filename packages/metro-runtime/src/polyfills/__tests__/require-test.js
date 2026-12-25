@@ -2535,6 +2535,9 @@ describe('require', () => {
 
         moduleSystem.__accept(2, () => {}, [], {2: []});
         expect(Refresh.performFullRefresh).toHaveBeenCalledTimes(1);
+        expect(Refresh.performFullRefresh).toHaveBeenCalledWith(
+          expect.stringContaining('Failed to evaluate a re-export'),
+        );
         expect(moduleSystem.ErrorUtils.reportFatalError).not.toHaveBeenCalled();
       });
     });
