@@ -141,20 +141,36 @@ function getAssetKey(assetName: string, platform: ?string): string {
   }
 }
 
+const pendingDirectoryReads: Map<string, Promise<Array<string>>> = new Map();
+
+function readDirectoryShared(dir: string): Promise<Array<string>> {
+  let files = pendingDirectoryReads.get(dir);
+  if (files == null) {
+    files = fs.promises.readdir(dir);
+    pendingDirectoryReads.set(dir, files);
+    queueMicrotask(() => pendingDirectoryReads.delete(dir));
+  }
+  return files;
+}
+
 async function getAbsoluteAssetRecord(
   assetPath: string,
   platform: ?string = null,
 ): Promise<{files: Array<string>, scales: Array<number>}> {
   const filename = path.basename(assetPath);
   const dir = path.dirname(assetPath);
-  const files = await fs.promises.readdir(dir);
+  const files = await readDirectoryShared(dir);
 
   const assetData = AssetPaths.parse(
     filename,
     new Set(platform != null ? [platform] : []),
   );
 
-  const map = buildAssetMap(dir, files, platform);
+  const map = buildAssetMap(
+    dir,
+    files.filter(file => file.startsWith(assetData.name)),
+    platform,
+  );
 
   let record;
   if (platform != null) {
