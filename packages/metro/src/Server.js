@@ -58,6 +58,7 @@ import {calculateBundleProgressRatio} from './lib/bundleProgressUtils';
 import formatBundlingError from './lib/formatBundlingError';
 import formatCodeFrame from './lib/formatCodeFrame';
 import getGraphId from './lib/getGraphId';
+import LoadedModules from './lib/LoadedModules';
 import {
   VIRTUAL_MODULE_URL_PARAM,
   getModuleSourcePath,
@@ -161,6 +162,7 @@ export default class Server {
   _rootUrlMap: RootUrlMap;
   _fetchTimings: Array<FetchTiming>;
   _activeFetchCount: number;
+  readonly _loadedModules: LoadedModules = new LoadedModules();
 
   constructor(config: ConfigT, options?: ServerOptions) {
     this._config = config;
@@ -242,7 +244,7 @@ export default class Server {
           transformOptions,
         },
       ),
-      processModuleFilter: this._config.serializer.processModuleFilter,
+      processModuleFilter: this._getProcessModuleFilter(serializerOptions),
       createModuleId: this._createModuleId,
       getRunModuleStatement: this._config.serializer.getRunModuleStatement,
       globalPrefix: this._config.transformer.globalPrefix,
@@ -270,6 +272,43 @@ export default class Server {
       unstable_inlineDependencyMap:
         this._config.serializer.unstable_inlineDependencyMap,
     };
+  }
+
+  _getProcessModuleFilter({
+    loadedModulesKey,
+  }: SplitBundleOptions['serializerOptions']): (module: Module<>) => boolean {
+    const {processModuleFilter} = this._config.serializer;
+    return loadedModulesKey == null
+      ? processModuleFilter
+      : module =>
+          processModuleFilter(module) &&
+          !(
+            isDefinedModule(module) &&
+            this._loadedModules.has(
+              loadedModulesKey,
+              this._createModuleId(module.path),
+            )
+          );
+  }
+
+  _addLoadedModules(
+    graph: ReadOnlyGraph<>,
+    serializerOptions: SplitBundleOptions['serializerOptions'],
+  ): string {
+    const moduleIds = [];
+    const processModuleFilter = this._getProcessModuleFilter(serializerOptions);
+    for (const module of graph.dependencies.values()) {
+      // Module IDs are assigned on first use, so call this before filtering to
+      // keep the order that serializers use.
+      const moduleId = this._createModuleId(module.path);
+      if (isDefinedModule(module) && processModuleFilter(module)) {
+        moduleIds.push(moduleId);
+      }
+    }
+    return this._loadedModules.add(
+      moduleIds,
+      serializerOptions.loadedModulesKey,
+    );
   }
 
   async _serializeGraph({
@@ -312,7 +351,7 @@ export default class Server {
           [...prepend, ...this._getSortedModules(graph)],
           {
             excludeSource: serializerOptions.excludeSource,
-            processModuleFilter: this._config.serializer.processModuleFilter,
+            processModuleFilter: bundleOptions.processModuleFilter,
             shouldAddToIgnoreList: bundleOptions.shouldAddToIgnoreList,
             getSourceUrl: (module: Module<>) =>
               this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
@@ -1121,12 +1160,17 @@ export default class Server {
         entryFile,
         revision.prepend,
         revision.graph,
-        await this._getSerializerOptions(entryFile, {
-          graphOptions,
-          resolverOptions,
-          serializerOptions,
-          transformOptions,
-        }),
+        {
+          ...(await this._getSerializerOptions(entryFile, {
+            graphOptions,
+            resolverOptions,
+            serializerOptions,
+            transformOptions,
+          })),
+          unstable_asyncBundleLoadedModulesKey: graphOptions.lazy
+            ? this._addLoadedModules(revision.graph, serializerOptions)
+            : null,
+        },
         this._config.serializer,
       );
       bundlePerfLogger.point('serializingBundle_end');
@@ -1297,7 +1341,7 @@ export default class Server {
         [...prepend, ...this._getSortedModules(graph)],
         {
           excludeSource: serializerOptions.excludeSource,
-          processModuleFilter: this._config.serializer.processModuleFilter,
+          processModuleFilter: this._getProcessModuleFilter(serializerOptions),
           shouldAddToIgnoreList: (module: Module<>) =>
             this._shouldAddModuleToIgnoreList(module),
           getSourceUrl: (module: Module<>) =>
@@ -1616,7 +1660,7 @@ export default class Server {
     return getExplodedSourceMap(
       [...prepend, ...this._getSortedModules(graph)],
       {
-        processModuleFilter: this._config.serializer.processModuleFilter,
+        processModuleFilter: this._getProcessModuleFilter(serializerOptions),
       },
     );
   }
@@ -1760,6 +1804,10 @@ function* zip<X, Y>(xs: Iterable<X>, ys: Iterable<Y>): Iterable<[X, Y]> {
     }
     yield [x, y.value];
   }
+}
+
+function isDefinedModule(module: Module<>): boolean {
+  return module.output.some(({type}) => type.startsWith('js/module'));
 }
 
 function getBuildID(buildNumber: number): string {

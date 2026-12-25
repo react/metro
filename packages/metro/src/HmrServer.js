@@ -27,6 +27,7 @@ import RevisionNotFoundError from './IncrementalBundler/RevisionNotFoundError';
 import debounceAsyncQueue from './lib/debounceAsyncQueue';
 import formatBundlingError from './lib/formatBundlingError';
 import getGraphId from './lib/getGraphId';
+import {LOADED_MODULES_URL_PARAM} from './lib/LoadedModules';
 import parseBundleOptionsFromBundleRequestUrl from './lib/parseBundleOptionsFromBundleRequestUrl';
 import rewriteAndNormalizeRequestUrl from './lib/rewriteAndNormalizeRequestUrl';
 import RootUrlMap from './lib/RootUrlMap';
@@ -193,6 +194,8 @@ export default class HmrServer<TClient extends Client> {
 
       const clientQuery = clientUrl.searchParams;
       clientQuery.delete('bundleEntry');
+      // Clients in the group may have loaded different modules.
+      clientQuery.delete(LOADED_MODULES_URL_PARAM);
       clientQuery.set('dev', clientQuery.get('dev') || 'true');
       clientQuery.set('minify', clientQuery.get('minify') || 'false');
       clientQuery.set('modulesOnly', 'true');
