@@ -554,6 +554,7 @@ describe('with package exports resolution enabled', () => {
             './assets/*': './assets/*',
             './repeated*/repeated': './repeated*/repeated.js',
             './*/private': './src/forbidden.js',
+            './utils/**': './src/index.js',
             './data.*': './data/*/data.*',
           },
         }),
@@ -569,6 +570,7 @@ describe('with package exports resolution enabled', () => {
         )]: '',
         [p('/root/node_modules/test-pkg/src/forbidden.js')]: '',
         [p('/root/node_modules/test-pkg/misc/repeated.js')]: '',
+        [p('/root/node_modules/test-pkg/misc/utils/foo.js')]: '',
         [p('/root/node_modules/test-pkg/repeated/repeated.js')]: '',
         [p('/root/node_modules/test-pkg/repeated/repeated/repeated.js')]: '',
         [p('/root/node_modules/test-pkg/types/foo/types.d.ts')]: '',
@@ -680,6 +682,15 @@ describe('with package exports resolution enabled', () => {
         type: 'sourceFile',
         filePath: p('/root/node_modules/test-pkg/src/forbidden.js'),
       });
+    });
+
+    test('ignores keys with consecutive wildcards', () => {
+      expect(Resolver.resolve(baseContext, 'test-pkg/utils/foo', null)).toEqual(
+        {
+          type: 'sourceFile',
+          filePath: p('/root/node_modules/test-pkg/misc/utils/foo.js'),
+        },
+      );
     });
 
     test('patterns can resolve to targets with multiple *', () => {

@@ -155,7 +155,7 @@ Each subpath is an exact specifier ([see section in RFC](https://github.com/reac
 
 #### Subpath patterns do not permit expansion
 
-Subpath patterns are a shorthand for mapping multiple subpaths. They do not permit path expansion (`*` is strictly a substring replacement), but they do match nested directories ([see section in RFC](https://github.com/react-native-community/discussions-and-proposals/blob/main/proposals/0534-metro-package-exports-support.md#subpath-patterns)). Only one `*` is permitted per side of a subpath pattern. For example, with `"./utils/*": "./utils/*.js"`:
+Subpath patterns are a shorthand for mapping multiple subpaths. They do not permit path expansion (`*` is strictly a substring replacement), but they do match nested directories ([see section in RFC](https://github.com/react-native-community/discussions-and-proposals/blob/main/proposals/0534-metro-package-exports-support.md#subpath-patterns)). A pattern key must contain exactly one `*`. Every `*` in the target is replaced with the same matched substring. For example, with `"./utils/*": "./utils/*.js"`:
 
 - `'pkg/utils/foo'` matches `'pkg/utils/foo.js'`.
 - `'pkg/utils/foo/bar'` matches `'pkg/utils/foo/bar.js'`.

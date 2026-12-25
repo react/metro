@@ -19,7 +19,11 @@ export function matchSubpathPattern(
   subpathPattern: string,
   subpath: string,
 ): string | null {
-  const [patternBase, patternTrailer] = subpathPattern.split('*');
+  const parts = subpathPattern.split('*');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [patternBase, patternTrailer] = parts;
 
   if (
     subpath.startsWith(patternBase) &&
