@@ -50,6 +50,25 @@ describe('getContextModuleTemplate', () => {
     expect(template).toMatchSnapshot();
   });
 
+  test('prefixes the keys of dotfiles and files in dot directories', () => {
+    const template = getContextModuleTemplate('sync', '/path/to/project/src', [
+      '/path/to/project/src/.foo.js',
+      '/path/to/project/src/.bar/baz.js',
+      '/path/to/project/src/..qux.js',
+    ]);
+    expect(template).toContain('"./.foo.js": {');
+    expect(template).toContain('"./.bar/baz.js": {');
+    expect(template).toContain('"./..qux.js": {');
+  });
+
+  test('does not prefix the keys of files outside the context directory', () => {
+    // The files of a symlinked context directory have their real paths.
+    const template = getContextModuleTemplate('sync', '/path/to/project/link', [
+      '/path/to/project/real/foo.js',
+    ]);
+    expect(template).toContain('"../real/foo.js": {');
+  });
+
   test('creates posix paths on windows for sync template', () => {
     jest.resetModules();
     const mockPath = jest.requireActual<{win32: unknown}>('path');

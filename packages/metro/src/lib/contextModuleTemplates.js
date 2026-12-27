@@ -37,7 +37,7 @@ function createFileMap(
 
       // Ensure relative file paths start with `./` so they match the
       // patterns (filters) used to include them.
-      if (!filePath.startsWith('.')) {
+      if (!filePath.startsWith('../')) {
         filePath = `./${filePath}`;
       }
 
