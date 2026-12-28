@@ -30,132 +30,15 @@ import typeof * as Types from '@babel/types';
 
 type State = {stripped: boolean, droppedNodes: Set<BabelNode>};
 
-// Adapted from `@babel/traverse` 8 (`path/evaluation`). Can be removed once
-// Metro upgrades to Babel 8.
-function isSequentialStep(child: NodePath<>, parent: NodePath<>): boolean {
-  const {listKey, key} = child;
-  return (
-    (listKey === 'declarations' && parent.isVariableDeclaration()) ||
-    (listKey === 'body' &&
-      (parent.isBlockStatement() ||
-        parent.isProgram() ||
-        parent.isStaticBlock() ||
-        parent.isTSModuleBlock())) ||
-    (listKey === 'consequent' && parent.isSwitchCase()) ||
-    (key === 'init' && parent.isForStatement()) ||
-    (key === 'declaration' && parent.isExportNamedDeclaration()) ||
-    // `break` cannot target a label from inside a variable declaration.
-    (key === 'body' &&
-      parent.isLabeledStatement() &&
-      child.isVariableDeclaration())
-  );
-}
-
-function isVarDeclarationReachedBefore(
-  declaration: NodePath<>,
-  reference: NodePath<>,
-): boolean {
-  // Ancestors that run the declaration unconditionally and in order. This is a
-  // contiguous chain starting from the declaration, usually just the
-  // declaration statement and the enclosing function body.
-  const sequentialAncestors = new Set<BabelNode>();
-  for (
-    let child = declaration, parent = child.parentPath;
-    parent != null && isSequentialStep(child, parent);
-    child = parent, parent = child.parentPath
-  ) {
-    sequentialAncestors.add(parent.node);
-  }
-
-  // The first ancestor of the reference found in the chain is the closest
-  // common ancestor. If that one is not in the chain, no higher one is.
-  for (let p = reference.parentPath; p != null; p = p.parentPath) {
-    if (sequentialAncestors.has(p.node)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export default function constantFoldingPlugin(context: {
   types: Types,
   traverse: Traverse,
   ...
 }): PluginObj<State> {
   const t = context.types;
-  const {isIdentifier, isLiteral, isVariableDeclarator, isUnaryExpression} = t;
+  const {isLiteral, isVariableDeclarator, isUnaryExpression} = t;
 
   const traverse = context.traverse;
-
-  // Babel 7's `path.evaluate()` only checks scope ancestry when deciding if a
-  // `var` declared in a nested block is constant, so it still folds reads in
-  // sibling blocks, braceless branches, `switch` cases, and `try`/`catch`
-  // blocks where the initializer may not have run.
-  const hasUnreachedVarReference = (
-    exprPath: NodePath<>,
-    visited: Set<BabelNode>,
-  ): boolean => {
-    if (exprPath.isFunction()) {
-      return false;
-    }
-    let unreached = false;
-    const checkIdentifier = (idPath: NodePath<>) => {
-      if (
-        unreached ||
-        !isIdentifier(idPath.node) ||
-        !idPath.isReferencedIdentifier()
-      ) {
-        return;
-      }
-      const binding = idPath.scope.getBinding(idPath.node.name);
-      if (
-        binding == null ||
-        binding.constantViolations.length > 0 ||
-        !binding.path.isVariableDeclarator()
-      ) {
-        return;
-      }
-      if (
-        binding.kind === 'var' &&
-        !isVarDeclarationReachedBefore(binding.path, idPath)
-      ) {
-        unreached = true;
-        return;
-      }
-      if (visited.has(binding.path.node)) {
-        return;
-      }
-      const id = binding.path.get('id');
-      if (Array.isArray(id) || !id.isIdentifier()) {
-        return;
-      }
-      visited.add(binding.path.node);
-      const init = binding.path.get('init');
-      if (
-        !Array.isArray(init) &&
-        init.node != null &&
-        hasUnreachedVarReference(init, visited)
-      ) {
-        unreached = true;
-      }
-    };
-
-    checkIdentifier(exprPath);
-    if (!unreached) {
-      exprPath.traverse({
-        Function(p: NodePath<>) {
-          p.skip();
-        },
-        Identifier(p: NodePath<>) {
-          checkIdentifier(p);
-          if (unreached) {
-            p.stop();
-          }
-        },
-      });
-    }
-    return unreached;
-  };
 
   const evaluate = function (path: NodePath<>): {
     confident: boolean,
@@ -211,9 +94,6 @@ export default function constantFoldingPlugin(context: {
         return {confident: false, value: null};
       }
       const evaluated = path.evaluate();
-      if (evaluated.confident && hasUnreachedVarReference(path, new Set())) {
-        return {confident: false, value: null};
-      }
       return {confident: evaluated.confident, value: evaluated.value};
     } catch {
       return {confident: false, value: null};
