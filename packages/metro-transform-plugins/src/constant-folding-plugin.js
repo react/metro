@@ -30,6 +30,8 @@ import typeof * as Types from '@babel/types';
 
 type State = {stripped: boolean, droppedNodes: Set<BabelNode>};
 
+// Adapted from `@babel/traverse` 8 (`path/evaluation`). Can be removed once
+// Metro upgrades to Babel 8.
 function isSequentialStep(child: NodePath<>, parent: NodePath<>): boolean {
   const {listKey, key} = child;
   return (
@@ -53,37 +55,23 @@ function isVarDeclarationReachedBefore(
   declaration: NodePath<>,
   reference: NodePath<>,
 ): boolean {
-  // Ancestors that run the declaration unconditionally and in order, mapped to
-  // the direct child along the path from the declaration.
-  const sequentialAncestors = new Map<BabelNode, NodePath<>>();
+  // Ancestors that run the declaration unconditionally and in order. This is a
+  // contiguous chain starting from the declaration, usually just the
+  // declaration statement and the enclosing function body.
+  const sequentialAncestors = new Set<BabelNode>();
   for (
     let child = declaration, parent = child.parentPath;
     parent != null && isSequentialStep(child, parent);
     child = parent, parent = child.parentPath
   ) {
-    sequentialAncestors.set(parent.node, child);
+    sequentialAncestors.add(parent.node);
   }
 
-  for (
-    let child = reference, parent = child.parentPath;
-    parent != null;
-    child = parent, parent = child.parentPath
-  ) {
-    const declChild = sequentialAncestors.get(parent.node);
-    if (declChild != null) {
-      if (declChild.node === child.node) {
-        return false;
-      }
-      if (declChild.listKey != null && declChild.listKey === child.listKey) {
-        return (
-          typeof declChild.key === 'number' &&
-          typeof child.key === 'number' &&
-          declChild.key < child.key
-        );
-      }
-      // For `ForStatement`, `declChild` is `init`, which runs before `test`,
-      // `body`, and `update`.
-      return parent.isForStatement();
+  // The first ancestor of the reference found in the chain is the closest
+  // common ancestor. If that one is not in the chain, no higher one is.
+  for (let p = reference.parentPath; p != null; p = p.parentPath) {
+    if (sequentialAncestors.has(p.node)) {
+      return true;
     }
   }
   return false;
@@ -107,6 +95,9 @@ export default function constantFoldingPlugin(context: {
     exprPath: NodePath<>,
     visited: Set<BabelNode>,
   ): boolean => {
+    if (exprPath.isFunction()) {
+      return false;
+    }
     let unreached = false;
     const checkIdentifier = (idPath: NodePath<>) => {
       if (
@@ -216,10 +207,13 @@ export default function constantFoldingPlugin(context: {
     );
 
     try {
-      if (!state.safe || hasUnreachedVarReference(path, new Set())) {
+      if (!state.safe) {
         return {confident: false, value: null};
       }
       const evaluated = path.evaluate();
+      if (evaluated.confident && hasUnreachedVarReference(path, new Set())) {
+        return {confident: false, value: null};
+      }
       return {confident: evaluated.confident, value: evaluated.value};
     } catch {
       return {confident: false, value: null};
