@@ -26,7 +26,7 @@ import path from 'node:path';
 
 type Parameters<T> = Readonly<{
   resolve: ResolveFn,
-  transform: TransformFn<T>,
+  transformFn: TransformFn<T>,
   shouldTraverse: (
     dependency: ResolvedDependency,
     virtualSource: ?VirtualSource,
@@ -130,7 +130,7 @@ function resolveDependencies(
 export async function buildSubgraph<T>(
   entryPaths: ReadonlySet<string>,
   virtualSources: ReadonlyMap<string, ?VirtualSource>,
-  {resolve, transform, shouldTraverse}: Parameters<T>,
+  {resolve, transformFn, shouldTraverse}: Parameters<T>,
 ): Promise<{
   moduleData: Map<string, ModuleData<T>>,
   errors: Map<string, Error>,
@@ -179,7 +179,7 @@ export async function buildSubgraph<T>(
       virtualSource?.type === 'buffer'
         ? getModuleSourcePath(absolutePath)
         : absolutePath;
-    const transformResult = await transform(sourcePath, virtualSource);
+    const transformResult = await transformFn(sourcePath, virtualSource);
 
     if (differsFromVisitedSource(absolutePath, virtualSource)) {
       // Superseded while the transform was in flight.
