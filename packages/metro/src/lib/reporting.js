@@ -75,6 +75,28 @@ export type ReportableEvent =
       ...
     }
   | {
+      buildID: string,
+      type: 'prebundle_paused',
+      ...
+    }
+  | {
+      buildID: string,
+      type: 'prebundle_resumed',
+      ...
+    }
+  | {
+      // A request for the same bundle took over the prebundle.
+      buildID: string,
+      requestBuildID: string,
+      type: 'prebundle_upgraded',
+      ...
+    }
+  | {
+      // Every bundle in `server.unstable_prebundle` is built or failed.
+      type: 'prebundling_done',
+      ...
+    }
+  | {
       error: Error,
       type: 'bundling_error',
       ...

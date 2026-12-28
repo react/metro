@@ -38,6 +38,7 @@ type OtherOptions = Readonly<{
   onProgress: DeltaBundlerOptions<>['onProgress'],
   shallow: boolean,
   lazy: boolean,
+  beforeTransform?: () => ?Promise<void>,
 }>;
 
 export type GraphRevision = {
@@ -119,6 +120,15 @@ export default class IncrementalBundler {
     },
   ): Promise<OutputGraph> {
     const absoluteEntryFiles = await this._getAbsoluteEntryFiles(entryFiles);
+    const transformFn = await transformHelpers.getTransformFn(
+      absoluteEntryFiles,
+      this._bundler,
+      this._deltaBundler,
+      this._config,
+      transformOptions,
+      resolverOptions,
+    );
+    const {beforeTransform} = otherOptions;
 
     const graph = await this._deltaBundler.buildGraph(absoluteEntryFiles, {
       resolve: await transformHelpers.getResolveDependencyFn(
@@ -126,14 +136,13 @@ export default class IncrementalBundler {
         transformOptions.platform,
         resolverOptions,
       ),
-      transformFn: await transformHelpers.getTransformFn(
-        absoluteEntryFiles,
-        this._bundler,
-        this._deltaBundler,
-        this._config,
-        transformOptions,
-        resolverOptions,
-      ),
+      transformFn:
+        beforeTransform == null
+          ? transformFn
+          : async (modulePath, virtualSource) => {
+              await beforeTransform();
+              return transformFn(modulePath, virtualSource);
+            },
       transformOptions,
       onProgress: otherOptions.onProgress,
       lazy: otherOptions.lazy,

@@ -88,6 +88,7 @@ const getDefaultValues = (projectRoot: ?string): ConfigT => ({
     // merged with user middleware as [...defaults, ...user]
     unstable_middleware: [],
     unstable_onServerCreated: () => {},
+    unstable_prebundle: [],
     // merged with user middleware as [...user, ...defaults]
     unstable_priorityMiddleware: [],
     unstable_serverRoot: null,

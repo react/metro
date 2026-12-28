@@ -147,6 +147,22 @@ type FetchTiming = {
   isPrebundle: boolean,
 };
 
+type ProgressListener = (
+  transformedFileCount: number,
+  totalFileCount: number,
+) => void;
+
+type Deferred = interface {promise: Promise<void>, resolve: () => void};
+
+type Prebundle = {
+  readonly buildID: string,
+  graphId: ?GraphId,
+  pause: ?Deferred,
+  progress: ?{transformedFileCount: number, totalFileCount: number},
+  upgradedTo: ?{onProgress: ?ProgressListener},
+  timings: Array<FetchTiming>,
+};
+
 export default class Server {
   _bundler: IncrementalBundler;
   _config: ConfigT;
@@ -161,6 +177,9 @@ export default class Server {
   _rootUrlMap: RootUrlMap;
   _fetchTimings: Array<FetchTiming>;
   _activeFetchCount: number;
+  _activePrebundle: ?Prebundle;
+  _activeBundleRequestCount: number;
+  _bundleRequestsDone: ?Deferred;
 
   constructor(config: ConfigT, options?: ServerOptions) {
     this._config = config;
@@ -191,6 +210,9 @@ export default class Server {
     this._isEnded = false;
     this._fetchTimings = [];
     this._activeFetchCount = 0;
+    this._activePrebundle = null;
+    this._activeBundleRequestCount = 0;
+    this._bundleRequestsDone = null;
 
     // HTTP bundles and HMR updates share the module IDs and graph revisions.
     this._createModuleId = config.serializer.createModuleIdFactory();
@@ -210,6 +232,234 @@ export default class Server {
 
   getBundler(): IncrementalBundler {
     return this._bundler;
+  }
+
+  /**
+   * Builds the graphs of the bundles in `server.unstable_prebundle` ahead of
+   * requests for them, one at a time. A request for the same bundle takes over
+   * the build; requests for other bundles pause it until they are done.
+   * Called once, when a dev server starts.
+   */
+  async prebundle(): Promise<void> {
+    const {unstable_prebundle: bundleUrls} = this._config.server;
+    try {
+      for (const bundleUrl of typeof bundleUrls === 'function'
+        ? await bundleUrls()
+        : bundleUrls) {
+        await this._bundleRequestsDone?.promise;
+        await this._prebundle(bundleUrl);
+      }
+    } catch (error: unknown) {
+      this._reporter.update({
+        error: error instanceof Error ? error : new Error(String(error)),
+        type: 'bundling_error',
+      });
+    }
+    this._reporter.update({type: 'prebundling_done'});
+  }
+
+  async _prebundle(bundleUrl: string): Promise<void> {
+    const buildID = getBuildID(this.getNewBuildNumber());
+    const prebundle: Prebundle = {
+      buildID,
+      graphId: null,
+      // A request may have started since `_bundleRequestsDone` resolved.
+      pause:
+        this._activeBundleRequestCount > 0
+          ? Promise.withResolvers<void>()
+          : null,
+      progress: null,
+      upgradedTo: null,
+      timings: [],
+    };
+    this._activePrebundle = prebundle;
+    this._activeFetchCount++;
+    try {
+      const bundleOptions = this._parseOptions(
+        new URL(
+          this._rewriteAndNormalizeUrl(bundleUrl),
+          `http://localhost:${this._config.server.port}`,
+        ).toString(),
+      );
+      const {entryFile, graphOptions, resolverOptions, transformOptions} =
+        splitBundleOptions(bundleOptions);
+      const resolvedEntryFilePath = await this._resolveRelativePath(entryFile, {
+        relativeTo: 'server',
+        resolverOptions,
+        transformOptions,
+      });
+      const graphId = getGraphId(resolvedEntryFilePath, transformOptions, {
+        unstable_allowRequireContext:
+          this._config.transformer.unstable_allowRequireContext,
+        resolverOptions,
+        shallow: graphOptions.shallow,
+        lazy: graphOptions.lazy,
+      });
+      if (this._bundler.getRevisionByGraphId(graphId) != null) {
+        return;
+      }
+      prebundle.graphId = graphId;
+
+      this._reporter.update({
+        buildID,
+        bundleDetails: {
+          bundleType: 'bundle',
+          customResolverOptions: bundleOptions.customResolverOptions,
+          customTransformOptions: bundleOptions.customTransformOptions,
+          dev: transformOptions.dev,
+          entryFile: resolvedEntryFilePath,
+          minify: transformOptions.minify,
+          platform: transformOptions.platform,
+        },
+        isPrebundle: true,
+        type: 'bundle_build_started',
+      });
+      if (prebundle.pause != null) {
+        this._reporter.update({buildID, type: 'prebundle_paused'});
+      } else {
+        this._startPrebundleTiming(prebundle);
+      }
+
+      await this._bundler.initializeGraph(
+        resolvedEntryFilePath,
+        transformOptions,
+        resolverOptions,
+        {
+          onProgress: (transformedFileCount, totalFileCount) => {
+            prebundle.progress = {transformedFileCount, totalFileCount};
+            if (prebundle.upgradedTo == null) {
+              this._reporter.update({
+                buildID,
+                type: 'bundle_transform_progressed',
+                transformedFileCount,
+                totalFileCount,
+              });
+            } else {
+              prebundle.upgradedTo.onProgress?.(
+                transformedFileCount,
+                totalFileCount,
+              );
+            }
+          },
+          shallow: graphOptions.shallow,
+          lazy: graphOptions.lazy,
+          beforeTransform: () => prebundle.pause?.promise,
+        },
+      );
+      if (prebundle.upgradedTo == null) {
+        this._reporter.update({buildID, type: 'bundle_build_done'});
+      }
+    } catch (error: unknown) {
+      if (prebundle.upgradedTo == null) {
+        if (prebundle.graphId != null) {
+          this._reporter.update({buildID, type: 'bundle_build_failed'});
+        }
+        this._reporter.update({
+          error: error instanceof Error ? error : new Error(String(error)),
+          type: 'bundling_error',
+        });
+      }
+    } finally {
+      // Later graph updates also await `pause`.
+      this._resumePrebundle(prebundle, false);
+      this._activePrebundle = null;
+      this._endPrebundleTiming(prebundle);
+      this._activeFetchCount--;
+      if (this._activeFetchCount === 0) {
+        this._fetchTimings = [];
+      }
+    }
+  }
+
+  _startPrebundleTiming(prebundle: Prebundle): void {
+    const graphId = prebundle.graphId;
+    if (graphId == null) {
+      return;
+    }
+    const timing: FetchTiming = {
+      graphId,
+      startTime: performance.timeOrigin + performance.now(),
+      endTime: null,
+      isPrebundle: true,
+    };
+    prebundle.timings.push(timing);
+    this._fetchTimings.push(timing);
+  }
+
+  _endPrebundleTiming(prebundle: Prebundle): void {
+    const timing = prebundle.timings.at(-1);
+    if (timing != null && timing.endTime == null) {
+      timing.endTime = performance.timeOrigin + performance.now();
+    }
+  }
+
+  _onBundleRequestStart(
+    buildID: string,
+    graphId: GraphId,
+    onProgress: ?ProgressListener,
+  ): {upgradedPrebundle: boolean, pausedPrebundle: boolean} {
+    this._activeBundleRequestCount++;
+    this._bundleRequestsDone ??= Promise.withResolvers<void>();
+    const prebundle = this._activePrebundle;
+    if (prebundle == null || prebundle.upgradedTo != null) {
+      return {upgradedPrebundle: false, pausedPrebundle: false};
+    }
+    if (prebundle.graphId === graphId) {
+      prebundle.upgradedTo = {onProgress};
+      this._endPrebundleTiming(prebundle);
+      this._reporter.update({
+        buildID: prebundle.buildID,
+        requestBuildID: buildID,
+        type: 'prebundle_upgraded',
+      });
+      const {progress} = prebundle;
+      if (progress != null) {
+        onProgress?.(progress.transformedFileCount, progress.totalFileCount);
+      }
+      this._resumePrebundle(prebundle, false);
+      return {upgradedPrebundle: true, pausedPrebundle: false};
+    }
+    if (prebundle.pause != null) {
+      return {upgradedPrebundle: false, pausedPrebundle: false};
+    }
+    prebundle.pause = Promise.withResolvers<void>();
+    this._endPrebundleTiming(prebundle);
+    if (prebundle.graphId != null) {
+      this._reporter.update({
+        buildID: prebundle.buildID,
+        type: 'prebundle_paused',
+      });
+    }
+    return {upgradedPrebundle: false, pausedPrebundle: true};
+  }
+
+  _onBundleRequestEnd(): void {
+    this._activeBundleRequestCount--;
+    if (this._activeBundleRequestCount > 0) {
+      return;
+    }
+    const prebundle = this._activePrebundle;
+    if (prebundle != null) {
+      this._resumePrebundle(prebundle, true);
+    }
+    this._bundleRequestsDone?.resolve();
+    this._bundleRequestsDone = null;
+  }
+
+  _resumePrebundle(prebundle: Prebundle, report: boolean): void {
+    const pause = prebundle.pause;
+    if (pause == null) {
+      return;
+    }
+    prebundle.pause = null;
+    if (report && prebundle.graphId != null) {
+      this._reporter.update({
+        buildID: prebundle.buildID,
+        type: 'prebundle_resumed',
+      });
+      this._startPrebundleTiming(prebundle);
+    }
+    pause.resolve();
   }
 
   getCreateModuleId(): (path: string) => number {
@@ -915,7 +1165,6 @@ export default class Server {
           minify: transformOptions.minify,
           platform: transformOptions.platform,
         },
-        isPrebundle: req.method === 'HEAD',
         type: 'bundle_build_started',
       });
 
@@ -942,13 +1191,23 @@ export default class Server {
         graphId,
         startTime: requestStartTimestamp,
         endTime: null,
-        isPrebundle: req.method === 'HEAD',
+        isPrebundle: false,
       };
 
       let result;
+      let prebundleOutcome = {upgradedPrebundle: false, pausedPrebundle: false};
       try {
         this._fetchTimings.push(fetchTiming);
         this._activeFetchCount++;
+        if (bundleType === 'bundle') {
+          prebundleOutcome = this._onBundleRequestStart(
+            getBuildID(buildNumber),
+            graphId,
+            onProgress,
+          );
+        }
+        // Exclude the prebundle this request just paused.
+        fetchTiming.startTime = performance.timeOrigin + performance.now();
 
         result = await build(startContext);
       } catch (error) {
@@ -985,24 +1244,27 @@ export default class Server {
       } finally {
         fetchTiming.endTime = performance.timeOrigin + performance.now();
 
-        if (!fetchTiming.isPrebundle) {
-          buildContext.bundlePerfLogger.annotate({
-            bool: {
-              had_competing_prefetch: this._fetchTimings
-                // fetching the same bundle as a prefetch don't compete, since they resolve a shared promise for the same graph id
-                .filter(t => t.isPrebundle && t.graphId !== graphId)
-                .some(prefetch => {
-                  const prefetchEndTime =
-                    prefetch.endTime ?? Number.MAX_SAFE_INTEGER;
-                  const fetchEndTime =
-                    fetchTiming.endTime ?? Number.MAX_SAFE_INTEGER;
-                  return (
-                    prefetch.startTime < fetchEndTime &&
-                    prefetchEndTime > fetchTiming.startTime
-                  );
-                }),
-            },
-          });
+        buildContext.bundlePerfLogger.annotate({
+          bool: {
+            had_competing_prefetch: this._fetchTimings
+              // fetching the same bundle as a prefetch don't compete, since they resolve a shared promise for the same graph id
+              .filter(t => t.isPrebundle && t.graphId !== graphId)
+              .some(prefetch => {
+                const prefetchEndTime =
+                  prefetch.endTime ?? Number.MAX_SAFE_INTEGER;
+                const fetchEndTime =
+                  fetchTiming.endTime ?? Number.MAX_SAFE_INTEGER;
+                return (
+                  prefetch.startTime < fetchEndTime &&
+                  prefetchEndTime > fetchTiming.startTime
+                );
+              }),
+            paused_prebundle: prebundleOutcome.pausedPrebundle,
+            upgraded_prebundle: prebundleOutcome.upgradedPrebundle,
+          },
+        });
+        if (bundleType === 'bundle') {
+          this._onBundleRequestEnd();
         }
 
         this._activeFetchCount--;

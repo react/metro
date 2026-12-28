@@ -176,6 +176,7 @@ export class MetroServer {
   getPlatforms(): ReadonlyArray<string>;
   getRamBundleInfo(options: BundleOptions): Promise<RamBundleInfo>;
   getWatchFolders(): ReadonlyArray<string>;
+  prebundle(): Promise<void>;
   processRequest: (req: IncomingMessage, res: ServerResponse, next: (e: null | undefined | Error) => void) => void;
   ready(): Promise<void>;
 }
@@ -212,6 +213,10 @@ export type ReportableEvent =
       isPrebundle?: boolean | undefined;
       type: 'bundle_build_started';
     }
+  | {buildID: string; type: 'prebundle_paused'}
+  | {buildID: string; type: 'prebundle_resumed'}
+  | {buildID: string; requestBuildID: string; type: 'prebundle_upgraded'}
+  | {type: 'prebundling_done'}
   | {error: Error; type: 'bundling_error'}
   | {type: 'dep_graph_loading'; hasReducedPerformance: boolean}
   | {type: 'dep_graph_loaded'}

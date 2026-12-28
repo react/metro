@@ -33,6 +33,7 @@ type BundleProgress = {
   totalFileCount: number,
   ratio: number,
   isPrebundle?: boolean,
+  isPaused?: boolean,
   ...
 };
 
@@ -106,6 +107,7 @@ export default class TerminalReporter {
       totalFileCount,
       ratio,
       isPrebundle,
+      isPaused,
     }: BundleProgress,
     phase: BuildPhase,
   ): string {
@@ -129,6 +131,9 @@ export default class TerminalReporter {
         [...bundleTypeColor, 'inverse', 'bold'],
         ` ${isPrebundle === true ? 'PREBUNDLE' : bundleType.toUpperCase()} `,
       ) +
+      (isPaused === true && phase === 'in_progress'
+        ? ' ' + style(['gray', 'inverse', 'bold'], ' PAUSED ')
+        : '') +
       style(['reset', 'dim'], ` ${path.dirname(localPath)}/`) +
       style(['bold'], path.basename(localPath)) +
       ' ' +
@@ -392,6 +397,25 @@ export default class TerminalReporter {
       case 'bundle_build_failed':
         this._activeBundles.delete(event.buildID);
         break;
+      case 'prebundle_upgraded': {
+        const prebundle = this._activeBundles.get(event.buildID);
+        const request = this._activeBundles.get(event.requestBuildID);
+        this._activeBundles.delete(event.buildID);
+        if (prebundle != null && request != null) {
+          request.ratio = prebundle.ratio;
+          request.transformedFileCount = prebundle.transformedFileCount;
+          request.totalFileCount = prebundle.totalFileCount;
+        }
+        break;
+      }
+      case 'prebundle_paused':
+      case 'prebundle_resumed': {
+        const progress = this._activeBundles.get(event.buildID);
+        if (progress != null) {
+          progress.isPaused = event.type === 'prebundle_paused';
+        }
+        break;
+      }
       case 'bundle_build_started':
         const bundleProgress: BundleProgress = {
           bundleDetails: event.bundleDetails,
