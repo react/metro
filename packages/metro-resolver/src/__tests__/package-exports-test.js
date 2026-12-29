@@ -575,6 +575,9 @@ describe('with package exports resolution enabled', () => {
         [p('/root/node_modules/test-pkg/assets/Logo.js')]: '',
         [p('/root/node_modules/test-pkg/data/json/data.json')]: '',
         [p('/root/node_modules/test-pkg/data/csv/data.csv')]: '',
+        [p('/root/node_modules/test-pkg/misc/$price.js')]: '',
+        [p('/root/node_modules/test-pkg/misc/$$price.js')]: '',
+        [p('/root/node_modules/test-pkg/misc/a$&b.js')]: '',
       }),
       originModulePath: p('/root/src/main.js'),
       unstable_enablePackageExports: true,
@@ -694,6 +697,18 @@ describe('with package exports resolution enabled', () => {
         filePath: p('/root/node_modules/test-pkg/data/csv/data.csv'),
       });
     });
+
+    test.each(['$price', '$$price', 'a$&b'])(
+      'inserts a match containing "$" literally: %s',
+      name => {
+        expect(Resolver.resolve(baseContext, `test-pkg/${name}`, null)).toEqual(
+          {
+            type: 'sourceFile',
+            filePath: p(`/root/node_modules/test-pkg/misc/${name}.js`),
+          },
+        );
+      },
+    );
 
     test.each([
       ['null', 'internal'],

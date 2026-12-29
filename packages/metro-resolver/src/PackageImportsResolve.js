@@ -122,7 +122,8 @@ export function resolvePackageTargetFromImports(
 
   const filePath = path.join(
     packagePath,
-    patternMatch != null ? target.replaceAll('*', patternMatch) : target,
+    // A replacer function keeps any `$` in the match literal, as in Node.js.
+    patternMatch != null ? target.replaceAll('*', () => patternMatch) : target,
   );
 
   if (
