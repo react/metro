@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  * @oncall react_native
@@ -15,16 +16,18 @@
 
 const defaultDependencyExtractor = require('./dependencyExtractor');
 
-/*::
-import type {MetadataWorker, WorkerMessage, V8Serializable, DependencyExtractor} from '../../flow-types';
-*/
+/** @typedef {import('../../flow-types').MetadataWorker} MetadataWorker */
 
+/** @implements {MetadataWorker} */
 class DependencyExtractorWorker /*:: implements MetadataWorker */ {
-  // prettier-ignore
-  /*:: readonly  */ #dependencyExtractor /*: ?DependencyExtractor['extract'] */ = undefined;
+  /*:: readonly */
+  /** @type {import('../../flow-types').DependencyExtractor['extract'] | null | undefined} */
+  #dependencyExtractor = undefined;
 
   constructor(
-    {dependencyExtractor} /*: Readonly<{dependencyExtractor: ?string}> */,
+    /** @type {Readonly<{dependencyExtractor: string | null | undefined}>} */ {
+      dependencyExtractor,
+    },
   ) {
     if (dependencyExtractor != null) {
       // $FlowFixMe[unsupported-syntax] - dynamic require
@@ -37,10 +40,8 @@ class DependencyExtractorWorker /*:: implements MetadataWorker */ {
     }
   }
 
-  processFile(
-    data /*: WorkerMessage */,
-    utils /*: Readonly<{getContent: () => Buffer}> */,
-  ) /*: V8Serializable */ {
+  /** @type {(data: import('../../flow-types').WorkerMessage, utils: Readonly<{getContent: () => Buffer}>) => import('../../flow-types').V8Serializable} */
+  processFile(data, utils) {
     const content = utils.getContent().toString();
     const {filePath} = data;
 

@@ -246,10 +246,12 @@ class ChromeHeapSnapshotRecordAccessor {
       this._recordSize = recordFields.length;
       this._fieldToOffset = new Map(
         // $FlowFixMe[not-an-object]
-        Object.entries(recordFields).map(([offsetStr, name]) => [
-          String(name),
-          Number(offsetStr),
-        ]),
+        Object.entries(recordFields).map(
+          ([offsetStr, name]): [string, number] => [
+            String(name),
+            Number(offsetStr),
+          ],
+        ),
       );
       if (Array.isArray(recordTypes)) {
         this._fieldToType = new Map<string, ChromeHeapSnapshotFieldType>(

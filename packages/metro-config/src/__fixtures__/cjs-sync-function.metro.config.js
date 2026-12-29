@@ -4,15 +4,13 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  */
 
-/*::
-import type {ConfigT, InputConfigT} from '../types';
-*/
-
-module.exports = (defaultConfig /*: ConfigT */) /*:InputConfigT*/ => ({
+/** @type {(defaultConfig: import('../types').ConfigT) => import('../types').InputConfigT} */
+module.exports = defaultConfig => ({
   cacheStores: [],
   reporter: undefined,
   maxWorkers: 2,

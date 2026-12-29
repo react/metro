@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  */
@@ -15,18 +16,20 @@
 const excludedExtensions = require('../../workerExclusionList');
 const path = require('node:path');
 
-/*::
-import type {MetadataWorker, WorkerMessage, V8Serializable} from '../../flow-types';
-*/
+/** @typedef {import('../../flow-types').MetadataWorker} MetadataWorker */
 
 const PACKAGE_JSON = path.sep + 'package.json';
 
+/** @implements {MetadataWorker} */
 class Worker /*:: implements MetadataWorker */ {
-  /*:: readonly  */ #hasteImpl /*: ?Readonly<{getHasteName: (v: string) => ?string}>  */ =
-    null;
+  /*:: readonly */
+  /** @type {Readonly<{getHasteName: (v: string) => string | null | undefined}> | null | undefined} */
+  #hasteImpl = null;
 
   constructor(
-    {hasteImplModulePath} /*: Readonly<{hasteImplModulePath: ?string}> */,
+    /** @type {Readonly<{hasteImplModulePath: string | null | undefined}>} */ {
+      hasteImplModulePath,
+    },
   ) {
     if (hasteImplModulePath != null) {
       // $FlowFixMe[unsupported-syntax] - dynamic require
@@ -36,11 +39,10 @@ class Worker /*:: implements MetadataWorker */ {
     }
   }
 
-  processFile(
-    data /*: WorkerMessage */,
-    utils /*: Readonly<{getContent: () => Buffer }> */,
-  ) /*: V8Serializable */ {
-    let hasteName /*: string | null */ = null;
+  /** @type {(data: import('../../flow-types').WorkerMessage, utils: Readonly<{getContent: () => Buffer}>) => import('../../flow-types').V8Serializable} */
+  processFile(data, utils) {
+    /** @type {string | null} */
+    let hasteName = null;
     const {filePath} = data;
     if (filePath.endsWith(PACKAGE_JSON)) {
       // Process a package.json that is returned as a PACKAGE type with its name.

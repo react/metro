@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow
  * @format
  * @oncall react_native
@@ -14,9 +15,6 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 
-/*::
-import type {BabelCoreOptions} from '@babel/core';
-*/
 const plugins = [
   'flow-parser/babel-plugin',
   'babel-plugin-transform-flow-enums',
@@ -25,9 +23,11 @@ const plugins = [
   '@babel/plugin-transform-react-jsx',
 ];
 
-const presets /*: Array<string> */ = [];
+/** @type {Array<string>} */
+const presets = [];
 
-function getConfig(api /*: any */) /*: BabelCoreOptions */ {
+/** @type {(api: any) => import('@babel/core').BabelCoreOptions} */
+function getConfig(api) {
   api.cache.never();
 
   return {
@@ -38,7 +38,8 @@ function getConfig(api /*: any */) /*: BabelCoreOptions */ {
   };
 }
 
-getConfig.getCacheKey = () /*: string */ => {
+/** @type {() => string} */
+getConfig.getCacheKey = () => {
   const dependencies = [...plugins, ...presets].map(dependency =>
     require.resolve(`${dependency}/package.json`),
   );

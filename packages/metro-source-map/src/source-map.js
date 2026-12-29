@@ -92,6 +92,8 @@ export type BasicSourceMap = {
   readonly x_facebook_sources?: FBSourcesArray,
   readonly x_facebook_segments?: FBSegmentMap,
   readonly x_hermes_function_offsets?: HermesFunctionOffsets,
+  readonly ignoreList?: Array<number>,
+  /** @deprecated Use the standard `ignoreList` field. */
   readonly x_google_ignoreList?: Array<number>,
 };
 
@@ -116,6 +118,8 @@ export type IndexMap = {
   readonly x_facebook_sources?: void,
   readonly x_facebook_segments?: FBSegmentMap,
   readonly x_hermes_function_offsets?: HermesFunctionOffsets,
+  readonly ignoreList?: void,
+  /** @deprecated Use the standard `ignoreList` field. */
   readonly x_google_ignoreList?: void,
 };
 
@@ -329,7 +333,11 @@ function toIndexMapSection(module: RawMappingsModule): BasicSourceMap {
       sectionMap = {...sectionMap, x_facebook_sources: [[functionMap]]};
     }
     if (isIgnored) {
-      sectionMap = {...sectionMap, x_google_ignoreList: [0]};
+      sectionMap = {
+        ...sectionMap,
+        ignoreList: [0],
+        x_google_ignoreList: [0],
+      };
     }
     return sectionMap;
   }

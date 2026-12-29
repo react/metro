@@ -9,7 +9,7 @@
  * @oncall react_native
  */
 
-import type {ResolutionObservations} from '../DeltaBundler/types';
+import type {LookupObservations} from '../DeltaBundler/types';
 import type {PackageJson} from 'metro-resolver/private/types';
 
 import {readFileSync} from 'node:fs';
@@ -17,7 +17,7 @@ import {dirname} from 'node:path';
 
 type GetClosestPackageFn = (
   absoluteFilePath: string,
-  observations?: ?ResolutionObservations,
+  observations?: ?LookupObservations,
 ) => ?{
   packageJsonPath: string,
   packageRelativePath: string,
@@ -76,7 +76,7 @@ export class PackageCache {
    */
   getPackageForModule(
     absoluteModulePath: string,
-    observations?: ?ResolutionObservations,
+    observations?: ?LookupObservations,
   ): ?PackageForModule {
     const closest = this.#getClosestPackage(absoluteModulePath, observations);
     if (closest == null) {

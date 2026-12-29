@@ -535,9 +535,11 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
           const tfs = new TreeFS({
             rootDir,
             files: new Map<CanonicalPath, FileMetadata>(
-              files.map(file => {
+              files.map((file): [CanonicalPath, FileMetadata] => {
                 const [filePath, target] =
-                  typeof file === 'string' ? [file, null] : file;
+                  typeof file === 'string'
+                    ? ([file, null] as [string, null])
+                    : file;
                 const symlink =
                   target == null
                     ? 0
@@ -1039,6 +1041,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
       }),
     ).toEqual({
       absolutePath: p('/project/node_modules/pkg/package.json'),
+      canonicalPath: p('node_modules/pkg/package.json'),
       containerRelativePath: '',
     });
   });
@@ -1103,6 +1106,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
         }),
       ).toEqual({
         absolutePath: p(expectedPath),
+        canonicalPath: canonicalTo(p('/A/B/C'))(p(expectedPath)),
         containerRelativePath: p(expectedRelativeSubpath),
       });
     },
@@ -1206,6 +1210,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
         ),
       ).toEqual({
         absolutePath: p('/A/B/C/a/n_m/pkg/n_m'),
+        canonicalPath: p('a/n_m/pkg/n_m'),
         containerRelativePath: p('subpath/deep'),
       });
       expect(observations).toEqual({
@@ -1229,6 +1234,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
         ),
       ).toEqual({
         absolutePath: p('/A/B/C/a/n_m/pkg'),
+        canonicalPath: p('a/n_m/pkg'),
         containerRelativePath: p('b/c'),
       });
       expect(observations).toEqual({
@@ -1248,6 +1254,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
         ),
       ).toEqual({
         absolutePath: p('/A/B/C/a/package.json'),
+        canonicalPath: p('a/package.json'),
         containerRelativePath: 'foo',
       });
       expect(observations).toEqual({
@@ -1277,6 +1284,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
           ),
         ).toEqual({
           absolutePath: p('/A/B/C/a/package.json'),
+          canonicalPath: p('a/package.json'),
           containerRelativePath: p('B/C/x'),
         });
       },
@@ -1551,6 +1559,7 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
             ? null
             : {
                 absolutePath: pathMap(expectedPath),
+                canonicalPath: toCanonical(expectedPath),
                 containerRelativePath: p(expectedRelativeSubpath),
               },
         );

@@ -847,6 +847,79 @@ describe('require', () => {
 
       expect(moduleSystem.__r(0)).toEqual({foo: 'foo', bar: 'foo-cyclic'});
     });
+
+    test.each([[true], [false]])(
+      'does not cache default and namespace imports until the module has loaded (dev: %s)',
+      dev => {
+        createModuleSystem(moduleSystem, dev, '');
+        const seen = [];
+
+        createModule(
+          moduleSystem,
+          0,
+          'foo.js',
+          (global, require, importDefault, importAll, module) => {
+            const readFoo = require(1);
+            module.exports = 'foo';
+            readFoo();
+          },
+        );
+
+        createModule(
+          moduleSystem,
+          1,
+          'bar.js',
+          (global, require, importDefault, importAll, module) => {
+            module.exports = () => {
+              seen.push([importDefault(0), importAll(0).default]);
+            };
+            module.exports();
+          },
+        );
+
+        moduleSystem.__r(0);
+
+        const {importDefault, importAll} = moduleSystem.__r;
+        expect(seen).toEqual([
+          [{}, {}],
+          ['foo', 'foo'],
+        ]);
+        expect(importDefault(0)).toBe('foo');
+        expect(importAll(0).default).toBe('foo');
+        expect(importAll(0)).toBe(importAll(0));
+      },
+    );
+
+    test.each([[true], [false]])(
+      'does not cache a missing default export of an ES6 module (dev: %s)',
+      dev => {
+        createModuleSystem(moduleSystem, dev, '');
+
+        createModule(
+          moduleSystem,
+          0,
+          'foo.js',
+          (global, require, importDefault, importAll, module, exports) => {
+            exports.__esModule = true;
+            require(1);
+            exports.default = 'foo';
+          },
+        );
+
+        createModule(
+          moduleSystem,
+          1,
+          'bar.js',
+          (global, require, importDefault) => {
+            expect(importDefault(0)).toBe(undefined);
+          },
+        );
+
+        expect.assertions(2);
+        moduleSystem.__r(0);
+        expect(moduleSystem.__r.importDefault(0)).toBe('foo');
+      },
+    );
   });
 
   describe('ES6 module support with Babel interoperability', () => {
@@ -989,6 +1062,121 @@ describe('require', () => {
 
       expect.assertions(3);
       moduleSystem.__r(0);
+    });
+  });
+
+  describe.each([false, true])('guarded importAll (dev: %s)', dev => {
+    let reportFatalError;
+
+    beforeEach(() => {
+      createModuleSystem(moduleSystem, dev, '');
+      reportFatalError = jest.fn();
+      moduleSystem.ErrorUtils = {reportFatalError};
+    });
+
+    test('throws for an undefined module, and succeeds once it is defined', () => {
+      const unrelatedDefiner = jest.fn();
+      moduleSystem.__registerSegment(1, unrelatedDefiner, [99]);
+
+      expect(() => moduleSystem.__r.importAll(42)).toThrow(
+        'Requiring unknown module "42".',
+      );
+      expect(reportFatalError).not.toHaveBeenCalled();
+      expect(unrelatedDefiner).not.toHaveBeenCalled();
+
+      createModule(
+        moduleSystem,
+        42,
+        'foo.js',
+        (global, require, importDefault, importAll, module) => {
+          module.exports = 1;
+        },
+      );
+      expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test('throws for an unresolved optional dependency', () => {
+      expect(() => moduleSystem.__r.importAll(null)).toThrow(
+        'Cannot find module',
+      );
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['the main segment', 0, undefined],
+      ['a split segment', 1, [42]],
+    ])('loads a module from %s', (_, segmentId, moduleIds) => {
+      const definer = jest.fn(moduleId =>
+        createModule(
+          moduleSystem,
+          moduleId,
+          'foo.js',
+          (global, require, importDefault, importAll, module) => {
+            module.exports = 1;
+          },
+        ),
+      );
+      moduleSystem.__registerSegment(segmentId, definer, moduleIds);
+
+      expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
+      expect(definer).toHaveBeenCalledTimes(1);
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test('loads a module from nativeRequire', () => {
+      moduleSystem.nativeRequire = jest.fn(localId =>
+        createModule(
+          moduleSystem,
+          localId,
+          'foo.js',
+          (global, require, importDefault, importAll, module) => {
+            module.exports = 1;
+          },
+        ),
+      );
+
+      expect(moduleSystem.__r.importAll(42)).toEqual({default: 1});
+      expect(moduleSystem.nativeRequire).toHaveBeenCalledTimes(1);
+      expect(reportFatalError).not.toHaveBeenCalled();
+    });
+
+    test.each([['factory'], ['segment definer']])(
+      'reports an error thrown by a %s once',
+      source => {
+        const error = new Error('load failed');
+        const throwError = () => {
+          throw error;
+        };
+        reportFatalError.mockImplementation(e => {
+          throw e;
+        });
+        if (source === 'factory') {
+          createModule(moduleSystem, 42, 'foo.js', throwError);
+        } else {
+          moduleSystem.__registerSegment(1, throwError, [42]);
+        }
+
+        expect(() => moduleSystem.__r.importAll(42)).toThrow(error);
+        expect(reportFatalError.mock.calls).toEqual([[error]]);
+      },
+    );
+
+    test('reports an undefined dependency of a defined module once', () => {
+      createModule(
+        moduleSystem,
+        42,
+        'foo.js',
+        (global, require, importDefault, importAll) => {
+          importAll(99);
+        },
+      );
+
+      moduleSystem.__r.importAll(42);
+      expect(reportFatalError).toHaveBeenCalledTimes(1);
+      expect(reportFatalError.mock.calls[0][0].message).toContain(
+        'Requiring unknown module "99".',
+      );
     });
   });
 

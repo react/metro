@@ -33,7 +33,8 @@ export function createEmitChange(
     const toEntry = (
       entry: FileEntry,
     ): [string, {modifiedTime: ?number, isSymlink: boolean}] => {
-      const [file, opts] = typeof entry === 'string' ? [entry, {}] : entry;
+      const [file, opts] =
+        typeof entry === 'string' ? ([entry, {}] as [string, {}]) : entry;
       // Convert forward slashes to platform-specific separators for canonical paths
       const canonicalPath =
         pathSeparator !== '/' ? file.replaceAll('/', '\\') : file;

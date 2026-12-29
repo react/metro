@@ -124,10 +124,12 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
-      sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
-      result: {},
-    });
+    jest
+      .mocked(require('../WorkerFarm').default.prototype.transform)
+      .mockReturnValue({
+        sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
+        result: {},
+      });
 
     await transformerInstance.transformFile('./foo.js', partialOptions());
 
@@ -334,8 +336,8 @@ describe('Transformer', function () {
 
   test('with transformer.unstable_shareTransformResults and empty cacheStores, transforms once and shares the result', async () => {
     const transform = require('../WorkerFarm').default.prototype.transform;
-    transform.mockClear();
-    transform.mockImplementation(async () => ({
+    jest.mocked(transform).mockClear();
+    jest.mocked(transform).mockImplementation(async () => ({
       sha1: '0123456789012345678901234567890123456789',
       result: {dependencies: [], output: [{type: 'js/module', data: {}}]},
     }));
@@ -363,7 +365,7 @@ describe('Transformer', function () {
 
     expect(transform).toHaveBeenCalledTimes(1);
     expect(second.output).toBe(first.output);
-    transform.mockReset();
+    jest.mocked(transform).mockReset();
   });
 
   test('with transformer.unstable_shareTransformResults, keys a result by the SHA-1 the worker transformed', async () => {
@@ -381,10 +383,12 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
     // The file changed between hashing and transforming it.
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
-      sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
-      result: {dependencies: [], output: [{type: 'js/module', data: {}}]},
-    });
+    jest
+      .mocked(require('../WorkerFarm').default.prototype.transform)
+      .mockReturnValue({
+        sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
+        result: {dependencies: [], output: [{type: 'js/module', data: {}}]},
+      });
 
     const result = await transformerInstance.transformFile(
       './foo.js',
@@ -457,10 +461,12 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
-      sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
-      result: {},
-    });
+    jest
+      .mocked(require('../WorkerFarm').default.prototype.transform)
+      .mockReturnValue({
+        sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
+        result: {},
+      });
 
     await expect(
       transformerInstance.transformFile('./foo.js', partialOptions()),
@@ -500,10 +506,12 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
-      sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
-      result: {},
-    });
+    jest
+      .mocked(require('../WorkerFarm').default.prototype.transform)
+      .mockReturnValue({
+        sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
+        result: {},
+      });
 
     let resolve;
     const waitForError = new Promise(r => {
@@ -541,10 +549,12 @@ describe('Transformer', function () {
       {getOrComputeSha1},
     );
 
-    require('../WorkerFarm').default.prototype.transform.mockReturnValue({
-      sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
-      result: {},
-    });
+    jest
+      .mocked(require('../WorkerFarm').default.prototype.transform)
+      .mockReturnValue({
+        sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
+        result: {},
+      });
 
     await transformerInstance.transformFile('./foo.js', partialOptions());
 
@@ -617,7 +627,7 @@ describe('Transformer', function () {
     expect(finalizeModule).toHaveBeenCalledTimes(1);
   });
 
-  test('finalization cache key includes reexport demand, dependency slots and cycles', async () => {
+  test('finalization cache key includes reexport demand, dependency slots and live bindings', async () => {
     const transformerInstance = createFinalizationTransformer();
     finalizeModule.mockImplementation(async () => ({
       code: 'a',
@@ -676,7 +686,7 @@ describe('Transformer', function () {
         ...baseOptions,
         reexportDemandBySource: {'./dep': ['bar']},
         esmDependencyIndices: {'./dep': 2},
-        isAcyclic: true,
+        liveBindings: true,
       },
     );
 
@@ -686,8 +696,8 @@ describe('Transformer', function () {
   test('passes an indexed watch folder URL path to asset transforms', async () => {
     const workerTransform =
       require('../WorkerFarm').default.prototype.transform;
-    workerTransform.mockClear();
-    workerTransform.mockReturnValue({
+    jest.mocked(workerTransform).mockClear();
+    jest.mocked(workerTransform).mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
@@ -720,8 +730,8 @@ describe('Transformer', function () {
   test('passes a dynamic root URL path to asset transforms, reading roots on each transform', async () => {
     const workerTransform =
       require('../WorkerFarm').default.prototype.transform;
-    workerTransform.mockClear();
-    workerTransform.mockReturnValue({
+    jest.mocked(workerTransform).mockClear();
+    jest.mocked(workerTransform).mockReturnValue({
       sha1: 'abcdefabcdefabcdefabcdefabcdefabcdefabcd',
       result: {},
     });
@@ -786,8 +796,8 @@ describe('Transformer', function () {
     beforeEach(() => {
       jest.useFakeTimers();
       transform = require('../WorkerFarm').default.prototype.transform;
-      transform.mockReset();
-      transform.mockResolvedValue(local);
+      jest.mocked(transform).mockReset();
+      jest.mocked(transform).mockResolvedValue(local);
     });
 
     afterEach(() => {
@@ -842,7 +852,7 @@ describe('Transformer', function () {
     });
 
     test('uses a slow cache hit that beats the local transform', async () => {
-      transform.mockImplementation(() => after(1000, local));
+      jest.mocked(transform).mockImplementation(() => after(1000, local));
       const transformer = createTransformer(() =>
         after(200, fakeResult('cache')),
       );
@@ -854,7 +864,7 @@ describe('Transformer', function () {
 
     test('does not start queued speculative transforms once the cache answers', async () => {
       // Two slots (maxWorkers * 2) are busy with required transforms.
-      transform.mockImplementation(() => after(1000, local));
+      jest.mocked(transform).mockImplementation(() => after(1000, local));
       const transformer = new Transformer(
         {
           ...commonOptions,
@@ -889,7 +899,7 @@ describe('Transformer', function () {
     });
 
     test('uses a slow cache hit when the local transform fails first', async () => {
-      transform.mockImplementation(() =>
+      jest.mocked(transform).mockImplementation(() =>
         after(50, null).then(() => {
           throw new Error('worker crashed');
         }),
@@ -904,7 +914,7 @@ describe('Transformer', function () {
     });
 
     test('fails with the local error when the cache then misses', async () => {
-      transform.mockImplementation(() =>
+      jest.mocked(transform).mockImplementation(() =>
         after(50, null).then(() => {
           throw new Error('worker crashed');
         }),
@@ -946,7 +956,7 @@ describe('Transformer', function () {
 
     test('does not start a queued speculative transform after the cache read fails', async () => {
       // Two slots (maxWorkers * 2) are busy with required transforms.
-      transform.mockImplementation(() => after(1000, local));
+      jest.mocked(transform).mockImplementation(() => after(1000, local));
       const transformer = new Transformer(
         {
           ...commonOptions,

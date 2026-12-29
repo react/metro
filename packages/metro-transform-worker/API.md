@@ -4,6 +4,8 @@
 
 ```ts
 
+import type {File as File_2} from '@babel/types';
+
 export type CustomTransformOptions = {
   [key: string]: unknown;
 };
@@ -19,12 +21,7 @@ export type FinalizeOptions = Readonly<{
   reexportDemandBySource: {[sourceLiteral: string]: ReadonlyArray<string>};
   dependencyMapName: string;
   esmDependencyIndices?: Readonly<{[source: string]: number}> | undefined;
-  esmDefaultSources?: ReadonlyArray<string> | undefined;
-  defaultOnlyStarSources?: ReadonlyArray<string> | undefined;
-  immutableDefaultSources?: ReadonlyArray<string> | undefined;
-  acyclicSources?: null | undefined | ReadonlyArray<string>;
-  isAcyclic?: boolean | undefined;
-  exportHelperName?: null | undefined | string;
+  liveBindings?: boolean | undefined;
   compact?: boolean | undefined;
   globalPrefix: string;
   minify: boolean;
@@ -45,7 +42,9 @@ export type JsOutput = Readonly<{
     lineCount: number;
     map: VlqMap;
     functionMap: null | undefined | FBSourceFunctionMap;
+    isESModule?: boolean | undefined;
     unstable_assetUrlPath?: string | undefined;
+    unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}> | undefined;
   }>;
   type: JSFileType;
 }>;
@@ -75,6 +74,7 @@ export type JsTransformerConfig = Readonly<{
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
   unstable_treeShake?: boolean | undefined;
   unstable_supportsInlineModules?: boolean | undefined;
+  unstable_moduleIRAnalyzers?: Readonly<{[name: string]: string}> | undefined;
 }>;
 
 export type JsTransformOptions = Readonly<{
@@ -87,6 +87,7 @@ export type JsTransformOptions = Readonly<{
   nonInlinedRequires?: ReadonlyArray<string> | undefined;
   platform: null | undefined | string;
   type: Type;
+  unstable_liveBindings?: boolean | undefined;
   unstable_memoizeInlineRequires?: boolean | undefined;
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string> | undefined;
   unstable_staticHermesOptimizedRequire?: boolean | undefined;
@@ -110,13 +111,20 @@ export type MinifierResult = {
   readonly decodedMap?: null | undefined | BabelDecodedMap;
 };
 
+export type ModuleIRAnalyzer = Readonly<{analyze: (file: IRFile) => unknown}>;
+
 export type ModuleSyntaxMeta = {
-  hasOnlyESMExports?: boolean | undefined;
-  hasImmutableDefault?: boolean | undefined;
   exports: ReadonlyArray<ExportBinding>;
   isESModule: boolean;
   directExportNames: ReadonlyArray<string>;
   dependencyMapName?: string | undefined;
+  inlineRequires?:
+    | Readonly<{
+        ignoredRequires?: ReadonlyArray<string> | undefined;
+        memoizeCalls: boolean;
+        nonMemoizedModules?: ReadonlyArray<string> | undefined;
+      }>
+    | undefined;
   parserPlugins: ReadonlyArray<string | [string, unknown]>;
 };
 

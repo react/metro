@@ -25,6 +25,7 @@ module.exports = {
   extends: ['eslint-config-fb-strict', 'prettier'],
   plugins: ['babel', 'ft-flow', 'import', 'lint'],
   parser: 'flow-eslint',
+  parserOptions: {flow: 'all'},
   rules: {
     'babel/quotes': ['error', 'single', 'avoid-escape'],
     'consistent-return': 'error',

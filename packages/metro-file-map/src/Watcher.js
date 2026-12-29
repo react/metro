@@ -195,10 +195,6 @@ export class Watcher extends EventEmitter {
       return;
     }
     await this.#startBackends(null, {crawlFed});
-    // end() may have closed us before the backends were set - don't leak them.
-    if (this.#options.abortSignal.aborted) {
-      await this.close();
-    }
   }
 
   async recrawl(
@@ -459,6 +455,11 @@ export class Watcher extends EventEmitter {
         );
       }
       throw error;
+    }
+    // end() may have closed us before the backends were set - don't leak them.
+    if (this.#options.abortSignal.aborted) {
+      await this.close();
+      return;
     }
     // Confirmed only once every backend has started, because starting one may
     // restart the others' watches (NativeWatchers share one FSEvents stream).

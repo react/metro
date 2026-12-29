@@ -12,6 +12,7 @@
 import type {AssetData} from './Assets';
 import type {ExplodedSourceMap} from './DeltaBundler/Serializers/getExplodedSourceMap';
 import type {RamBundleInfo} from './DeltaBundler/Serializers/getRamBundleInfo';
+import type {SourceMapGeneratorOptions} from './DeltaBundler/Serializers/sourceMapGenerator';
 import type {UsedExports} from './DeltaBundler/TreeShakeAnalysis';
 import type {
   MixedOutput,
@@ -47,26 +48,25 @@ import type {CustomTransformOptions} from 'metro-transform-worker';
 import type {ServerResponse} from 'node:http';
 
 import {getAsset} from './Assets';
-import baseJSBundle from './DeltaBundler/Serializers/baseJSBundle';
 import getAllFiles from './DeltaBundler/Serializers/getAllFiles';
 import getAssets from './DeltaBundler/Serializers/getAssets';
 import {getExplodedSourceMap} from './DeltaBundler/Serializers/getExplodedSourceMap';
 import getRamBundleInfo from './DeltaBundler/Serializers/getRamBundleInfo';
 import {getJsOutput} from './DeltaBundler/Serializers/helpers/js';
+import serializeBundle from './DeltaBundler/Serializers/serializeBundle';
 import {sourceMapStringNonBlocking} from './DeltaBundler/Serializers/sourceMapString';
 import {
   analyzeAndEliminate,
   computeReexportDemand,
-  getCyclicModules,
   getEliminatedReexportSources,
 } from './DeltaBundler/TreeShakeAnalysis';
 import IncrementalBundler from './IncrementalBundler';
 import ResourceNotFoundError from './IncrementalBundler/ResourceNotFoundError';
 import {calculateBundleProgressRatio} from './lib/bundleProgressUtils';
-import bundleToString from './lib/bundleToString';
 import formatBundlingError from './lib/formatBundlingError';
+import formatCodeFrame from './lib/formatCodeFrame';
 import getGraphId from './lib/getGraphId';
-import {getExportHelperName} from './lib/getPreludeCode';
+import hasLiveBindings from './lib/hasLiveBindings';
 import hasSideEffects, {buildHasSideEffectsFn} from './lib/hasSideEffects';
 import {
   VIRTUAL_MODULE_URL_PARAM,
@@ -86,7 +86,6 @@ import parsePlatformFilePath from './node-haste/lib/parsePlatformFilePath';
 import MultipartResponse from './Server/MultipartResponse';
 import symbolicate from './Server/symbolicate';
 import {SourcePathsMode} from './shared/types';
-import {codeFrameColumns} from '@babel/code-frame';
 import debugModule from 'debug';
 import {Logger} from 'metro-core';
 import {isVlqMap} from 'metro-source-map';
@@ -254,10 +253,7 @@ export default class Server {
     this._fetchTimings = [];
     this._activeFetchCount = 0;
 
-    // TODO(T34760917): These two properties should eventually be instantiated
-    // elsewhere and passed as parameters, since they are also needed by
-    // the HmrServer.
-    // The whole bundling/serializing logic should follow as well.
+    // HTTP bundles and HMR updates share the module IDs and graph revisions.
     this._createModuleId = config.serializer.createModuleIdFactory();
     this._bundler = new IncrementalBundler(config, {
       hasReducedPerformance: options && options.hasReducedPerformance,
@@ -288,6 +284,9 @@ export default class Server {
     if (
       !this._config.transformer.unstable_treeShake ||
       this._config.transformer.unstable_disableModuleWrapping === true ||
+      // Analyzers read wrapped modules in the first pass.
+      Object.keys(this._config.transformer.unstable_moduleIRAnalyzers ?? {})
+        .length > 0 ||
       Boolean(
         transformOptions.customTransformOptions
           ?.unstable_staticHermesOptimizedRequire,
@@ -308,7 +307,6 @@ export default class Server {
   async _applyTreeShaking(
     graph: ReadOnlyGraph<>,
     transformOptions: TransformInputOptions,
-    exportHelperName: ?string,
   ): Promise<TreeShakeOptions> {
     const fallbackHasSideEffectsFn = buildHasSideEffectsFn();
     const hasSideEffectsFn = (modulePath: string): boolean => {
@@ -327,7 +325,6 @@ export default class Server {
       hasSideEffectsFn,
     );
     const reexportDemand = computeReexportDemand(graph, usedExports);
-    const cyclicModules = getCyclicModules(graph);
 
     const bundler = this._bundler.getBundler();
     const finalizedModules: TreeShakeOptions['finalizedModules'] = new Map();
@@ -356,46 +353,6 @@ export default class Server {
               : [],
           ),
         );
-        const esmDefaultSources = [];
-        const defaultOnlyStarSources = [];
-        const immutableDefaultSources = [];
-        const acyclicSources: ?Array<string> = cyclicModules.has(module.path)
-          ? []
-          : null;
-        for (const dependency of module.dependencies.values()) {
-          const {data} = dependency;
-          if (
-            data.data.isESMImport &&
-            data.data.asyncType == null &&
-            dependency.absolutePath != null
-          ) {
-            const acyclic = !cyclicModules.has(dependency.absolutePath);
-            if (acyclic && graph.dependencies.has(dependency.absolutePath)) {
-              acyclicSources?.push(data.name);
-            }
-            const syntax = graph.dependencies.get(
-              dependency.absolutePath,
-            )?.moduleSyntax;
-            if (
-              syntax != null &&
-              syntax.directExportNames.includes('default')
-            ) {
-              esmDefaultSources.push(data.name);
-              if (syntax.hasImmutableDefault === true && acyclic) {
-                immutableDefaultSources.push(data.name);
-              }
-              if (
-                data.data.reexportBindings?.some(
-                  b => b.type === 'reExportAll',
-                ) &&
-                syntax.hasOnlyESMExports === true &&
-                syntax.exports.length === 1
-              ) {
-                defaultOnlyStarSources.push(data.name);
-              }
-            }
-          }
-        }
         const finalized = await bundler.finalizeModule(
           module.unstable_transformResultKey ?? '',
           outputData.code,
@@ -414,12 +371,9 @@ export default class Server {
               this._config.transformer.unstable_dependencyMapReservedName ??
               '_dependencyMap',
             esmDependencyIndices,
-            esmDefaultSources,
-            defaultOnlyStarSources,
-            immutableDefaultSources,
-            acyclicSources,
-            isAcyclic: !cyclicModules.has(module.path),
-            exportHelperName,
+            liveBindings: hasLiveBindings(
+              transformOptions.customTransformOptions,
+            ),
             compact: this._config.transformer.unstable_compactOutput,
             globalPrefix: this._config.transformer.globalPrefix,
             minify:
@@ -440,18 +394,22 @@ export default class Server {
   }
 
   async _getSerializerOptions(
-    splitOptions: SplitBundleOptions,
-  ): Promise<GraphSerializerOptions> {
-    const {
-      entryFile,
+    entryPoint: string,
+    {
       graphOptions,
       resolverOptions,
       serializerOptions,
       transformOptions,
-    } = splitOptions;
-
-    const entryPoint = this._getEntryPointAbsolutePath(entryFile);
-
+    }: Pick<
+      SplitBundleOptions,
+      | 'graphOptions'
+      | 'resolverOptions'
+      | 'serializerOptions'
+      | 'transformOptions',
+    >,
+  ): Promise<
+    Readonly<{...GraphSerializerOptions, ...SourceMapGeneratorOptions}>,
+  > {
     return {
       asyncRequireModulePath: await this._resolveRelativePath(
         this._config.transformer.asyncRequireModulePath,
@@ -499,47 +457,43 @@ export default class Server {
     ...GraphForSerialization,
     splitOptions: SplitBundleOptions,
   }>): Promise<{code: string, map: string}> {
-    const {entryFile, serializerOptions} = splitOptions;
+    const {
+      entryFile,
+      graphOptions,
+      resolverOptions,
+      serializerOptions,
+      transformOptions,
+    } = splitOptions;
 
     const entryPoint = this._getEntryPointAbsolutePath(entryFile);
 
-    const bundleOptions = await this._getSerializerOptions(splitOptions);
-
-    let bundleCode = null;
-    let bundleMap = null;
-    if (this._config.serializer.customSerializer) {
-      const bundle = await this._config.serializer.customSerializer(
-        entryPoint,
-        prepend,
-        graph,
-        bundleOptions,
-      );
-      if (typeof bundle === 'string') {
-        bundleCode = bundle;
-      } else {
-        bundleCode = bundle.code;
-        bundleMap = bundle.map;
-      }
-    } else {
-      bundleCode = bundleToString(
-        baseJSBundle(entryPoint, prepend, graph, bundleOptions),
-      ).code;
-    }
-    if (!bundleMap) {
-      bundleMap = await sourceMapStringNonBlocking(
-        [...prepend, ...this._getSortedModules(graph)],
-        {
-          excludeSource: serializerOptions.excludeSource,
-          processModuleFilter: this._config.serializer.processModuleFilter,
-          shouldAddToIgnoreList: bundleOptions.shouldAddToIgnoreList,
-          getSourceUrl: (module: Module<>) =>
-            this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-        },
-      );
-    }
+    const bundleOptions = await this._getSerializerOptions(entryPoint, {
+      graphOptions,
+      resolverOptions,
+      serializerOptions,
+      transformOptions,
+    });
+    const {code, map} = await serializeBundle(
+      entryPoint,
+      prepend,
+      graph,
+      bundleOptions,
+      this._config.serializer,
+    );
     return {
-      code: bundleCode,
-      map: bundleMap,
+      code,
+      map:
+        map ||
+        (await sourceMapStringNonBlocking(
+          [...prepend, ...this._getSortedModules(graph)],
+          {
+            excludeSource: serializerOptions.excludeSource,
+            processModuleFilter: this._config.serializer.processModuleFilter,
+            shouldAddToIgnoreList: bundleOptions.shouldAddToIgnoreList,
+            getSourceUrl: (module: Module<>) =>
+              this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
+          },
+        )),
     };
   }
 
@@ -584,14 +538,6 @@ export default class Server {
     const treeShakeOptions = await this._applyTreeShaking(
       graph,
       transformOptions,
-      splitOptions.serializerOptions.modulesOnly ||
-        !prepend.some(
-          module =>
-            module.path === '__prelude__' &&
-            this._config.serializer.processModuleFilter(module),
-        )
-        ? null
-        : getExportHelperName(this._config.transformer.globalPrefix),
     );
     return {prepend, graph: buildFilteredGraph(graph, treeShakeOptions)};
   }
@@ -655,43 +601,14 @@ export default class Server {
     );
 
     return await getRamBundleInfo(entryPoint, prepend, graph, {
-      asyncRequireModulePath: await this._resolveRelativePath(
-        this._config.transformer.asyncRequireModulePath,
-        {
-          relativeTo: 'project',
-          resolverOptions,
-          transformOptions,
-        },
-      ),
-      processModuleFilter: this._config.serializer.processModuleFilter,
-      createModuleId: this._createModuleId,
-      dev: transformOptions.dev,
-      excludeSource: serializerOptions.excludeSource,
-      getRunModuleStatement: this._config.serializer.getRunModuleStatement,
+      ...(await this._getSerializerOptions(entryPoint, {
+        graphOptions,
+        resolverOptions,
+        serializerOptions,
+        transformOptions,
+      })),
       getTransformOptions: this._config.transformer.getTransformOptions,
-      globalPrefix: this._config.transformer.globalPrefix,
-      includeAsyncPaths: graphOptions.lazy,
       platform: transformOptions.platform,
-      projectRoot: this._config.projectRoot,
-      modulesOnly: serializerOptions.modulesOnly,
-      reservedString: RESERVED_STRING,
-      runBeforeMainModule:
-        this._config.serializer.getModulesRunBeforeMainModule(
-          path.relative(this._config.projectRoot, entryPoint),
-        ),
-      runModule: serializerOptions.runModule,
-      sourceMapUrl: serializerOptions.sourceMapUrl,
-      sourceUrl: serializerOptions.sourceUrl,
-      inlineSourceMap: serializerOptions.inlineSourceMap,
-      serverRoot: this._rootUrlMap.serverRootDir,
-      shouldAddToIgnoreList: (module: Module<>) =>
-        this._shouldAddModuleToIgnoreList(module),
-      getSourceUrl: (module: Module<>) =>
-        this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-      dependencyMapReservedName:
-        this._config.transformer.unstable_dependencyMapReservedName,
-      unstable_inlineDependencyMap:
-        this._config.serializer.unstable_inlineDependencyMap,
     });
   }
 
@@ -1405,57 +1322,19 @@ export default class Server {
 
       bundlePerfLogger.point('resolvingAndTransformingDependencies_end');
       bundlePerfLogger.point('serializingBundle_start');
-      const serializer =
-        this._config.serializer.customSerializer ||
-        ((entryPoint, preModules, graph, options) =>
-          bundleToString(baseJSBundle(entryPoint, preModules, graph, options))
-            .code);
-
-      const bundle = await serializer(
+      const {code: bundleCode} = await serializeBundle(
         entryFile,
         revision.prepend,
         revision.graph,
-        {
-          asyncRequireModulePath: await this._resolveRelativePath(
-            this._config.transformer.asyncRequireModulePath,
-            {
-              relativeTo: 'project',
-              resolverOptions,
-              transformOptions,
-            },
-          ),
-          processModuleFilter: this._config.serializer.processModuleFilter,
-          createModuleId: this._createModuleId,
-          getRunModuleStatement: this._config.serializer.getRunModuleStatement,
-          globalPrefix: this._config.transformer.globalPrefix,
-          includeAsyncPaths: graphOptions.lazy,
-          dev: transformOptions.dev,
-          excludeSource: serializerOptions.excludeSource,
-          projectRoot: this._config.projectRoot,
-          modulesOnly: serializerOptions.modulesOnly,
-          reservedString: RESERVED_STRING,
-          runBeforeMainModule:
-            this._config.serializer.getModulesRunBeforeMainModule(
-              path.relative(this._config.projectRoot, entryFile),
-            ),
-          runModule: serializerOptions.runModule,
-          sourceMapUrl: serializerOptions.sourceMapUrl,
-          sourceUrl: serializerOptions.sourceUrl,
-          inlineSourceMap: serializerOptions.inlineSourceMap,
-          serverRoot: this._rootUrlMap.serverRootDir,
-          shouldAddToIgnoreList: (module: Module<>) =>
-            this._shouldAddModuleToIgnoreList(module),
-          getSourceUrl: (module: Module<>) =>
-            this._getModuleSourceUrl(module, serializerOptions.sourcePaths),
-          dependencyMapReservedName:
-            this._config.transformer.unstable_dependencyMapReservedName,
-          unstable_inlineDependencyMap:
-            this._config.serializer.unstable_inlineDependencyMap,
-        },
+        await this._getSerializerOptions(entryFile, {
+          graphOptions,
+          resolverOptions,
+          serializerOptions,
+          transformOptions,
+        }),
+        this._config.serializer,
       );
       bundlePerfLogger.point('serializingBundle_end');
-
-      const bundleCode = typeof bundle === 'string' ? bundle : bundle.code;
 
       return {
         numModifiedFiles: delta.reset
@@ -1597,23 +1476,25 @@ export default class Server {
         this._config.serializer.customSerializer &&
         !serializerOptions.modulesOnly
       ) {
-        const bundle = await this._config.serializer.customSerializer(
+        const {map} = await serializeBundle(
           entryFile,
           // `prepend` belongs to the graph revision and outlives this request,
           // so a serializer that adds to it in place must not see the original.
           [...prepend],
           graph,
-          await this._getSerializerOptions({
-            entryFile,
-            graphOptions,
-            onProgress,
-            resolverOptions,
-            serializerOptions,
-            transformOptions,
-          }),
+          await this._getSerializerOptions(
+            this._getEntryPointAbsolutePath(entryFile),
+            {
+              graphOptions,
+              resolverOptions,
+              serializerOptions,
+              transformOptions,
+            },
+          ),
+          this._config.serializer,
         );
-        if (typeof bundle !== 'string' && bundle.map) {
-          return bundle.map;
+        if (map) {
+          return map;
         }
       }
 
@@ -1736,13 +1617,9 @@ export default class Server {
         }
         try {
           return {
-            content: codeFrameColumns(
+            content: formatCodeFrame(
               fs.readFileSync(fileAbsolute, 'utf8'),
-              {
-                // Metro returns 0 based columns but codeFrameColumns expects 1-based columns
-                // $FlowFixMe[unsafe-addition]
-                start: {column: column + 1, line: lineNumber},
-              },
+              {start: {column: column ?? 0, line: lineNumber}},
               {forceColor: true},
             ),
             location: {

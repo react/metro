@@ -75,13 +75,7 @@ Metro still [resolves and transforms](./Concepts.md#resolution) the dependencies
 
 For example, if `shapes` uses `export * from './circle'` and `export * from './square'`, Metro can follow `circle` to `circle.js` when it can tell that only `circle.js` provides that name. An explicit re-export takes precedence over `export *`. If Metro can't tell which module provides a name, it keeps the possible sources.
 
-An import refers to the exported _binding_, not a copy of its value. If a module exports `let count` and later updates it, code that imports `count` should see the update, even through a re-export. Metro also checks for dependency cycles, where a module can read another module's exports before it finishes running. For example, reading an exported `let` before its declaration runs must throw a `ReferenceError`, not return `undefined`.
-
-:::note
-
-Metro runs each module in a [wrapper function](./Bundling.md#modules). If a cycle causes you to read `ns.x` before the module imported as `ns` has started running, Metro throws a `ReferenceError` rather than running the module early. This differs from native ES modules for hoisted functions and `var` exports, which can be read before the module runs.
-
-:::
+Tree shaking doesn't change how the remaining imports and exports behave. Enabling it does turn on [`experimentalImportSupport`](./Configuration.md#gettransformoptions), Metro's own transform for `import` and `export`. That transform differs from native ES modules in some cases, such as reading an export during a dependency cycle, or after it's reassigned.
 
 ## Why an export is still in the bundle
 
@@ -106,5 +100,3 @@ If a custom Babel transform has already converted `import` statements to `requir
 ## Building a bundle from a graph
 
 If you build a graph and serialize it yourself, use `await server.unstable_buildGraphForSerialization(bundleOptions)` instead of a raw graph API. Use the returned `{prepend, graph}` for both the bundle and its source map.
-
-Include the returned prelude before the modules. It defines helpers that the modules share. If you're building a bundle without the prelude, pass `modulesOnly: true` so Metro generates self-contained module factories instead.

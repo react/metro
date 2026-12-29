@@ -88,7 +88,7 @@ function generateModules(
         `//# sourceURL=${sourceURL}\n`;
 
       modules.push({
-        module: [options.createModuleId(module.path), code],
+        module: [options.createModuleId(module.path), code] as [number, string],
         sourceMappingURL,
         sourceURL,
       });

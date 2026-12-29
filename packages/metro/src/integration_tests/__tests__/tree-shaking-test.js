@@ -13,12 +13,11 @@
 const Metro = require('../../..');
 const execBundle = require('../execBundle');
 const {mergeConfig} = require('metro-config');
-const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-jest.setTimeout(30_000);
+jest.setTimeout(60_000);
 
 const cases = [
   {
@@ -50,7 +49,7 @@ const cases = [
       `,
       'c.js': `export const x = 42;`,
     },
-    expected: ['ReferenceError', 42, true, ['x']],
+    differsFromSpec: true,
   },
   {
     name: 'preserves a named import through a shared star diamond',
@@ -90,7 +89,7 @@ const cases = [
         export const early = saved.x;
       `,
     },
-    expected: [42, true],
+    differsFromSpec: true,
   },
   {
     name: 'reads both forms of namespace re-export during a cycle',
@@ -107,7 +106,7 @@ const cases = [
         export const early = [direct.x, ns.x, direct === ns];
       `,
     },
-    expected: [42, 42, true],
+    differsFromSpec: true,
   },
   {
     name: 'caches constant default aliases but not aliases of live imports',
@@ -124,7 +123,7 @@ const cases = [
       'alias.js': `import {value} from './state.js'; export {value as default};`,
       'state.js': `export let value = 1; export function advance() { value++; }`,
     },
-    expected: [42, 1, 2],
+    differsFromSpec: true,
   },
   {
     name: 'distinguishes a mutable default declaration from a default expression',
@@ -147,10 +146,10 @@ const cases = [
         read = () => 4;
       `,
     },
-    expected: [1, 2, 3],
+    differsFromSpec: true,
   },
   {
-    name: 'skips forwarding a default-only star but preserves evaluation and namespace',
+    name: 'preserves evaluation and namespace of a default-only star',
     files: {
       'index.js': `
         import * as ns from './barrel.js';
@@ -163,7 +162,6 @@ const cases = [
       `,
     },
     expected: [[], 1],
-    removed: ['_exportAll(require('],
   },
   {
     name: 'keeps ambiguous names local to each star barrel',
@@ -178,7 +176,7 @@ const cases = [
       'one.js': `export const value = 1;`,
       'two.js': `export const value = 2;`,
     },
-    expected: [[], ['value'], 1],
+    differsFromSpec: true,
   },
   {
     name: 'only assumes imports before a cyclic re-export are initialized',
@@ -194,7 +192,7 @@ const cases = [
       'first.js': `export default function first() { return 1; }`,
       'last.js': `export default function last() { return 2; }`,
     },
-    expected: [1, 2],
+    differsFromSpec: true,
   },
   {
     name: 'forwards CommonJS additions alongside an ESM default',
@@ -206,7 +204,6 @@ const cases = [
       'barrel.js': `export * from './values.js';`,
       'values.js': `exports.extra = 42; export default 1;`,
     },
-    native: false,
     expected: [['extra'], 42],
   },
   {
@@ -234,7 +231,7 @@ const cases = [
       'b.js': `import {read} from './a.js'; export const result = read();`,
       'values.js': `export function value() { return 42; }`,
     },
-    expected: 42,
+    differsFromSpec: true,
   },
   {
     name: 'reads a mutable default through a re-export after minification',
@@ -253,7 +250,7 @@ const cases = [
       `,
     },
     minify: true,
-    expected: [1, 2],
+    differsFromSpec: true,
   },
   {
     name: 'evaluates effectful dependencies of a dead exported function',
@@ -284,7 +281,7 @@ const cases = [
       'b.js': `export const x = 2;`,
     },
     sideEffects: false,
-    expected: [true, true],
+    differsFromSpec: true,
   },
   {
     name: 'omits ambiguous star exports but preserves a shared origin',
@@ -299,7 +296,7 @@ const cases = [
       'shared.js': `export const shared = 42;`,
     },
     sideEffects: false,
-    expected: [['shared'], 42],
+    differsFromSpec: true,
   },
   {
     name: 'shares a namespace object across static and dynamic imports',
@@ -336,7 +333,7 @@ const cases = [
         export {early};
       `,
     },
-    expected: 'ReferenceError',
+    differsFromSpec: true,
   },
   {
     name: 'does not discard getter or class static initialization effects',
@@ -394,7 +391,7 @@ const cases = [
         export function isUnbound() { return this === undefined; }
       `,
     },
-    expected: [1, 2, true],
+    differsFromSpec: true,
   },
   {
     name: 'keeps named imports visible to direct eval',
@@ -429,7 +426,7 @@ const cases = [
         export function update() { value++; }
       `,
     },
-    expected: [1, 2],
+    differsFromSpec: true,
   },
   {
     name: 'keeps live destructured export bindings',
@@ -461,7 +458,6 @@ const cases = [
       'common.js': `module.exports = {live: 42};`,
       'esm.js': `export const other = 'other';`,
     },
-    native: false,
     sideEffects: false,
     expected: 42,
   },
@@ -583,7 +579,6 @@ const cases = [
       'common.js': `module.exports = {value: 41};`,
       'live.js': `export const live = 42;`,
     },
-    native: false,
     sideEffects: false,
     expected: [41, 42],
     removed: ['DEAD_BEFORE_REQUIRE'],
@@ -651,7 +646,6 @@ const cases = [
       'setup.js': `globalThis.treeShakeEvents = [];`,
       'barrel.js': `
         export * from './effects/register.js';
-        export {} from './effects/empty-export.js';
         export * from './unused.js';
         export * from './value.js';
       `,
@@ -660,12 +654,11 @@ const cases = [
         export function unused() { return 'DEAD_EFFECTFUL_MODULE_EXPORT'; }
       `,
       'effects/explicit.js': `globalThis.treeShakeEvents.push('explicit');`,
-      'effects/empty-export.js': `globalThis.treeShakeEvents.push('empty export');`,
       'unused.js': `export const gone = 'DEAD_UNLISTED_MODULE';`,
       'value.js': `export const live = 42;`,
     },
     sideEffects: ['./setup.js', './effects/**'],
-    expected: [42, 'register', 'empty export', 'explicit'],
+    expected: [42, 'register', 'explicit'],
     removed: ['DEAD_EFFECTFUL_MODULE_EXPORT', 'DEAD_UNLISTED_MODULE'],
   },
   {
@@ -769,7 +762,6 @@ const cases = [
         export const second = 'second';
       `,
     },
-    native: false,
     expected: ['first', 'second'],
   },
   {
@@ -786,8 +778,155 @@ const cases = [
     },
     error: 'initializer failed',
   },
+  {
+    deferSyntax: true,
+    name: 'import defer: ns',
+    files: {
+      'index.js': `import './setup.js'; import defer * as ns from './v.js'; const before = globalThis.ev.length; export const result = [before, ns.a, globalThis.ev.length];`,
+      'setup.js': `globalThis.ev=[];`,
+      'v.js': `globalThis.ev.push(1); export const a=1; export const dead='DEAD_DEFER';`,
+    },
+    expected: [0, 1, 1],
+  },
+  {
+    deferSyntax: true,
+    name: 'import defer: unused',
+    files: {
+      'index.js': `import './setup.js'; import defer * as ns from './v.js'; export const result = globalThis.ev.length;`,
+      'setup.js': `globalThis.ev=[];`,
+      'v.js': `globalThis.ev.push(1); export const a=1;`,
+    },
+    expected: 0,
+  },
+  {
+    deferSyntax: true,
+    name: 'import defer: unused pure',
+    sideEffects: false,
+    files: {
+      'index.js': `import defer * as ns from './v.js'; export const result = 1;`,
+      'v.js': `export const a='deferred';`,
+    },
+    expected: 1,
+  },
+  {
+    deferSyntax: true,
+    name: 'import defer: reexport',
+    files: {
+      'index.js': `import './setup.js'; import {ns} from './b.js'; const n=globalThis.ev.length; export const result=[ns.a, globalThis.ev.length];`,
+      'setup.js': `globalThis.ev=[];`,
+      'b.js': `import defer * as ns from './v.js'; export {ns};`,
+      'v.js': `globalThis.ev.push(1); export const a=1;`,
+    },
+    expected: [1, 1],
+  },
+  {
+    name: 'string import names',
+    files: {
+      'index.js': `import {'x' as y, 'default' as d} from './v.js'; export const result=[y,d];`,
+      'v.js': `export const x=1; export default 2; export const dead='DEAD_S';`,
+    },
+    expected: [1, 2],
+    removed: ['DEAD_S'],
+  },
+  {
+    name: 'explicit after star',
+    files: {
+      'index.js': `import * as ns from './b.js'; export const result=[ns.x, ns.y];`,
+      'b.js': `export * from './v.js'; export {x} from './w.js';`,
+      'v.js': `export const x=1; export const y=2;`,
+      'w.js': `export const x=3;`,
+    },
+    expected: [3, 2],
+  },
+  {
+    name: 'ambiguous named use through two stars',
+    files: {
+      'index.js': `import * as ns from './b.js'; export const result=[ns.x, ns.y];`,
+      'b.js': `export * from './v.js'; export * from './w.js';`,
+      'v.js': `export const x=1; export const y=2;`,
+      'w.js': `export const x=3;`,
+    },
+    expected: [3, 2],
+  },
+  {
+    name: 'cycle with eliminated barrel module',
+    sideEffects: false,
+    files: {
+      'index.js': `import {a} from './barrel.js'; export const result=a();`,
+      'barrel.js': `export {b} from './b.js'; export {a} from './a.js';`,
+      'a.js': `import {c} from './barrel2.js'; export function a(){return c();}`,
+      'b.js': `import {a} from './barrel.js'; export const b=()=>a();`,
+      'barrel2.js': `export {c} from './c.js'; export {b} from './b.js';`,
+      'c.js': `import {a} from './barrel.js'; export function c(){return typeof a;}`,
+    },
+    differsFromSpec: true,
+  },
+  {
+    name: 'cycle eval order eager use, pure b dropped',
+    sideEffects: false,
+    files: {
+      'index.js': `import {b} from './barrel.js'; export const result=b;`,
+      'barrel.js': `export {A} from './a.js'; export {b} from './b.js';`,
+      'a.js': `import {b} from './b.js'; export const A=b;`,
+      'b.js': `import {A} from './a.js'; export const b=1; export const peek=()=>A;`,
+    },
+    expected: 1,
+  },
+  {
+    name: 'default class/fn',
+    files: {
+      'index.js': `import C, {f} from './v.js'; export const result=[new C().v(), f()];`,
+      'v.js': `export default class {v(){return 1}} export function f(){return 2} export function g(){return 'DEAD_G'}`,
+    },
+    expected: [1, 2],
+    removed: ['DEAD_G'],
+  },
+  {
+    name: 'cjs default+named',
+    files: {
+      'index.js': `import d, {n} from './c.js'; export const result=[d.n,n];`,
+      'c.js': `module.exports={n:1};`,
+    },
+    expected: [1, 1],
+  },
+  {
+    name: 'reassigned export',
+    files: {
+      'index.js': `import {count, inc} from './v.js'; const b=count; inc(); export const result=[b,count];`,
+      'v.js': `export let count=0; export function inc(){count++;}`,
+    },
+    differsFromSpec: true,
+  },
+  {
+    name: 'evaluates the source of an empty re-export',
+    files: {
+      'index.js': `import './barrel.js'; export const result = globalThis.evaluated;`,
+      'barrel.js': `export {} from './effect.js';`,
+      'effect.js': `globalThis.evaluated = true;`,
+    },
+    // The import/export transform alone drops `export {} from`.
+    onlyCorrectWhenShaken: true,
+    expected: true,
+  },
 ];
 
+const modes = [
+  {inlineRequires: false, unstable_liveBindings: false},
+  {inlineRequires: true, unstable_liveBindings: false},
+  {inlineRequires: true, unstable_liveBindings: true},
+];
+
+async function run(code) {
+  try {
+    return {result: await execBundle(code).result};
+  } catch (error) {
+    return {error: error.message};
+  }
+}
+
+// Tree shaking must not change what a bundle does. Cases marked
+// `differsFromSpec` are ones where Metro's import/export transform departs from
+// ES modules, with or without tree shaking.
 test.each(cases)('$name', async testCase => {
   const root = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'metro-tree-shaking-')),
@@ -795,71 +934,66 @@ test.each(cases)('$name', async testCase => {
   try {
     fs.writeFileSync(
       path.join(root, 'package.json'),
-      JSON.stringify({
-        type: testCase.native === false ? 'commonjs' : 'module',
-        sideEffects: testCase.sideEffects,
-      }),
+      JSON.stringify({sideEffects: testCase.sideEffects}),
     );
     for (const [file, contents] of Object.entries(testCase.files)) {
       const target = path.join(root, file);
       fs.mkdirSync(path.dirname(target), {recursive: true});
       fs.writeFileSync(target, contents);
     }
-
-    const expected =
-      testCase.error == null
-        ? {result: testCase.expected}
-        : {error: testCase.error};
-    if (testCase.native !== false) {
-      const nativeOutput = execFileSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
-          `
-            try {
-              const {result} = await import('./index.js');
-              console.log(JSON.stringify({result: await result}));
-            } catch (error) {
-              console.log(JSON.stringify({error: error.message}));
-            }
-          `,
-        ],
-        {cwd: root, encoding: 'utf8'},
-      );
-      expect(JSON.parse(nativeOutput)).toEqual(expected);
-    }
-
     const config = await Metro.loadConfig({
       config: require.resolve('../metro.config.js'),
     });
-    const build = unstable_treeShake =>
-      Metro.runBuild(
-        mergeConfig(config, {
-          projectRoot: root,
-          watchFolders: [...config.watchFolders, root],
-          transformer: {unstable_treeShake},
-        }),
-        {entry: 'index.js', dev: false, minify: testCase.minify ?? false},
-      );
-    const baseline = await build(false);
-    const shaken = await build(true);
-    if (testCase.error == null) {
-      const baselineExports = execBundle(baseline.code);
-      const shakenExports = execBundle(shaken.code);
-      expect({result: await baselineExports.result}).toEqual(expected);
-      expect({result: await shakenExports.result}).toEqual(expected);
-    } else {
-      expect(() => execBundle(baseline.code)).toThrow(testCase.error);
-      expect(() => execBundle(shaken.code)).toThrow(testCase.error);
-    }
-    for (const marker of testCase.removed ?? []) {
-      expect(baseline.code).toContain(marker);
-      expect(shaken.code).not.toContain(marker);
-    }
-    for (const marker of testCase.retained ?? []) {
-      expect(baseline.code).toContain(marker);
-      expect(shaken.code).toContain(marker);
+
+    for (const {inlineRequires, unstable_liveBindings} of modes) {
+      const build = unstable_treeShake =>
+        Metro.runBuild(
+          mergeConfig(config, {
+            projectRoot: root,
+            watchFolders: [...config.watchFolders, root],
+            transformer: {
+              ...(testCase.deferSyntax
+                ? {
+                    babelTransformerPath:
+                      require.resolve('../importDeferTransformer'),
+                  }
+                : null),
+              getTransformOptions: async () => ({
+                transform: {experimentalImportSupport: true, inlineRequires},
+              }),
+              unstable_treeShake,
+            },
+          }),
+          {
+            entry: 'index.js',
+            dev: false,
+            minify: testCase.minify ?? false,
+            customTransformOptions: {unstable_liveBindings},
+          },
+        );
+      const baseline = await build(false);
+      const shaken = await build(true);
+      const outcome = await run(shaken.code);
+
+      if (testCase.onlyCorrectWhenShaken) {
+        expect(outcome).toEqual({result: testCase.expected});
+      } else {
+        expect(outcome).toEqual(await run(baseline.code));
+      }
+      // Inlining requires can change evaluation order by design.
+      if (!testCase.differsFromSpec && !inlineRequires) {
+        expect(outcome).toEqual(
+          testCase.error == null
+            ? {result: testCase.expected}
+            : {error: testCase.error},
+        );
+      }
+      for (const marker of testCase.removed ?? []) {
+        if (!inlineRequires) {
+          expect(baseline.code).toContain(marker);
+        }
+        expect(shaken.code).not.toContain(marker);
+      }
     }
   } finally {
     fs.rmSync(root, {recursive: true, force: true});

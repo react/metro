@@ -22,24 +22,24 @@ describe('mergeDeltas', () => {
         [1, '1'],
         [2, '2'],
         [3, '3'],
-      ],
+      ] as Array<[number, string]>,
       modified: [
         [4, '4'],
         [5, '5'],
         [6, '6'],
-      ],
+      ] as Array<[number, string]>,
       deleted: [7, 8],
     };
     const delta2 = {
       added: [
         [7, '7'],
         [9, '9'],
-      ],
+      ] as Array<[number, string]>,
       modified: [
         [5, '5.1'],
         [2, '2.1'],
         [10, '10'],
-      ],
+      ] as Array<[number, string]>,
       deleted: [1, 4, 11],
     };
     const delta3 = mergeDeltas(delta1, delta2);

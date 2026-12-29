@@ -9,11 +9,21 @@
  * @oncall react_native
  */
 
-import type {ResolutionObservations} from '../DeltaBundler/types';
+import type {
+  ObservedLookup,
+  ResolutionObservations,
+} from '../DeltaBundler/types';
 import type {ChangeEvent, HastePlugin} from 'metro-file-map';
 
 import {getPluginChanges} from 'metro-file-map';
 import path from 'node:path';
+
+// What a key observed: the lookups it made, which may be shared with other
+// records, and the Haste names it looked up, as in `ResolutionObservations`.
+type ObservationRecord = Readonly<{
+  lookups: ReadonlyArray<ObservedLookup>,
+  haste: ?ReadonlyArray<string>,
+}>;
 
 /**
  * A batch of file system changes by canonical path, grouped by what each can
@@ -91,14 +101,31 @@ export function getObservedChanges(
  * removals, `content` also by modifications, and `haste` by names whose lookup
  * changed.
  *
- * This implementation keeps each key's record as given and scans them for
- * every batch, which is simple to keep correct, not fast.
+ * This implementation keeps each key's record as arrays and scans them for
+ * every batch, which is simple to keep correct, not fast. The exception is a
+ * batch that only modifies files whose content no key has observed, e.g. an
+ * edit to a source file, which can't invalidate any.
  */
 export default class ObservationIndex<K> {
-  readonly #records: Map<K, ResolutionObservations> = new Map();
+  readonly #records: Map<K, ObservationRecord> = new Map();
+  // Every path whose content a key has observed, mostly `package.json` files.
+  // Paths are never removed: many keys share few paths, and one that no key
+  // still observes costs only a scan.
+  readonly #contentPaths: Set<string> = new Set();
 
-  set(key: K, record: ResolutionObservations): void {
-    this.#records.set(key, record);
+  set(key: K, {lookups, haste}: ResolutionObservations): void {
+    this.#records.set(key, {
+      // A copy holds only the lookups made, without room to grow.
+      lookups: lookups.slice(),
+      haste: haste == null ? null : Array.from(haste),
+    });
+    for (const lookup of lookups) {
+      if (typeof lookup !== 'string') {
+        for (const canonicalPath of lookup.content) {
+          this.#contentPaths.add(canonicalPath);
+        }
+      }
+    }
   }
 
   delete(key: K): void {
@@ -107,6 +134,17 @@ export default class ObservationIndex<K> {
 
   getInvalidated(changes: ObservedChanges): Set<K> {
     const invalidated = new Set<K>();
+    const {addedOrRemoved, modified, hasteNames} = changes;
+    if (
+      addedOrRemoved.size === 0 &&
+      hasteNames !== 'all' &&
+      hasteNames.size === 0 &&
+      !Array.from(modified).some(canonicalPath =>
+        this.#contentPaths.has(canonicalPath),
+      )
+    ) {
+      return invalidated;
+    }
     for (const [key, record] of this.#records) {
       if (recordIsInvalidated(record, changes)) {
         invalidated.add(key);
@@ -117,17 +155,26 @@ export default class ObservationIndex<K> {
 }
 
 function recordIsInvalidated(
-  record: ResolutionObservations,
+  record: ObservationRecord,
   {addedOrRemoved, modified, hasteNames}: ObservedChanges,
 ): boolean {
-  for (const canonicalPath of record.existence) {
-    if (addedOrRemoved.has(canonicalPath)) {
-      return true;
+  for (const lookup of record.lookups) {
+    if (typeof lookup === 'string') {
+      if (addedOrRemoved.has(lookup)) {
+        return true;
+      }
+      continue;
     }
-  }
-  for (const canonicalPath of record.content) {
-    if (addedOrRemoved.has(canonicalPath) || modified.has(canonicalPath)) {
-      return true;
+    const {existence, content} = lookup;
+    for (const canonicalPath of existence) {
+      if (addedOrRemoved.has(canonicalPath)) {
+        return true;
+      }
+    }
+    for (const canonicalPath of content) {
+      if (addedOrRemoved.has(canonicalPath) || modified.has(canonicalPath)) {
+        return true;
+      }
     }
   }
   if (record.haste != null) {

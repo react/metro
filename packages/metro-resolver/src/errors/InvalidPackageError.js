@@ -19,21 +19,25 @@ export default class InvalidPackageError extends Error {
    * package. Ex. `/js/foo/beep(.js|.json)?` if `main` is specifying `./beep`
    * as the entry point.
    */
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   fileCandidates: FileCandidates;
   /**
    * The 'index' file candidates we tried to find to resolve the `main` field of
    * the package. Ex. `/js/foo/beep/index(.js|.json)?` if `main` is specifying
    * `./beep` as the entry point.
    */
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   indexCandidates: FileCandidates;
   /**
    * The full path to the main module that was attempted.
    */
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   mainModulePath: string;
   /**
    * Full path the package we were trying to resolve.
    * Ex. `/js/foo/package.json`.
    */
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   packageJsonPath: string;
 
   constructor(opts: {

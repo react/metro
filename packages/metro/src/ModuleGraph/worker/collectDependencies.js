@@ -20,6 +20,7 @@ import type {
   Expression,
   File,
   Identifier,
+  ImportExpression,
   Node,
   Program,
   SpreadElement,
@@ -138,8 +139,6 @@ export type Options = Readonly<{
 }>;
 
 export type CollectedDependencies = Readonly<{
-  hasOnlyESMExports?: boolean,
-  hasImmutableDefault?: boolean,
   ast: File,
   dependencyMapName: string,
   dependencies: ReadonlyArray<Dependency>,
@@ -185,8 +184,6 @@ export default function collectDependencies(
   options: Options,
 ): CollectedDependencies {
   const visited = new WeakSet<CallExpression>();
-  let hasOnlyESMExports;
-  let hasImmutableDefault;
 
   const state: State = {
     analyzeImportUsage: options.analyzeImportUsage === true,
@@ -212,6 +209,8 @@ export default function collectDependencies(
       const callee = path.node.callee;
       const name = callee.type === 'Identifier' ? callee.name : null;
 
+      // `import()` under Babel 7's default parser options. See
+      // `ImportExpression` below.
       if (isImport(callee)) {
         processImportCall(path, state, {
           asyncType: 'async',
@@ -290,25 +289,28 @@ export default function collectDependencies(
         return;
       }
 
-      // The generated namespace loader also needs the same dependency slot
-      // when it reads an import during cyclic initialization.
-      const dependencyCall =
-        callee.type === 'MemberExpression' &&
-        !callee.computed &&
-        callee.property.type === 'Identifier' &&
-        callee.property.name === 'early' &&
-        callee.object.type === 'Identifier' &&
-        callee.object.name !== 'require'
-          ? callee.object.name
-          : name;
       if (
-        dependencyCall != null &&
-        state.dependencyCalls.has(dependencyCall) &&
-        !path.scope.getBinding(dependencyCall)
+        name != null &&
+        state.dependencyCalls.has(name) &&
+        !path.scope.getBinding(name)
       ) {
         processRequireCall(path, state);
         visited.add(path.node);
       }
+    },
+
+    // `import()` with the `createImportExpressions` parser option, and the
+    // only representation from Babel 8.
+    ImportExpression(path: NodePath<ImportExpression>, state: State): void {
+      // Phase imports (`import.defer()`, `import.source()`) are parsed as
+      // `ImportExpression` with any parser options, and are not collected.
+      if (path.node.phase != null) {
+        return;
+      }
+      processImport(path, getModuleNameFromImportExpression(path), state, {
+        asyncType: 'async',
+        isESMImport: true,
+      });
     },
 
     ImportDeclaration: collectImports,
@@ -319,13 +321,6 @@ export default function collectDependencies(
       if (state.analyzeImportUsage) {
         // Earlier transforms can replace references without updating bindings.
         path.scope.crawl();
-        hasOnlyESMExports =
-          !path.scope.hasGlobal('exports') &&
-          !path.scope.hasGlobal('module') &&
-          !path.scope.hasGlobal('eval');
-        if (hasOnlyESMExports) {
-          hasImmutableDefault = hasConstantDefaultExport(path);
-        }
         if (path.scope.hasGlobal('eval')) {
           state.analyzeImportUsage = false;
         }
@@ -387,38 +382,7 @@ export default function collectDependencies(
     ast,
     dependencies,
     dependencyMapName: nullthrows(state.dependencyMapIdentifier).name,
-    ...(hasOnlyESMExports == null
-      ? {}
-      : {hasOnlyESMExports, hasImmutableDefault}),
   };
-}
-
-function hasConstantDefaultExport(path: NodePath<Program>): boolean {
-  for (const node of path.node.body) {
-    if (node.type === 'ExportDefaultDeclaration') {
-      const decl = node.declaration;
-      // Expressions export their value once, not a live local binding.
-      return (
-        (decl.type !== 'FunctionDeclaration' &&
-          decl.type !== 'ClassDeclaration') ||
-        decl.id == null ||
-        path.scope.getBinding(decl.id.name)?.constant === true
-      );
-    }
-    if (node.type === 'ExportNamedDeclaration' && node.source == null) {
-      for (const spec of node.specifiers ?? []) {
-        if (
-          spec.type === 'ExportSpecifier' &&
-          types.isIdentifier(spec.exported, {name: 'default'})
-        ) {
-          const binding = path.scope.getBinding(spec.local.name);
-          // An import cannot be assigned here, but its provider can change it.
-          return binding?.constant === true && binding.kind !== 'module';
-        }
-      }
-    }
-  }
-  return false;
 }
 
 /** Extract args passed to the `require.context` method. */
@@ -643,8 +607,7 @@ function collectImports(path: NodePath<>, state: State): void {
   if (path.node.source) {
     invariant(
       path.node.source.type === 'StringLiteral',
-      `Expected import source to be a string. Maybe you're using 'createImportExpressions', which is not currently supported.
-See: https://github.com/react/metro/pull/1343`,
+      'Expected import source to be a string literal.',
     );
 
     const name = path.node.source.value;
@@ -788,8 +751,15 @@ function processImportCall(
   state: State,
   options: ImportDependencyOptions,
 ): void {
-  const name = getModuleNameFromCallArgs(path);
+  processImport(path, getModuleNameFromCallArgs(path), state, options);
+}
 
+function processImport(
+  path: NodePath<>,
+  name: ?string,
+  state: State,
+  options: ImportDependencyOptions,
+): void {
   if (name == null) {
     throw new InvalidRequireCallError(path);
   }
@@ -857,7 +827,10 @@ function processRequireCall(
       name,
       asyncType: null,
       isESMImport,
-      optional: isOptionalDependency(name, path, state),
+      optional:
+        // $FlowFixMe[prop-missing] METRO_DEFERRED_IMPORT is Metro-specific and not typed
+        path.node.METRO_DEFERRED_IMPORT !== true &&
+        isOptionalDependency(name, path, state),
     },
     path,
   );
@@ -1024,16 +997,29 @@ function getModuleNameFromCallArgs(path: NodePath<CallExpression>): ?string {
     throw new InvalidRequireCallError(path);
   }
 
-  const result = args[0].evaluate();
-
-  if (result.confident && typeof result.value === 'string') {
-    return result.value;
-  }
-
-  return null;
+  return evaluateModuleName(args[0]);
 }
 
 collectDependencies.getModuleNameFromCallArgs = getModuleNameFromCallArgs;
+
+// The `ImportExpression` counterpart of `getModuleNameFromCallArgs`. Import
+// options are rejected, as a second argument to an `import()` call is.
+function getModuleNameFromImportExpression(
+  path: NodePath<ImportExpression>,
+): ?string {
+  if (path.node.options != null) {
+    throw new InvalidRequireCallError(path);
+  }
+
+  return evaluateModuleName(path.get('source'));
+}
+
+function evaluateModuleName(path: NodePath<>): ?string {
+  const result = path.evaluate();
+  return result.confident && typeof result.value === 'string'
+    ? result.value
+    : null;
+}
 
 class InvalidRequireCallError extends Error {
   constructor({node}: NodePath<>, message?: string) {

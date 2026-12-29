@@ -15,11 +15,9 @@ import type {
   Program,
 } from '@babel/types';
 
-import {RESERVED_STRING} from '../../lib/reservedString';
+import {MODULE_ID_PLACEHOLDER} from '../../lib/reservedString';
 import template from '@babel/template';
 import * as t from '@babel/types';
-
-const MODULE_ID_PLACEHOLDER = `${RESERVED_STRING}MODULE_ID`;
 
 // Check first the `global` variable as the global object. This way serializers
 // can create a local variable called global to fake it as a global object

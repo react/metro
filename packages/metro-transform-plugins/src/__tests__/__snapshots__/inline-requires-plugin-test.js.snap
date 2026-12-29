@@ -181,11 +181,11 @@ function g() {
       ↓ ↓ ↓ ↓ ↓ ↓
 
 function f() {
-  return require(\\"foo\\").a() + require(\\"foo\\").b();
+  return (0, require(\\"foo\\").a)() + (0, require(\\"foo\\").b)();
 }
 function g() {
-  if (require(\\"foo\\").b()) {
-    require(\\"foo\\").a();
+  if ((0, require(\\"foo\\").b)()) {
+    (0, require(\\"foo\\").a)();
   }
 }
 "
@@ -200,9 +200,9 @@ de();
 
       ↓ ↓ ↓ ↓ ↓ ↓
 
-require(\\"foo\\").a();
+(0, require(\\"foo\\").a)();
 require(\\"foo\\").b.x();
-require(\\"foo\\")[\\"d-e\\"]();
+(0, require(\\"foo\\")[\\"d-e\\"])();
 "
 `;
 
@@ -246,7 +246,7 @@ var D = {
 
 var D = {
   b: function (c) {
-    c ? require(\\"./a\\").a(c.toString()) : require(\\"./a\\").a(\\"No c!\\");
+    c ? (0, require(\\"./a\\").a)(c.toString()) : (0, require(\\"./a\\").a)(\\"No c!\\");
   }
 };
 "
@@ -260,7 +260,7 @@ a();
 
       ↓ ↓ ↓ ↓ ↓ ↓
 
-require(require.resolve(\\"Foo\\")).bar();
+(0, require(require.resolve(\\"Foo\\")).bar)();
 "
 `;
 
@@ -495,11 +495,11 @@ function g() {
 
 var _foo;
 function f() {
-  return (_foo || (_foo = require(\\"foo\\"))).a() + _foo.b();
+  return (0, (_foo || (_foo = require(\\"foo\\"))).a)() + (0, _foo.b)();
 }
 function g() {
-  if ((_foo || (_foo = require(\\"foo\\"))).b()) {
-    (_foo || (_foo = require(\\"foo\\"))).a();
+  if ((0, (_foo || (_foo = require(\\"foo\\"))).b)()) {
+    (0, (_foo || (_foo = require(\\"foo\\"))).a)();
   }
 }
 "
@@ -515,9 +515,9 @@ de();
       ↓ ↓ ↓ ↓ ↓ ↓
 
 var _foo;
-(_foo || (_foo = require(\\"foo\\"))).a();
+(0, (_foo || (_foo = require(\\"foo\\"))).a)();
 _foo.b.x();
-_foo[\\"d-e\\"]();
+(0, _foo[\\"d-e\\"])();
 "
 `;
 

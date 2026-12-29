@@ -306,7 +306,7 @@ test('transforms import/export syntax when experimental flag is on', async () =>
       HEADER_DEV,
       '  "use strict";',
       '',
-      '  var _c = require(_dependencyMap[0], "./c");',
+      '  var c = _$$_IMPORT_DEFAULT(_dependencyMap[0], "./c");',
       '});',
     ].join('\n'),
   );
@@ -318,6 +318,221 @@ test('transforms import/export syntax when experimental flag is on', async () =>
         asyncType: null,
       }),
       name: './c',
+    },
+  ]);
+});
+
+test('gives exports live bindings with unstable_liveBindings', async () => {
+  const contents = 'export let a = 1;\na++;';
+
+  const result = await Transformer.transform(
+    baseConfig,
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+      unstable_liveBindings: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toMatch(
+    /Object\.defineProperty\(exports, "a", \{[^]*return a;/,
+  );
+});
+
+test.each([
+  [
+    'an ES module',
+    'export default 42;',
+    'js',
+    {experimentalImportSupport: true},
+    true,
+  ],
+  [
+    'ESM compiled to CommonJS',
+    'Object.defineProperty(exports, "__esModule", {value: true}); exports.default = 42;',
+    'js',
+    {},
+    true,
+  ],
+  ['CommonJS with no dependencies', 'module.exports = 42;', 'js', {}, false],
+  [
+    'CommonJS reading __DEV__',
+    'var node = {}; if (__DEV__) { node.hash = "abc"; } module.exports = node;',
+    'js',
+    {},
+    false,
+  ],
+  [
+    'CommonJS reading a global',
+    'module.exports = global.Shared;',
+    'js',
+    {},
+    undefined,
+  ],
+  [
+    'CommonJS with a dependency',
+    "module.exports = require('./esm');",
+    'js',
+    {},
+    undefined,
+  ],
+  ['a script', 'doStuff();', 'js', {type: 'script'}, undefined],
+  ['JSON', '{"foo": 1}', 'json', {}, false],
+  [
+    'JSON with an __esModule key',
+    '{"__esModule": true}',
+    'json',
+    {},
+    undefined,
+  ],
+])(
+  'isESModule for %s',
+  async (_name, contents, extension, options, expected) => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      `local/file.${extension}`,
+      Buffer.from(contents, 'utf8'),
+      {...baseTransformOptions, ...options},
+    );
+
+    expect(result.output[0].data.isESModule).toBe(expected);
+  },
+);
+
+test('defers `import defer` to uses of the namespace', async () => {
+  const contents = [
+    'import defer * as ns from "./dep";',
+    'export function read() {',
+    '  return ns.value;',
+    '}',
+  ].join('\n');
+
+  const result = await Transformer.transform(
+    {
+      ...baseConfig,
+      babelTransformerPath: require.resolve('metro-babel-transformer'),
+      hermesParser: true,
+    },
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toContain(
+    'return _$$_IMPORT_ALL(_dependencyMap[0], "./dep").value;',
+  );
+  expect(result.dependencies).toEqual([
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './dep',
+    },
+  ]);
+});
+
+test.each([[false], [true]])(
+  'does not treat `import defer` as optional when used in a try block (inlineRequires: %s)',
+  async inlineRequires => {
+    const contents = [
+      'import defer * as ns from "./dep";',
+      'export function read() {',
+      '  try {',
+      '    return ns.value;',
+      '  } catch {}',
+      '}',
+    ].join('\n');
+
+    const result = await Transformer.transform(
+      {
+        ...baseConfig,
+        allowOptionalDependencies: true,
+        babelTransformerPath: require.resolve('metro-babel-transformer'),
+        hermesParser: true,
+      },
+      '/root',
+      'local/file.js',
+      Buffer.from(contents, 'utf8'),
+      {
+        ...baseTransformOptions,
+        experimentalImportSupport: true,
+        inlineRequires,
+      },
+    );
+
+    expect(result.dependencies).toEqual([
+      {
+        data: expect.not.objectContaining({isOptional: true}),
+        name: './dep',
+      },
+    ]);
+  },
+);
+
+test('defers `export defer` to reads of the exports', async () => {
+  const contents = [
+    'export defer {a, default as b} from "./named";',
+    'export defer * as ns from "./namespace";',
+  ].join('\n');
+
+  const result = await Transformer.transform(
+    {
+      ...baseConfig,
+      babelTransformerPath: require.resolve('metro-babel-transformer'),
+      hermesParser: true,
+    },
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toBe(
+    [
+      HEADER_DEV,
+      '  "use strict";',
+      '',
+      "  Object.defineProperty(exports, '__esModule', {",
+      '    value: true',
+      '  });',
+      '  Object.defineProperty(exports, "a", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return require(_dependencyMap[0], "./named").a;',
+      '    }',
+      '  });',
+      '  Object.defineProperty(exports, "b", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return _$$_IMPORT_DEFAULT(_dependencyMap[0], "./named");',
+      '    }',
+      '  });',
+      '  Object.defineProperty(exports, "ns", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return _$$_IMPORT_ALL(_dependencyMap[1], "./namespace");',
+      '    }',
+      '  });',
+      '});',
+    ].join('\n'),
+  );
+  expect(result.dependencies).toEqual([
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './named',
+    },
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './namespace',
     },
   ]);
 });
@@ -587,7 +802,10 @@ test('emits a compact VlqMap for both the non-minified and minified paths', asyn
 });
 
 test("uses the minifier's decoded map, if it has one, without reading `map`", async () => {
-  const decodedMap = {mappings: [[[0, 0, 0, 0, 0]]], names: ['arbitrary']};
+  const decodedMap = {
+    mappings: [[[0, 0, 0, 0, 0] as [number, number, number, number, number]]],
+    names: ['arbitrary'],
+  };
   jest
     .requireMock('../utils/getMinifier')()
     .mockImplementationOnce(() => ({
@@ -693,6 +911,101 @@ test('allows disabling the normalizePseudoGlobals pass when minifying', async ()
       minified(code);
     });"
   `);
+});
+
+describe('unstable_moduleIRAnalyzers', () => {
+  beforeEach(() => {
+    jest.mock(
+      'call-analyzer',
+      () => ({
+        analyze: file => {
+          const calls = [];
+          require('metro/private/ModuleGraph/worker/visitDependencyUses').default(
+            file,
+            {
+              visitCall: (path, dep) => calls.push(dep.name),
+              visitOther: () => {},
+              visitNonAnalyzableRequire: () => {},
+            },
+          );
+          return calls;
+        },
+      }),
+      {virtual: true},
+    );
+    jest.mock(
+      'size-analyzer',
+      () => ({analyze: file => file.sourceCode.length}),
+      {
+        virtual: true,
+      },
+    );
+  });
+
+  const config = {
+    ...baseConfig,
+    unstable_moduleIRAnalyzers: {
+      calls: 'call-analyzer',
+      size: 'size-analyzer',
+    },
+  };
+
+  test.each([
+    ['dev', baseTransformOptions],
+    ['minified', {...baseTransformOptions, dev: false, minify: true}],
+  ])('stores each analyzer result for a module (%s)', async (_, options) => {
+    const source = "require('foo')(); require('bar').baz();";
+    const result = await Transformer.transform(
+      config,
+      '/root',
+      'local/file.js',
+      Buffer.from(source, 'utf8'),
+      options,
+    );
+    expect(result.output[0].data.unstable_moduleIRAnalysis).toEqual({
+      calls: ['foo'],
+      size: source.length,
+    });
+  });
+
+  test('does not run on scripts', async () => {
+    const result = await Transformer.transform(
+      config,
+      '/root',
+      'local/file.js',
+      Buffer.from("require('foo')();", 'utf8'),
+      {...baseTransformOptions, type: 'script'},
+    );
+    expect(result.output[0].data).not.toHaveProperty(
+      'unstable_moduleIRAnalysis',
+    );
+  });
+
+  test('does not run on JSON files', async () => {
+    const result = await Transformer.transform(
+      config,
+      '/root',
+      'local/file.json',
+      Buffer.from('{"a": 1}', 'utf8'),
+      baseTransformOptions,
+    );
+    expect(result.output[0].data).not.toHaveProperty(
+      'unstable_moduleIRAnalysis',
+    );
+  });
+
+  test('adds nothing to the output without analyzers', async () => {
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      'local/file.js',
+      Buffer.from("require('foo')();", 'utf8'),
+      baseTransformOptions,
+    );
+    expect(result.output[0].data).not.toHaveProperty(
+      'unstable_moduleIRAnalysis',
+    );
+  });
 });
 
 test('allows emitting compact code when not minifying', async () => {
@@ -881,8 +1194,8 @@ test('preserves ESM for tree-shake analysis and finalizes selected exports', asy
   );
 
   expect(finalized.code).toContain('__d(function');
-  expect(finalized.code).toContain('Object.defineProperty(exports,"foo",');
-  expect(finalized.code).not.toContain('Object.defineProperty(exports,"bar",');
+  expect(finalized.code).toContain('exports.foo=');
+  expect(finalized.code).not.toContain('exports.bar=');
 });
 
 test('does not defer CJS modules when tree-shake mode is enabled', async () => {
@@ -931,8 +1244,8 @@ test('narrows export-star during finalization when demand is proven', async () =
   );
 
   expect(finalized.code).toContain('./dep');
-  expect(finalized.code).toContain('Object.defineProperty(exports,"foo",');
-  expect(finalized.code).not.toContain('Object.keys(');
+  expect(finalized.code).toContain('exports.foo=');
+  expect(finalized.code).not.toContain('for(');
 });
 
 test('keeps export-star during finalization when demand is not proven', async () => {
@@ -961,5 +1274,74 @@ test('keeps export-star during finalization when demand is not proven', async ()
   );
 
   expect(finalized.code).toContain('./dep');
-  expect(finalized.code).toContain('Object.keys(');
+  expect(finalized.code).toContain('for(');
+});
+
+describe('import() parsed as ImportExpression', () => {
+  let createImportExpressions = false;
+
+  beforeEach(() => {
+    jest.resetModules();
+    // Constant folding drops side-effect-free expressions, so use the real one.
+    jest.doMock('metro-transform-plugins', () =>
+      jest.requireActual('metro-transform-plugins'),
+    );
+    jest.doMock(babelTransformerPath, () => ({
+      transform({filename, plugins, src}: BabelTransformerArgs) {
+        const {parseSync, transformFromAstSync} = require('@babel/core');
+        const ast = parseSync(src, {
+          babelrc: false,
+          configFile: false,
+          filename,
+          parserOpts: {createImportExpressions},
+          sourceType: 'module',
+        });
+        return transformFromAstSync(ast, src, {
+          ast: true,
+          babelrc: false,
+          cloneInputAst: false,
+          code: false,
+          configFile: false,
+          filename,
+          plugins,
+        });
+      },
+    }));
+    Transformer = require('../');
+  });
+
+  test.each([
+    ['dev', {...baseTransformOptions, dev: true}],
+    [
+      'prod with inlineRequires',
+      {...baseTransformOptions, dev: false, inlineRequires: true},
+    ],
+  ])('transforms identically: %s', async (_, transformOptions) => {
+    const source = [
+      'import a from "a";',
+      'export async function load() {',
+      '  if ((import("./b"), true)) {',
+      '    return import("./c").then(m => [a, m]);',
+      '  }',
+      '}',
+    ].join('\n');
+    const transform = () =>
+      Transformer.transform(
+        baseConfig,
+        '/root',
+        'local/file.js',
+        Buffer.from(source, 'utf8'),
+        transformOptions,
+      );
+
+    createImportExpressions = false;
+    const callExpressionResult = await transform();
+    createImportExpressions = true;
+    const importExpressionResult = await transform();
+
+    expect(callExpressionResult.dependencies).toContainEqual(
+      expect.objectContaining({name: './b'}),
+    );
+    expect(importExpressionResult).toEqual(callExpressionResult);
+  });
 });

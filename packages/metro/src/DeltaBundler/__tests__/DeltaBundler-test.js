@@ -61,15 +61,17 @@ describe('DeltaBundler', () => {
     const fileEmitter = new EventEmitter();
     deltaBundler = new DeltaBundler(fileEmitter);
 
-    DeltaCalculator.prototype.getDelta.mockImplementation(async ({reset}) =>
-      Promise.resolve({
-        modified: reset ? mockGraph.dependencies : new Map(),
-        deleted: new Set(),
-        reset,
-      }),
-    );
+    jest
+      .mocked(DeltaCalculator.prototype.getDelta)
+      .mockImplementation(async ({reset}) =>
+        Promise.resolve({
+          modified: reset ? mockGraph.dependencies : new Map(),
+          deleted: new Set(),
+          reset,
+        }),
+      );
 
-    DeltaCalculator.prototype.getGraph.mockReturnValue(mockGraph);
+    jest.mocked(DeltaCalculator.prototype.getGraph).mockReturnValue(mockGraph);
   });
 
   test('should create a new graph when buildGraph gets called', async () => {
@@ -77,7 +79,9 @@ describe('DeltaBundler', () => {
       await deltaBundler.buildGraph(mockGraph.entryPoints, options),
     ).toEqual(mockGraph);
 
-    expect(DeltaCalculator.prototype.getDelta.mock.calls[0][0]).toEqual({
+    expect(
+      jest.mocked(DeltaCalculator.prototype.getDelta).mock.calls[0][0],
+    ).toEqual({
       reset: true,
       shallow: false,
     });
@@ -118,10 +122,10 @@ describe('DeltaBundler', () => {
   });
 
   test('should end the calculator when the first build of a graph fails', async () => {
-    DeltaCalculator.prototype.end.mockClear();
-    DeltaCalculator.prototype.getDelta.mockRejectedValueOnce(
-      new Error('Build failed'),
-    );
+    jest.mocked(DeltaCalculator.prototype.end).mockClear();
+    jest
+      .mocked(DeltaCalculator.prototype.getDelta)
+      .mockRejectedValueOnce(new Error('Build failed'));
 
     await expect(
       deltaBundler.buildGraph(mockGraph.entryPoints, options),
@@ -131,10 +135,10 @@ describe('DeltaBundler', () => {
   });
 
   test('should end the calculator when getDependencies fails', async () => {
-    DeltaCalculator.prototype.end.mockClear();
-    DeltaCalculator.prototype.getDelta.mockRejectedValueOnce(
-      new Error('Build failed'),
-    );
+    jest.mocked(DeltaCalculator.prototype.end).mockClear();
+    jest
+      .mocked(DeltaCalculator.prototype.getDelta)
+      .mockRejectedValueOnce(new Error('Build failed'));
 
     await expect(
       deltaBundler.getDependencies(mockGraph.entryPoints, options),
@@ -178,7 +182,8 @@ describe('DeltaBundler', () => {
     });
 
     async function buildGraphs() {
-      DeltaCalculator.prototype.getGraph
+      jest
+        .mocked(DeltaCalculator.prototype.getGraph)
         .mockReturnValueOnce(graphA)
         .mockReturnValueOnce(graphB);
       const transformingOptions = {...options, transform: jest.fn()};
@@ -194,10 +199,14 @@ describe('DeltaBundler', () => {
       const {transform} = jest
         .requireMock('../DeltaCalculator')
         .default.mock.calls.at(-1)[2];
-      DeltaCalculator.prototype.getDelta.mockImplementationOnce(async () => {
-        await Promise.all(paths.map(modulePath => transform(modulePath, null)));
-        throw new Error('Update failed');
-      });
+      jest
+        .mocked(DeltaCalculator.prototype.getDelta)
+        .mockImplementationOnce(async () => {
+          await Promise.all(
+            paths.map(modulePath => transform(modulePath, null)),
+          );
+          throw new Error('Update failed');
+        });
     }
 
     const emptyDelta: DeltaResult<MixedOutput> = {
@@ -237,7 +246,8 @@ describe('DeltaBundler', () => {
       });
       const virtualGraphA = graphWithVirtual('/a', virtualOutputInA);
       const virtualGraphB = graphWithVirtual('/b', virtualOutputInB);
-      DeltaCalculator.prototype.getGraph
+      jest
+        .mocked(DeltaCalculator.prototype.getGraph)
         .mockReturnValueOnce(virtualGraphA)
         .mockReturnValueOnce(virtualGraphB);
       const a = await deltaBundler.buildGraph(['/a'], options);
@@ -253,7 +263,9 @@ describe('DeltaBundler', () => {
 
     test('is not called after a delta that releases nothing', async () => {
       const [a] = await buildGraphs();
-      DeltaCalculator.prototype.getDelta.mockResolvedValueOnce(emptyDelta);
+      jest
+        .mocked(DeltaCalculator.prototype.getDelta)
+        .mockResolvedValueOnce(emptyDelta);
 
       await deltaBundler.getDelta(a, {reset: false, shallow: false});
 
@@ -262,7 +274,7 @@ describe('DeltaBundler', () => {
 
     test('is called with only the deleted paths after a delta that deletes modules', async () => {
       const [a] = await buildGraphs();
-      DeltaCalculator.prototype.getDelta.mockResolvedValueOnce({
+      jest.mocked(DeltaCalculator.prototype.getDelta).mockResolvedValueOnce({
         added: new Map(),
         modified: new Map(),
         deleted: new Set(['/shared']),
@@ -287,7 +299,9 @@ describe('DeltaBundler', () => {
       ).rejects.toThrow('Update failed');
       expect(onModulesReleased).not.toHaveBeenCalled();
 
-      DeltaCalculator.prototype.getDelta.mockResolvedValueOnce(emptyDelta);
+      jest
+        .mocked(DeltaCalculator.prototype.getDelta)
+        .mockResolvedValueOnce(emptyDelta);
       await deltaBundler.getDelta(b, {reset: false, shallow: false});
 
       // The graph holds `/shared`, so only `/new` is released.
@@ -297,7 +311,9 @@ describe('DeltaBundler', () => {
 
       // It's released once.
       onModulesReleased.mockClear();
-      DeltaCalculator.prototype.getDelta.mockResolvedValueOnce(emptyDelta);
+      jest
+        .mocked(DeltaCalculator.prototype.getDelta)
+        .mockResolvedValueOnce(emptyDelta);
       await deltaBundler.getDelta(b, {reset: false, shallow: false});
       expect(onModulesReleased).not.toHaveBeenCalled();
     });
@@ -310,7 +326,9 @@ describe('DeltaBundler', () => {
         ]),
         entryPoints: ['/c'],
       };
-      DeltaCalculator.prototype.getGraph.mockReturnValueOnce(graph);
+      jest
+        .mocked(DeltaCalculator.prototype.getGraph)
+        .mockReturnValueOnce(graph);
       const c = await deltaBundler.buildGraph(graph.entryPoints, {
         ...options,
         transform: jest.fn(),
@@ -318,15 +336,17 @@ describe('DeltaBundler', () => {
       const {transform} = jest
         .requireMock('../DeltaCalculator')
         .default.mock.calls.at(-1)[2];
-      DeltaCalculator.prototype.getDelta.mockImplementationOnce(async () => {
-        // A virtual module is transformed as its source path.
-        await transform('/c-virtual', {
-          type: 'buffer',
-          source: Buffer.from(''),
-          sha1: 'sha1',
+      jest
+        .mocked(DeltaCalculator.prototype.getDelta)
+        .mockImplementationOnce(async () => {
+          // A virtual module is transformed as its source path.
+          await transform('/c-virtual', {
+            type: 'buffer',
+            source: Buffer.from(''),
+            sha1: 'sha1',
+          });
+          return emptyDelta;
         });
-        return emptyDelta;
-      });
 
       await deltaBundler.getDelta(c, {reset: false, shallow: false});
 
@@ -347,7 +367,7 @@ describe('DeltaBundler', () => {
 
     test('is called with every held output after a reset delta', async () => {
       const [a] = await buildGraphs();
-      DeltaCalculator.prototype.getDelta.mockResolvedValueOnce({
+      jest.mocked(DeltaCalculator.prototype.getDelta).mockResolvedValueOnce({
         added: graphA.dependencies,
         modified: new Map(),
         deleted: new Set(),

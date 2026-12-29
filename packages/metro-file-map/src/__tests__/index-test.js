@@ -17,6 +17,7 @@ import type {
   ChangedFileMetadata,
   ChangeEvent,
   ChangeEventMetadata,
+  CrawlResult,
   FileData,
   FileMetadata,
   FileSystem,
@@ -27,7 +28,8 @@ import type {
 } from '../flow-types';
 import type {DependencyPlugin} from '../index';
 import type {default as FileMapT} from '../index';
-import type HastePluginT, {HasteMapOptions} from '../plugins/HastePlugin';
+import type HastePluginT from '../plugins/HastePlugin';
+import type {HasteMapOptions} from '../plugins/HastePlugin';
 import type {MockMapOptions} from '../plugins/MockPlugin';
 import type {WatcherOptions} from '../watchers/common';
 import typeof WorkerModule from '../worker';
@@ -285,6 +287,7 @@ const assertFileSystemEqual = (fileSystem: FileSystem, fileData: FileData) => {
 const deepNormalize = <T extends unknown>(value: T): T => {
   /* $FlowFixMe[invalid-this-arg] Error exposed after fixing this typing
    * unsoundness in flow */
+  // $FlowFixMe[incompatible-type] any value can be the receiver here
   const stringTag = Object.prototype.toString.call(value);
   switch (stringTag) {
     case '[object Map]':
@@ -1000,7 +1003,9 @@ describe('FileMap', () => {
       DuplicateHasteCandidatesError,
     );
 
-    expect(toPosixMessage(console.warn.mock.calls[0][0])).toMatchSnapshot();
+    expect(
+      toPosixMessage(jest.mocked(console.warn).mock.calls[0][0]),
+    ).toMatchSnapshot();
   });
 
   test('throws on duplicate module ids if "failValidationOnConflicts" is set to true', async () => {
@@ -1652,7 +1657,7 @@ describe('FileMap', () => {
       }),
     );
 
-    expect(console.warn.mock.calls[0][0]).toMatchSnapshot();
+    expect(jest.mocked(console.warn).mock.calls[0][0]).toMatchSnapshot();
   });
 
   test('tries to crawl using node as a fallback when promise fails once', async () => {
@@ -1998,6 +2003,35 @@ describe('FileMap', () => {
       ]);
     });
 
+    test('end() while the cache is written leaves no interval running', async () => {
+      const fileMap = new FileMap({
+        ...defaultConfig,
+        healthCheck: {...defaultConfig.healthCheck, enabled: true},
+        plugins: [],
+        useWatchman: false,
+        watch: true,
+      });
+      mockNodeCrawler.mockImplementationOnce(async () => ({
+        changedFiles: new Map(),
+        removedFiles: new Set(),
+      }));
+      mockCacheManager.write.mockImplementationOnce(() => fileMap.end());
+      const setIntervalSpy = jest.spyOn(global, 'setInterval');
+      const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+      try {
+        await fileMap.build();
+        const cleared = clearIntervalSpy.mock.calls.map(([id]) => id);
+        const running = setIntervalSpy.mock.results
+          .map(({value}) => value)
+          .filter(id => !cleared.includes(id));
+        running.forEach(id => clearInterval(id));
+        expect(running).toHaveLength(0);
+      } finally {
+        setIntervalSpy.mockRestore();
+        clearIntervalSpy.mockRestore();
+      }
+    });
+
     test('end() while the cache is read stops the watch started meanwhile', async () => {
       let finishRead: () => void = () => {};
       mockCacheManager.read.mockImplementationOnce(
@@ -2134,6 +2168,33 @@ describe('FileMap', () => {
       const {changes} = await waitForItToChange(fileMap);
       expect(countFileChanges(changes)).toBe(1);
     });
+
+    test.each([
+      ['deleted', ['delete', 'touch', 'delete'], false],
+      ['present', ['touch', 'delete', 'touch'], true],
+    ])(
+      'a file is %s after a batch of %j',
+      async (_, events, expectedExists) => {
+        const {fileMap, fileSystem} = await buildNewFileMap({watch: true});
+        try {
+          const e = mockEmitters[p('/project/fruits')];
+          const changed = waitForItToChange(fileMap);
+          for (const event of events) {
+            e.emitFileEvent(
+              event === 'touch'
+                ? {event, relativePath: 'Banana.js', metadata: MOCK_CHANGE_FILE}
+                : {event: 'delete', relativePath: 'Banana.js'},
+            );
+          }
+          await changed;
+          expect(fileSystem.exists(p('/project/fruits/Banana.js'))).toBe(
+            expectedExists,
+          );
+        } finally {
+          await fileMap.end();
+        }
+      },
+    );
 
     test.each([['ENOENT'], ['EACCES']])(
       'treats a changed file that fails to read with %s as missing',
@@ -2666,7 +2727,7 @@ describe('FileMap', () => {
             metadata: MOCK_CHANGE_FILE,
           });
           await new Promise((resolve, reject) => {
-            console.error.mockImplementationOnce(() => {
+            jest.mocked(console.error).mockImplementationOnce(() => {
               reject(new Error('should not print error'));
             });
             fileMap.once('change', resolve);
@@ -3005,6 +3066,132 @@ describe('FileMap', () => {
           expect(mockNodeCrawler).toHaveBeenCalled();
 
           // Verify no change event was emitted (since no changes)
+          expect(changeListener).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'recrawl event is compared with a file system that has earlier changes',
+        async ({fileMap}) => {
+          await fileMap.build();
+          const fruitsRoot = p('/project/fruits');
+          const newFile = path.join(fruitsRoot, 'Tomato.js');
+          mockFs[newFile] = `// Tomato!`;
+          const recrawled = new Promise<boolean>(resolve => {
+            mockNodeCrawler.mockImplementationOnce(
+              async (options: $FlowFixMe) => {
+                resolve(options.previousState.fileSystem.exists(newFile));
+                return {changedFiles: new Map(), removedFiles: new Set()};
+              },
+            );
+          });
+
+          const e = mockEmitters[fruitsRoot];
+          e.emitFileEvent({
+            event: 'touch',
+            relativePath: 'Tomato.js',
+            metadata: MOCK_CHANGE_FILE,
+          });
+          e.emitFileEvent({event: 'recrawl', relativePath: ''});
+
+          expect(await recrawled).toBe(true);
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'emits nothing for a recrawl still waiting when the file map ends',
+        async ({fileMap}) => {
+          await fileMap.build();
+          const fruitsRoot = p('/project/fruits');
+          mockFs[path.join(fruitsRoot, 'Tomato.js')] = `// Tomato!`;
+          const changeListener = jest.fn();
+          fileMap.on('change', changeListener);
+
+          const e = mockEmitters[fruitsRoot];
+          e.emitFileEvent({
+            event: 'touch',
+            relativePath: 'Tomato.js',
+            metadata: MOCK_CHANGE_FILE,
+          });
+          e.emitFileEvent({event: 'recrawl', relativePath: ''});
+          await fileMap.end();
+          await new Promise(resolve => setTimeout(resolve, 100));
+
+          expect(changeListener).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'a recrawl under way when the file map ends changes nothing',
+        async ({fileMap}) => {
+          const {fileSystem} = await fileMap.build();
+          const newFile = p('/project/fruits/tropical/Mango.js');
+          mockFs[newFile] = `// Mango!`;
+          const crawl = Promise.withResolvers<CrawlResult>();
+          const crawlStarted = Promise.withResolvers<void>();
+          mockNodeCrawler.mockImplementationOnce(() => {
+            crawlStarted.resolve();
+            return crawl.promise;
+          });
+          const changeListener = jest.fn();
+          fileMap.on('change', changeListener);
+
+          mockEmitters[p('/project/fruits')].emitFileEvent({
+            event: 'recrawl',
+            relativePath: 'tropical',
+          });
+          await crawlStarted.promise;
+          await fileMap.end();
+          crawl.resolve({
+            changedFiles: new Map([
+              [
+                path.join('fruits', 'tropical', 'Mango.js'),
+                [100, 50, 0, null, 0, null],
+              ],
+            ]),
+            removedFiles: new Set(),
+          });
+          await new Promise(resolve => setTimeout(resolve, 100));
+
+          expect(fileSystem.exists(newFile)).toBe(false);
+          expect(changeListener).not.toHaveBeenCalled();
+          expect(console.error).not.toHaveBeenCalled();
+        },
+        {config: {useWatchman: false}},
+      );
+
+      fm_it(
+        'emits nothing for a recrawl being applied when the file map ends',
+        async ({fileMap, hasteMap}) => {
+          await fileMap.build();
+          mockNodeCrawler.mockImplementationOnce(async () => ({
+            changedFiles: new Map([
+              [
+                path.join('fruits', 'tropical', 'Mango.js'),
+                [100, 50, 0, null, 0, null],
+              ],
+            ]),
+            removedFiles: new Set(),
+          }));
+          mockFs[p('/project/fruits/tropical/Mango.js')] = `// Mango!`;
+          const changeListener = jest.fn();
+          fileMap.on('change', changeListener);
+          const ended = new Promise<void>(resolve => {
+            jest.spyOn(hasteMap, 'onChanged').mockImplementationOnce(() => {
+              resolve(fileMap.end());
+            });
+          });
+
+          mockEmitters[p('/project/fruits')].emitFileEvent({
+            event: 'recrawl',
+            relativePath: 'tropical',
+          });
+          await ended;
+          await new Promise(resolve => setTimeout(resolve, 100));
+
           expect(changeListener).not.toHaveBeenCalled();
         },
         {config: {useWatchman: false}},

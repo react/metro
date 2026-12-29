@@ -12,10 +12,18 @@
 'use strict';
 
 import type {ConfigT} from 'metro-config';
+import type {
+  HmrMessage,
+  HmrUpdateMessage,
+} from 'metro-runtime/src/modules/types';
 
 const Metro = require('../../..');
+const {mergeConfig} = require('metro-config');
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const os = require('node:os');
+const path = require('node:path');
 const selfsigned = require('selfsigned');
 const WebSocket = require('ws');
 
@@ -99,6 +107,97 @@ function checkWebSocket(
     });
   });
 }
+
+test('uses the served bundle module ID in an HMR update', async () => {
+  const tmpDir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'metro-hmr-')),
+  );
+  try {
+    const projectRoot = path.join(tmpDir, 'project');
+    fs.mkdirSync(projectRoot);
+    const dependencyFile = path.join(projectRoot, 'dep.js');
+    fs.writeFileSync(dependencyFile, 'module.exports = 1;');
+    fs.writeFileSync(
+      path.join(projectRoot, 'index.js'),
+      'module.exports = require("./dep");',
+    );
+    const baseConfig = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+    });
+    const config = mergeConfig(baseConfig, {
+      projectRoot,
+      watchFolders: [projectRoot, ...baseConfig.watchFolders],
+      fileMapCacheDirectory: tmpDir,
+      serializer: {getPolyfills: (): ReadonlyArray<string> => []},
+    });
+    const {promise: closed, resolve: onClose} = Promise.withResolvers<void>();
+    const {httpServer} = await Metro.runServer(config, {
+      host: '127.0.0.1',
+      watch: true,
+      onClose,
+    });
+    try {
+      const address = httpServer.address();
+      if (address == null || typeof address === 'string') {
+        throw new Error('Expected Metro to listen on a TCP port');
+      }
+      const host = `127.0.0.1:${address.port}`;
+      const bundleUrl = `http://${host}/index.bundle?platform=ios&dev=true&minify=false`;
+      const response = await fetch(bundleUrl, {headers: {Connection: 'close'}});
+      const bundle = await response.text();
+      if (!response.ok) {
+        throw new Error(`Metro returned ${response.status}: ${bundle}`);
+      }
+      const dependencyId = /,(\d+),null,"dep\.js"\)/.exec(bundle)?.[1];
+      expect(dependencyId).toBeDefined();
+
+      const socket = new WebSocket(`ws://${host}/hot`);
+      const timeout = setTimeout(() => socket.terminate(), 15_000);
+      try {
+        const update = await new Promise<HmrUpdateMessage>(
+          (resolve, reject) => {
+            socket.on('error', reject);
+            socket.on('close', () =>
+              reject(new Error('WebSocket closed before the HMR update')),
+            );
+            socket.on('open', () =>
+              socket.send(
+                JSON.stringify({
+                  type: 'register-entrypoints',
+                  entryPoints: [bundleUrl],
+                }),
+              ),
+            );
+            socket.on('message', data => {
+              const message: HmrMessage = JSON.parse(String(data));
+              if (message.type === 'error') {
+                reject(new Error(JSON.stringify(message.body)));
+              } else if (message.type === 'bundle-registered') {
+                fs.writeFileSync(dependencyFile, 'module.exports = 2;');
+              } else if (
+                message.type === 'update' &&
+                !message.body.isInitialUpdate
+              ) {
+                resolve(message);
+              }
+            });
+          },
+        );
+        expect(update.body.modified.map(({module: [id]}) => id)).toEqual([
+          Number(dependencyId),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+        socket.terminate();
+      }
+    } finally {
+      httpServer.close();
+      await closed;
+    }
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+});
 
 describe('Metro development server endpoints', () => {
   let httpServer;

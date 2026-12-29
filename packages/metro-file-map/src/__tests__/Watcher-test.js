@@ -352,6 +352,23 @@ describe('Watcher backend choice in watch mode', () => {
     // No Watchman backend is started - the node crawl has no clock for it.
     expect(mockStartedBackends.map(b => b.kind)).toEqual(['native']);
   });
+
+  test('watch() stops a Watchman backend that starts after close()', async () => {
+    mockWatchmanCrawl.mockImplementation(async () => crawlResult([]));
+    const abortController = new AbortController();
+    const watcher = new Watcher({
+      ...watcherOptions(true, null, true),
+      abortSignal: abortController.signal,
+    });
+    await watcher.crawl(emptyState());
+    abortController.abort();
+    await watcher.close();
+
+    await watcher.watch(() => {});
+
+    expect(mockStartedBackends.map(b => b.kind)).toEqual(['watchman']);
+    expect(mockStoppedRoots).toEqual([rootDir]);
+  });
 });
 
 describe('Watcher with a backend that fails to start', () => {

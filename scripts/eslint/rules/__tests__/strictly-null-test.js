@@ -18,6 +18,7 @@ ESLintTester.setDefaultConfig({
   parser: require.resolve('flow-eslint'),
   parserOptions: {
     ecmaVersion: 6,
+    flow: 'all',
     sourceType: 'module',
   },
 });

@@ -9,7 +9,7 @@
  * @oncall react_native
  */
 
-import type {PluginEntry, PluginObj, Plugins} from '@babel/core';
+import type {PluginEntry, Plugins} from '@babel/core';
 import type {File as BabelNodeFile} from '@babel/types';
 import type {
   BabelTransformer,
@@ -35,6 +35,7 @@ import type {
   DependencyTransformer,
   DynamicRequiresBehavior,
 } from 'metro/private/ModuleGraph/worker/collectDependencies';
+import type {IRFile} from 'metro/private/ModuleGraph/worker/visitDependencyUses';
 
 import * as assetTransformer from './utils/assetTransformer';
 import getMinifier from './utils/getMinifier';
@@ -58,6 +59,10 @@ import {
 } from 'metro/private/lib/metroBabelRuntime';
 import {RESERVED_STRING} from 'metro/private/lib/reservedString';
 import collectDependencies from 'metro/private/ModuleGraph/worker/collectDependencies';
+import {
+  canDefineESModuleInterop,
+  definesESModuleInterop,
+} from 'metro/private/ModuleGraph/worker/esmClassification';
 import generateImportNames from 'metro/private/ModuleGraph/worker/generateImportNames';
 import {
   importLocationsPlugin,
@@ -98,6 +103,16 @@ export type Minifier = (
 
 export type Type = 'script' | 'module' | 'asset';
 
+/**
+ * A module listed in `unstable_moduleIRAnalyzers`. `analyze` reads a wrapped
+ * module, for example with `visitDependencyUses`, and returns JSON-serializable
+ * data, which is cached with the transform result. It must not change the AST,
+ * and its result must depend only on its input.
+ */
+export type ModuleIRAnalyzer = Readonly<{
+  analyze: (file: IRFile) => unknown,
+}>;
+
 export type JsTransformerConfig = Readonly<{
   assetPlugins: ReadonlyArray<string>,
   assetRegistryPath: string,
@@ -129,6 +144,12 @@ export type JsTransformerConfig = Readonly<{
   unstable_treeShake?: boolean,
   /** Set by Metro from `resolver.unstable_allowVirtualModules`, overriding any configured value. */
   unstable_supportsInlineModules?: boolean,
+  /**
+   * Modules (paths or package names) that analyze each JS module's code once
+   * it is wrapped, keyed by the name their results are stored under in the
+   * output's `unstable_moduleIRAnalysis`.
+   */
+  unstable_moduleIRAnalyzers?: Readonly<{[name: string]: string}>,
 }>;
 
 export type {CustomTransformOptions} from 'metro-babel-transformer';
@@ -143,6 +164,7 @@ export type JsTransformOptions = Readonly<{
   nonInlinedRequires?: ReadonlyArray<string>,
   platform: ?string,
   type: Type,
+  unstable_liveBindings?: boolean,
   unstable_memoizeInlineRequires?: boolean,
   unstable_nonMemoizedInlineRequires?: ReadonlyArray<string>,
   unstable_staticHermesOptimizedRequire?: boolean,
@@ -193,9 +215,16 @@ export type JsOutput = Readonly<{
     lineCount: number,
     map: VlqMap,
     functionMap: ?FBSourceFunctionMap,
+    // Whether the module's exports have a truthy `__esModule` at runtime, i.e.
+    // whether the runtime interop helpers treat it as an ES module. Unset when
+    // that can't be determined statically.
+    isESModule?: boolean,
     // Assets only: the URL path the code was generated with. A temporary
     // migration helper, to be removed.
     unstable_assetUrlPath?: string,
+    // JS modules only, with `unstable_moduleIRAnalyzers`: each analyzer's
+    // result, by name.
+    unstable_moduleIRAnalysis?: Readonly<{[name: string]: unknown}>,
   }>,
   type: JSFileType,
 }>;
@@ -208,12 +237,16 @@ type ExportBinding =
   | {type: 'reExportNamespace', as: string, source: string};
 
 export type ModuleSyntaxMeta = {
-  hasOnlyESMExports?: boolean,
-  hasImmutableDefault?: boolean,
   exports: ReadonlyArray<ExportBinding>,
   isESModule: boolean,
   directExportNames: ReadonlyArray<string>,
   dependencyMapName?: string,
+  // Set if the module's requires are inlined.
+  inlineRequires?: Readonly<{
+    ignoredRequires?: ReadonlyArray<string>,
+    memoizeCalls: boolean,
+    nonMemoizedModules?: ReadonlyArray<string>,
+  }>,
   parserPlugins: ReadonlyArray<string | [string, unknown]>,
 };
 
@@ -446,17 +479,22 @@ async function transformJS(
     if (moduleSyntax.isESModule) {
       const esmPlugins: Array<PluginEntry> = [];
 
-      if (options.inlineRequires) {
+      const inlineRequires = options.inlineRequires
+        ? {
+            ignoredRequires: options.nonInlinedRequires,
+            memoizeCalls: Boolean(
+              options.customTransformOptions?.unstable_memoizeInlineRequires ??
+              options.unstable_memoizeInlineRequires,
+            ),
+            nonMemoizedModules: options.unstable_nonMemoizedInlineRequires,
+          }
+        : null;
+      if (inlineRequires != null) {
         esmPlugins.push([
           metroTransformPlugins.inlineRequiresPlugin,
           {
-            ignoredRequires: options.nonInlinedRequires,
+            ...inlineRequires,
             inlineableCalls: [importDefault, importAll],
-            memoizeCalls:
-              // $FlowFixMe[incompatible-type] is this always (?boolean)?
-              options.customTransformOptions?.unstable_memoizeInlineRequires ??
-              options.unstable_memoizeInlineRequires,
-            nonMemoizedModules: options.unstable_nonMemoizedInlineRequires,
           } as InlineRequiresPluginOptions,
         ]);
       }
@@ -522,15 +560,11 @@ async function transformJS(
             : null,
       };
       let esmDependencies;
-      let hasOnlyESMExports;
-      let hasImmutableDefault;
       let dependencyMapName;
       try {
         ({
           ast: esmAst,
           dependencies: esmDependencies,
-          hasOnlyESMExports,
-          hasImmutableDefault,
           dependencyMapName,
         } = collectDependencies(esmAst, collectOpts));
       } catch (error) {
@@ -576,8 +610,7 @@ async function transformJS(
         moduleSyntax: {
           ...moduleSyntax,
           dependencyMapName,
-          hasOnlyESMExports,
-          hasImmutableDefault,
+          ...(inlineRequires != null ? {inlineRequires} : null),
         },
       };
     }
@@ -591,6 +624,7 @@ async function transformJS(
       {
         importAll,
         importDefault,
+        liveBindings: options.unstable_liveBindings === true,
         resolve: false,
       } as ImportExportPluginOptions,
     ]);
@@ -668,6 +702,7 @@ async function transformJS(
 
   let dependencyMapName = '';
   let dependencies;
+  let isESModule: ?boolean;
   let wrappedAst;
 
   // If the module to transform is a script (meaning that is not part of the
@@ -702,6 +737,14 @@ async function transformJS(
             : null,
       };
       ({ast, dependencies, dependencyMapName} = collectDependencies(ast, opts));
+      // A module with dependencies may re-export an ES module wholesale, e.g.
+      // `module.exports = require('./esm')`, so only a module without them can
+      // be ruled out.
+      if (definesESModuleInterop(ast)) {
+        isESModule = true;
+      } else if (dependencies.length === 0 && !canDefineESModuleInterop(ast)) {
+        isESModule = false;
+      }
     } catch (error) {
       if (error instanceof InternalInvalidRequireCallError) {
         throw new InvalidRequireCallError(error, file.filename);
@@ -727,6 +770,16 @@ async function transformJS(
       ));
     }
   }
+
+  const moduleIRAnalysis =
+    file.type === 'js/module' && config.unstable_disableModuleWrapping !== true
+      ? analyzeModuleIR(config, {
+          ast: wrappedAst,
+          dependencies,
+          sourceCode: file.code,
+          globalPrefix: config.globalPrefix,
+        })
+      : null;
 
   const minify =
     options.minify &&
@@ -793,6 +846,11 @@ async function transformJS(
         functionMap: file.functionMap,
         lineCount,
         map,
+        // $FlowFixMe[exponential-spread] two optional properties are only four cases
+        ...(isESModule != null ? {isESModule} : null),
+        ...(moduleIRAnalysis != null
+          ? {unstable_moduleIRAnalysis: moduleIRAnalysis}
+          : null),
       },
       type: file.type,
     },
@@ -802,6 +860,25 @@ async function transformJS(
     dependencies,
     output,
   };
+}
+
+// Runs `unstable_moduleIRAnalyzers` on a wrapped module, before code
+// generation, so they read the AST the worker already has.
+function analyzeModuleIR(
+  config: JsTransformerConfig,
+  file: IRFile,
+): ?{[name: string]: unknown} {
+  const analyzers = config.unstable_moduleIRAnalyzers;
+  if (analyzers == null) {
+    return null;
+  }
+  const analysis: {[name: string]: unknown} = {};
+  for (const name of Object.keys(analyzers)) {
+    // $FlowFixMe[unsupported-syntax] dynamic require
+    const analyzer = require(analyzers[name]) as ModuleIRAnalyzer;
+    analysis[name] = analyzer.analyze(file);
+  }
+  return analysis;
 }
 
 /**
@@ -838,60 +915,10 @@ async function transformAsset(
   };
 }
 
-// The RN preset lowers block-scoped declarations to var. At module scope
-// this would let a cyclic importer read undefined instead of throwing.
-function preserveLexicalExports(): PluginObj<{}> {
-  const lexical = new WeakMap<types.VariableDeclaration, 'let' | 'const'>();
-  return {
-    visitor: {
-      Program: {
-        enter(path) {
-          const aliases = new Set<string>();
-          for (const node of path.node.body) {
-            if (node.type === 'ExportNamedDeclaration' && node.source == null) {
-              for (const spec of node.specifiers ?? []) {
-                if (spec.type === 'ExportSpecifier') {
-                  aliases.add(spec.local.name);
-                }
-              }
-            }
-          }
-          for (const node of path.node.body) {
-            const decl =
-              node.type === 'ExportNamedDeclaration' ? node.declaration : node;
-            if (decl?.type !== 'VariableDeclaration') {
-              continue;
-            }
-            const kind = decl.kind;
-            if (
-              (kind === 'let' || kind === 'const') &&
-              (node.type === 'ExportNamedDeclaration' ||
-                (aliases.size > 0 &&
-                  Object.keys(types.getOuterBindingIdentifiers(decl)).some(
-                    name => aliases.has(name),
-                  )))
-            ) {
-              lexical.set(decl, kind);
-            }
-          }
-        },
-        exit(path) {
-          for (const node of path.node.body) {
-            const decl =
-              node.type === 'ExportNamedDeclaration' ? node.declaration : node;
-            if (decl?.type === 'VariableDeclaration' && decl.kind === 'var') {
-              const kind = lexical.get(decl);
-              if (kind != null) {
-                decl.kind = kind;
-              }
-            }
-          }
-        },
-      },
-    },
-  };
-}
-
+/**
+ * Transforms a JavaScript file with Babel before processing the file with
+ * the generic JavaScript transformation.
+ */
 async function transformJSWithBabel(
   file: JSFile,
   context: TransformationContext,
@@ -908,9 +935,6 @@ async function transformJSWithBabel(
       functionMapBabelPlugin,
       // importLocationsPlugin populates metadata.metro.unstable_importDeclarationLocs
       importLocationsPlugin,
-      ...(context.options.experimentalImportSupport === true
-        ? [preserveLexicalExports]
-        : []),
     ]),
   );
 
@@ -977,7 +1001,13 @@ async function transformJSON(
 
   const output: Array<JsOutput> = [
     {
-      data: {code, functionMap: null, lineCount, map},
+      data: {
+        code,
+        functionMap: null,
+        lineCount,
+        map,
+        ...(jsonDefinesESModuleInterop(file.code) ? null : {isESModule: false}),
+      },
       type: jsType,
     },
   ];
@@ -986,6 +1016,23 @@ async function transformJSON(
     dependencies: [],
     output,
   };
+}
+
+// Conservative: unparseable JSON counts as possibly defining the marker.
+function jsonDefinesESModuleInterop(source: string): boolean {
+  try {
+    const value: unknown = JSON.parse(
+      source.charCodeAt(0) === 0xfeff ? source.slice(1) : source,
+    );
+    return (
+      value != null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Boolean(value.__esModule)
+    );
+  } catch {
+    return true;
+  }
 }
 
 function getBabelTransformArgs(
@@ -1101,12 +1148,7 @@ export type FinalizeOptions = Readonly<{
   reexportDemandBySource: {[sourceLiteral: string]: ReadonlyArray<string>},
   dependencyMapName: string,
   esmDependencyIndices?: Readonly<{[source: string]: number}>,
-  esmDefaultSources?: ReadonlyArray<string>,
-  defaultOnlyStarSources?: ReadonlyArray<string>,
-  immutableDefaultSources?: ReadonlyArray<string>,
-  acyclicSources?: ?ReadonlyArray<string>,
-  isAcyclic?: boolean,
-  exportHelperName?: ?string,
+  liveBindings?: boolean,
   compact?: boolean,
   globalPrefix: string,
   minify: boolean,
@@ -1286,13 +1328,20 @@ function stripUnusedExports(
               const id = types.identifier(name);
               specifiers.push(types.exportSpecifier(id, id));
             }
-            path.replaceWith(
-              types.exportNamedDeclaration(
-                undefined,
-                specifiers,
-                path.node.source,
-              ),
+            const narrowed = types.exportNamedDeclaration(
+              undefined,
+              specifiers,
+              path.node.source,
             );
+            if (moduleSyntax.inlineRequires != null) {
+              // Inlining would delay a named re-export, but not `export *`.
+              path.replaceWithMultiple([
+                types.importDeclaration([], types.cloneNode(path.node.source)),
+                narrowed,
+              ]);
+            } else {
+              path.replaceWith(narrowed);
+            }
             return;
           }
         }
@@ -1337,6 +1386,50 @@ function stripUnusedExports(
 }
 
 /**
+ * Points the calls that imports were lowered to at the dependency slots
+ * assigned by the first pass, which has already rewritten the module's own
+ * `require` calls.
+ */
+function assignDependencySlots(
+  ast: BabelNodeFile,
+  calls: ReadonlySet<string>,
+  indices: Readonly<{[source: string]: number}>,
+  {dependencyMapName, filename}: FinalizeOptions,
+): void {
+  traverse(ast, {
+    Program(path) {
+      // Lowering adds bindings and calls that cached scopes don't include.
+      path.scope.crawl();
+    },
+    CallExpression(path) {
+      const {callee, arguments: args} = path.node;
+      const source = args[0];
+      if (
+        callee.type !== 'Identifier' ||
+        !calls.has(callee.name) ||
+        source?.type !== 'StringLiteral' ||
+        path.scope.getBinding(callee.name) != null
+      ) {
+        return;
+      }
+      const index = indices[source.value];
+      if (typeof index !== 'number') {
+        throw new Error(
+          `Missing dependency '${source.value}' while finalizing ${filename}`,
+        );
+      }
+      path.node.arguments = [
+        types.memberExpression(
+          types.identifier(dependencyMapName),
+          types.numericLiteral(index),
+          true,
+        ),
+      ];
+    },
+  });
+}
+
+/**
  * Finalize an ESM module for inclusion in the bundle:
  *  1. Parse the ESM code
  *  2. Strip unused exports (conservative)
@@ -1358,7 +1451,7 @@ export async function finalizeModule(
   let ast: BabelNodeFile = babylon.parse(code, {
     sourceType: 'module',
     // $FlowFixMe[incompatible-type] parser plugin names/options are valid at runtime but broader than current Flow libdef literals.
-    plugins: [...parsePlugins],
+    plugins: [...parsePlugins, 'deferredImportEvaluation'],
   });
 
   const {importDefault, importAll} = generateImportNames(ast);
@@ -1387,31 +1480,21 @@ export async function finalizeModule(
       {
         importDefault,
         importAll,
-        esmDefaultSources: options.esmDefaultSources,
-        defaultOnlyStarSources: options.defaultOnlyStarSources,
-        immutableDefaultSources: options.immutableDefaultSources,
-        acyclicSources: options.acyclicSources,
-        isAcyclic: options.isAcyclic,
-        exportHelperName: options.exportHelperName,
-        resolve:
-          options.esmDependencyIndices != null
-            ? (source: types.StringLiteral) => {
-                const index = options.esmDependencyIndices?.[source.value];
-                if (typeof index !== 'number') {
-                  throw new Error(
-                    `Missing dependency '${source.value}' while finalizing ${options.filename}`,
-                  );
-                }
-                return types.memberExpression(
-                  types.identifier(options.dependencyMapName),
-                  types.numericLiteral(index),
-                  true,
-                );
-              }
-            : false,
+        liveBindings: options.liveBindings === true,
+        resolve: false,
       } as ImportExportPluginOptions,
     ],
   ];
+  // Imports only become inlineable once they're lowered to calls.
+  if (moduleSyntax.inlineRequires != null) {
+    transformPlugins.push([
+      metroTransformPlugins.inlineRequiresPlugin,
+      {
+        ...moduleSyntax.inlineRequires,
+        inlineableCalls: [importDefault, importAll],
+      } as InlineRequiresPluginOptions,
+    ]);
+  }
   // Production ESM was already folded before dependency collection. Folding
   // during lowering can remove helpers before Program.exit inserts their uses.
 
@@ -1437,6 +1520,16 @@ export async function finalizeModule(
       sourceMaps: true,
     }).ast,
   );
+
+  const {esmDependencyIndices} = options;
+  if (esmDependencyIndices != null) {
+    assignDependencySlots(
+      ast,
+      new Set(['require', importDefault, importAll]),
+      esmDependencyIndices,
+      options,
+    );
+  }
 
   ({ast} = JsFileWrapping.wrapModule(
     ast,
@@ -1486,15 +1579,25 @@ export const getCacheKey = (
   config: JsTransformerConfig,
   opts?: Readonly<{projectRoot: string, ...}>,
 ): string => {
-  const {babelTransformerPath, minifierPath, ...remainingConfig} = config;
+  const {
+    babelTransformerPath,
+    minifierPath,
+    unstable_moduleIRAnalyzers,
+    ...remainingConfig
+  } = config;
+  const analyzerNames = Object.keys(unstable_moduleIRAnalyzers ?? {});
 
   const filesKey = metroGetCacheKey([
     __filename,
     require.resolve(babelTransformerPath),
     require.resolve(minifierPath),
+    ...analyzerNames.map(name =>
+      require.resolve(nullthrows(unstable_moduleIRAnalyzers)[name]),
+    ),
     require.resolve('./utils/getMinifier'),
     require.resolve('./utils/assetTransformer'),
     require.resolve('metro/private/ModuleGraph/worker/collectDependencies'),
+    require.resolve('metro/private/ModuleGraph/worker/esmClassification'),
     require.resolve('metro/private/ModuleGraph/worker/generateImportNames'),
     require.resolve('metro/private/ModuleGraph/worker/JsFileWrapping'),
     require.resolve('metro/private/lib/reservedString'),
@@ -1521,6 +1624,8 @@ export const getCacheKey = (
   return [
     filesKey,
     stableHash(remainingConfig).toString('hex'),
+    // Analyzer paths may be absolute; only their names and contents are keyed.
+    stableHash(analyzerNames).toString('hex'),
     babelTransformerCacheKey,
   ].join('$');
 };
@@ -1557,7 +1662,10 @@ function countLinesAndTerminateMap(
   // null mapping rather than aliasing to whichever mapping happens to be last.
   // ASSUMPTION: Mappings are generated in order of increasing line and column.
   const lastMapping = map[map.length - 1];
-  const terminatingMapping = [lastLineIndex1Based, lastLineNextColumn0Based];
+  const terminatingMapping: MetroSourceMapSegmentTuple = [
+    lastLineIndex1Based,
+    lastLineNextColumn0Based,
+  ];
   if (
     !lastMapping ||
     lastMapping[0] !== terminatingMapping[0] ||

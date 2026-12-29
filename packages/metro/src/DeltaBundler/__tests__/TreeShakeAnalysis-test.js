@@ -28,7 +28,6 @@ import CountingSet from '../../lib/CountingSet';
 import {
   analyzeAndEliminate,
   computeReexportDemand,
-  getCyclicModules,
   getEliminatedReexportSources,
 } from '../TreeShakeAnalysis';
 
@@ -167,34 +166,6 @@ function makeModule(
     },
   };
 }
-
-test('isolates self imports and overlapping cycles including CommonJS edges', () => {
-  const edges = new Map([
-    ['entry', ['a', 'leaf']],
-    ['a', ['b', 'c']],
-    ['b', ['a', 'leaf']],
-    ['c', ['b', 'self']],
-    ['self', ['self']],
-    ['leaf', []],
-  ]);
-  const graph = makeGraph({
-    entryPoints: ['entry'],
-    modules: [...edges].map(([path, targets]) => [
-      path,
-      makeModule(path, {
-        deps: targets.map(name => [
-          name,
-          makeResolvedDependency({
-            name,
-            absolutePath: name,
-            isESMImport: path !== 'b',
-          }),
-        ]),
-      }),
-    ]),
-  });
-  expect(getCyclicModules(graph)).toEqual(new Set(['a', 'b', 'c', 'self']));
-});
 
 describe('analyzeAndEliminate', () => {
   test('marks used names from import bindings', () => {

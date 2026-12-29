@@ -107,17 +107,30 @@ export class FileProcessor {
     }
 
     const workerJobs = files
-      .map(([normalFilePath, fileMetadata]) => {
-        const maybeWorkerInput = this.#getWorkerInput(
-          normalFilePath,
-          fileMetadata,
-          req,
-        );
-        if (!maybeWorkerInput) {
-          return null;
-        }
-        return [maybeWorkerInput, fileMetadata];
-      })
+      .map(
+        ([normalFilePath, fileMetadata]):
+          | [
+              {
+                readonly computeSha1: boolean,
+                readonly filePath: string,
+                readonly maybeReturnContent: boolean,
+                readonly pluginsToRun: ReadonlyArray<number>,
+                readonly returnStats: boolean,
+              },
+              FileMetadata,
+            ]
+          | null => {
+          const maybeWorkerInput = this.#getWorkerInput(
+            normalFilePath,
+            fileMetadata,
+            req,
+          );
+          if (!maybeWorkerInput) {
+            return null;
+          }
+          return [maybeWorkerInput, fileMetadata];
+        },
+      )
       .filter(Boolean);
 
     const numWorkers = Math.min(

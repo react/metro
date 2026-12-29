@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  *
  * @format
+ * @check-jsdoc
  * @flow strict
  * @oncall react_native
  */
@@ -15,7 +16,7 @@ const invariant = require('invariant');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function updateVersion(version /*: ?string */) {
+function updateVersion(/** @type {string | null | undefined} */ version) {
   if (version == null) {
     throw new Error('Please specify a version in the form "1.2.3"');
   }
@@ -34,9 +35,9 @@ function updateVersion(version /*: ?string */) {
 }
 
 function updateAllPackageManifests(
-  metroDirPath /*: string */,
-  newVersion /*: string */,
-  subPackageNameSet /*: ReadonlySet<string> */,
+  /** @type {string} */ metroDirPath,
+  /** @type {string} */ newVersion,
+  /** @type {ReadonlySet<string>} */ subPackageNameSet,
 ) {
   subPackageNameSet.forEach(pkgName => {
     const subPackagePackPath = path.join(
@@ -67,9 +68,9 @@ function updateAllPackageManifests(
 
 // given a dependency object (from package.json) update version for local pkgs
 function updateCrossDepsInline(
-  allDeps /*: {[key: string]: unknown, ...} */, // json object
-  subDeps /*: ReadonlySet<string> */,
-  version /*: string */,
+  /** @type {{[key: string]: unknown, ...}} */ allDeps, // json object
+  /** @type {ReadonlySet<string>} */ subDeps,
+  /** @type {string} */ version,
 ) {
   if (allDeps) {
     Object.keys(allDeps).forEach(name => {
@@ -82,10 +83,8 @@ function updateCrossDepsInline(
 
 // update the package.json as JSON object
 function mutateManifestFile(
-  filePath /*: string */,
-  mutator /*: (manifest: {
-    [key: string]: string | number | Array<unknown> | {[key: string]: unknown, ...},
-  }) => void */,
+  /** @type {string} */ filePath,
+  /** @type {(manifest: {[key: string]: string | number | Array<unknown> | {[key: string]: unknown, ...}}) => void} */ mutator,
 ) {
   const manifest = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   mutator(manifest);

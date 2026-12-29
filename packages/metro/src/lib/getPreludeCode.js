@@ -9,22 +9,14 @@
  * @oncall react_native
  */
 
-import createExportAll from 'metro-transform-plugins/private/createExportAll';
-
-export function getExportHelperName(globalPrefix: string): string {
-  return `${globalPrefix}__metroExport`;
-}
-
 export default function getPreludeCode({
   extraVars,
-  treeShake,
   isDev,
   globalPrefix,
   requireCycleIgnorePatterns,
   unstable_forceFullRefreshPatterns,
 }: {
   readonly extraVars?: {[key: string]: unknown, ...},
-  readonly treeShake?: boolean,
   readonly isDev: boolean,
   readonly globalPrefix: string,
   readonly requireCycleIgnorePatterns: ReadonlyArray<RegExp>,
@@ -55,16 +47,7 @@ export default function getPreludeCode({
     );
   }
 
-  const helper = getExportHelperName(globalPrefix);
-  const exportHelper =
-    treeShake === true
-      ? `Object.defineProperty(globalThis,${JSON.stringify(helper)},{configurable:true,value:` +
-        'function(exports,name,get){Object.defineProperty(exports,name===undefined?"__esModule":name,' +
-        'get?{enumerable:true,get:get}:{value:true})}});' +
-        `globalThis.${helper}.readDefault=function(source){return source&&source.__esModule?source.default:source};` +
-        `globalThis.${helper}.createExportAll=${createExportAll};`
-      : '';
-  return `var ${vars.join(',')};${exportHelper}${processEnv(
+  return `var ${vars.join(',')};${processEnv(
     isDev ? 'development' : 'production',
   )}`;
 }

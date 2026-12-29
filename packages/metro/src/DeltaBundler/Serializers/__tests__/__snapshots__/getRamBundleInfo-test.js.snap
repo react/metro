@@ -1,6 +1,6 @@
 // Jest Snapshot v1, https://goo.gl/fbAQLP
 
-exports[`emits x_google_ignoreList based on shouldAddToIgnoreList 1`] = `
+exports[`emits ignoreList and x_google_ignoreList based on shouldAddToIgnoreList 1`] = `
 Object {
   "getDependencies": [Function],
   "groups": Map {},
@@ -13,6 +13,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -47,6 +50,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -81,6 +87,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -115,6 +124,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -149,6 +161,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -183,6 +198,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -217,6 +235,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -253,6 +274,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -287,6 +311,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [
@@ -321,6 +348,9 @@ Object {
           Object {
             "map": Object {
               "file": undefined,
+              "ignoreList": Array [
+                0,
+              ],
               "mappings": "",
               "names": Array [],
               "sources": Array [

@@ -79,6 +79,14 @@ async function minify({code, map, reserved, config}: MinifierOptions): Promise<{
   getMap: ?() => string,
   decodedMap: ?DecodedMap,
 }> {
+  const userMangle = config.mangle;
+  const userReserved =
+    userMangle != null &&
+    typeof userMangle === 'object' &&
+    Array.isArray(userMangle.reserved)
+      ? userMangle.reserved
+      : [];
+
   const options = {
     ...config,
     output: {
@@ -91,7 +99,8 @@ async function minify({code, map, reserved, config}: MinifierOptions): Promise<{
         ? false
         : {
             ...config.mangle,
-            reserved,
+            // Keep the names reserved in `minifierConfig` as well as Metro's.
+            reserved: [...userReserved, ...reserved],
           },
     sourceMap: map
       ? config.sourceMap === false

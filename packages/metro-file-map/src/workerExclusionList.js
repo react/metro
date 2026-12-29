@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  *
  * @format
+ * @check-jsdoc
  * @flow strict
  */
 
@@ -23,7 +24,8 @@
 
 'use strict';
 
-const extensions /*: ReadonlySet<string> */ = new Set([
+/** @type {ReadonlySet<string>} */
+const extensions = new Set([
   // JSONs are never haste modules, except for "package.json", which is handled.
   '.json',
 

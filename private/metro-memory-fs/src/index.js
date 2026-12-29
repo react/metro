@@ -188,8 +188,11 @@ type Options = {
  * closely the behavior of file path resolution and file accesses.
  */
 class MemoryFs {
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _roots: Map<string, DirectoryNode>;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _fds: Map<number, Descriptor>;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   _nextId: number;
   _platform: 'win32' | 'posix';
   _pathSep: string;
@@ -198,7 +201,9 @@ class MemoryFs {
   promises: {[funcName: string]: (...args: Array<any>) => Promise<any>, ...};
   Dirent: typeof Dirent = Dirent;
 
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   close: (fd: number, callback: (error: ?Error) => unknown) => void;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   copyFile: ((
     src: FilePath,
     dest: FilePath,
@@ -210,12 +215,14 @@ class MemoryFs {
       flags?: number,
       callback: (error: ?Error) => unknown,
     ) => void);
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   open: (
     filePath: FilePath,
     flag: string | number,
     mode?: number,
     callback: (error: ?Error, fd: ?number) => unknown,
   ) => void;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   read: (
     fd: number,
     buffer: Buffer,
@@ -224,6 +231,7 @@ class MemoryFs {
     position: ?number,
     callback: (error: ?Error, bytesRead: ?number) => unknown,
   ) => void;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   readFile: (
     filePath: FilePath,
     options?:
@@ -236,10 +244,12 @@ class MemoryFs {
       | ((error: ?Error, data: ?Buffer | string) => unknown),
     callback?: (error: ?Error, data: ?Buffer | string) => unknown,
   ) => void;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   realpath: (
     filePath: FilePath,
     callback: (error: ?Error, resolvedPath: ?string) => unknown,
   ) => void;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   write: (
     fd: number,
     bufferOrString: Buffer | string,
@@ -250,6 +260,7 @@ class MemoryFs {
     position?: number | ((error: ?Error, bytesWritten: number) => unknown),
     callback?: (error: ?Error, bytesWritten: number) => unknown,
   ) => void;
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   writeFile: (
     filePath: FilePath,
     data: Buffer | string,
@@ -1336,7 +1347,14 @@ class MemoryFs {
     const {drive, entNames} = this._parsePathWithCwd(filePath);
     checkPathLength(entNames, filePath);
     const root = this._getRoot(drive, filePath);
-    const context = {
+    const context: {
+      drive: string,
+      node: ?EntityNode,
+      nodePath: Array<[string, ?EntityNode]>,
+      entNames: Array<string>,
+      symlinkCount: number,
+      keepFinalSymlink: boolean,
+    } = {
       drive,
       node: root,
       nodePath: [['', root]],
@@ -1366,7 +1384,10 @@ class MemoryFs {
       basename: nullthrows(nodePath[nodePath.length - 1][0]),
       dirPath: nodePath
         .slice(0, -1)
-        .map(nodePair => [nodePair[0], nullthrows(nodePair[1])]),
+        .map((nodePair): [string, EntityNode] => [
+          nodePair[0],
+          nullthrows(nodePair[1]),
+        ]),
     };
   }
 
@@ -1695,7 +1716,7 @@ class FSWatcher extends EventEmitter {
   _encoding: Encoding;
   _node: EntityNode;
   _nodeWatcher: NodeWatcher;
-  _persistIntervalId: ReturnType<typeof setInterval>;
+  _persistIntervalId: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     node: EntityNode,

@@ -93,7 +93,7 @@ declare class Buffer extends Uint8Array {
     encoding?: buffer$Encoding,
   ): number;
   inspect(): string;
-  keys(): IteratorObject<number>;
+  keys(): ArrayIterator<number>;
   lastIndexOf(
     value: string | Buffer | number,
     offsetOrEncoding?: number | buffer$Encoding,
@@ -124,7 +124,7 @@ declare class Buffer extends Uint8Array {
   swap64(): Buffer;
   toJSON(): buffer$ToJSONRet;
   toString(encoding?: buffer$Encoding, start?: number, end?: number): string;
-  values(): IteratorObject<number>;
+  values(): ArrayIterator<number>;
   write(
     string: string,
     offset?: number,
@@ -184,6 +184,7 @@ declare class Buffer extends Uint8Array {
   static compare(buf1: Buffer, buf2: Buffer): number;
   static concat(list: Array<Buffer>, totalLength?: number): Buffer;
 
+  // $FlowFixMe[incompatible-type] Node's `Buffer.from` takes no `mapfn`
   static from(value: ArrayLike<number> | Iterable<number>): Buffer;
   static from(value: string, encoding?: buffer$Encoding): Buffer;
   static from(
@@ -927,7 +928,7 @@ type crypto$Sign$private_key =
       passphrase: string,
       ...
     };
-declare class crypto$Sign extends stream$Writable {
+declare class crypto$Sign extends stream$WritableBase {
   static (algorithm: string, options?: writableStreamOptions): crypto$Sign;
   constructor(algorithm: string, options?: writableStreamOptions): void;
   sign(
@@ -941,7 +942,7 @@ declare class crypto$Sign extends stream$Writable {
   ): crypto$Sign;
 }
 
-declare class crypto$Verify extends stream$Writable {
+declare class crypto$Verify extends stream$WritableBase {
   static (algorithm: string, options?: writableStreamOptions): crypto$Verify;
   constructor(algorithm: string, options?: writableStreamOptions): void;
   update(
@@ -1506,7 +1507,7 @@ declare module 'fs' {
     close(): void;
   }
 
-  declare class WriteStream extends stream$Writable {
+  declare class WriteStream extends stream$WritableBase {
     close(): void;
     bytesWritten: number;
   }
@@ -2613,7 +2614,7 @@ declare class http$IncomingMessage<
 
 declare class http$ClientRequest<
   out SocketT = net$Socket,
-> extends stream$Writable {
+> extends stream$WritableBase {
   abort(): void;
   aborted: boolean;
   readonly connection: SocketT | null;
@@ -2627,7 +2628,7 @@ declare class http$ClientRequest<
   readonly socket: SocketT | null;
 }
 
-declare class http$ServerResponse extends stream$Writable {
+declare class http$ServerResponse extends stream$WritableBase {
   addTrailers(headers: {[key: string]: string, ...}): void;
   connection: net$Socket;
   finished: boolean;
@@ -3684,7 +3685,59 @@ type writableStreamOptions = {
   autoDestroy?: boolean,
   ...
 };
-declare class stream$Writable extends stream$Stream {
+declare interface stream$Writable extends stream$Stream {
+  constructor(options?: writableStreamOptions): void;
+  closed: boolean;
+  cork(): void;
+  destroy(error?: Error): this;
+  destroyed: boolean;
+  end(callback?: () => void): this;
+  end(chunk?: string | Buffer | Uint8Array, callback?: () => void): this;
+  end(
+    chunk?: string | Buffer | Uint8Array,
+    encoding?: string,
+    callback?: () => void,
+  ): this;
+  errored: ?Error;
+  setDefaultEncoding(encoding: string): this;
+  uncork(): void;
+  writable: boolean;
+  writableAborted: boolean;
+  writableEnded: boolean;
+  writableFinished: boolean;
+  writableHighWaterMark: number;
+  writableLength: number;
+  writableNeedDrain: boolean;
+  writableObjectMode: boolean;
+  write(
+    chunk: string | Buffer | Uint8Array,
+    callback?: (error?: Error) => void,
+  ): boolean;
+  write(
+    chunk: string | Buffer | Uint8Array,
+    encoding?: string,
+    callback?: (error?: Error) => void,
+  ): boolean;
+  _write(
+    chunk: Buffer | string,
+    encoding: string,
+    callback: (error?: Error) => void,
+  ): void;
+  _writev(
+    chunks: Array<{
+      chunk: Buffer | string,
+      encoding: string,
+      ...
+    }>,
+    callback: (error?: Error) => void,
+  ): void;
+  _destroy(error: ?Error, callback: (error?: Error) => void): void;
+  _final(callback: (error?: Error) => void): void;
+}
+declare class stream$WritableBase
+  extends stream$Stream
+  implements stream$Writable
+{
   static fromWeb(
     writableStream: WritableStream,
     options?: writableStreamOptions,
@@ -3751,7 +3804,7 @@ type duplexStreamOptions = writableStreamOptions &
     ...
   };
 // prettier-ignore
-declare class stream$Duplex extends stream$Readable mixins stream$Writable {
+declare class stream$Duplex extends stream$Readable implements stream$Writable {
   // This is an unusual class at runtime, per the docs it "prototypally extends from Readable,
   // and then parasitically from Writable." Its static methods have incompatible signatures
   // with Readable's, which Flow doesn't like.
@@ -3771,7 +3824,53 @@ declare class stream$Duplex extends stream$Readable mixins stream$Writable {
     ...
   };
 
-  constructor(options?: duplexStreamOptions): void;
+  constructor(options?: duplexStreamOptions | writableStreamOptions): void;
+  closed: boolean;
+  cork(): void;
+  destroy(error?: Error): this;
+  destroyed: boolean;
+  end(callback?: () => void): this;
+  end(chunk?: string | Buffer | Uint8Array, callback?: () => void): this;
+  end(
+    chunk?: string | Buffer | Uint8Array,
+    encoding?: string,
+    callback?: () => void,
+  ): this;
+  errored: ?Error;
+  setDefaultEncoding(encoding: string): this;
+  uncork(): void;
+  writable: boolean;
+  writableAborted: boolean;
+  writableEnded: boolean;
+  writableFinished: boolean;
+  writableHighWaterMark: number;
+  writableLength: number;
+  writableNeedDrain: boolean;
+  writableObjectMode: boolean;
+  write(
+    chunk: string | Buffer | Uint8Array,
+    callback?: (error?: Error) => void,
+  ): boolean;
+  write(
+    chunk: string | Buffer | Uint8Array,
+    encoding?: string,
+    callback?: (error?: Error) => void,
+  ): boolean;
+  _write(
+    chunk: Buffer | string,
+    encoding: string,
+    callback: (error?: Error) => void,
+  ): void;
+  _writev(
+    chunks: Array<{
+      chunk: Buffer | string,
+      encoding: string,
+      ...
+    }>,
+    callback: (error?: Error) => void,
+  ): void;
+  _destroy(error: ?Error, callback: (error?: Error) => void): void;
+  _final(callback: (error?: Error) => void): void;
 }
 type transformStreamOptions = duplexStreamOptions & {
   flush?: (callback: (error: ?Error, data: ?(Buffer | string)) => void) => void,
@@ -3796,7 +3895,7 @@ declare class stream$PassThrough extends stream$Transform {}
 declare module 'stream' {
   declare var Stream: typeof stream$Stream;
   declare var Readable: typeof stream$Readable;
-  declare var Writable: typeof stream$Writable;
+  declare var Writable: Class<stream$Writable>;
   declare var Duplex: typeof stream$Duplex;
   declare var Transform: typeof stream$Transform;
   declare var PassThrough: typeof stream$PassThrough;
@@ -5730,8 +5829,39 @@ declare class Process extends events$EventEmitter {
 }
 declare var process: Process;
 
+interface ErrorConstructor {
+  captureStackTrace(
+    target: interface {[key: any]: any},
+    constructor?: any,
+  ): void;
+  stackTraceLimit: number;
+  prepareStackTrace: (err: Error, stack: CallSite[]) => unknown;
+}
+
 declare var __filename: string;
 declare var __dirname: string;
+
+declare var module: {
+  exports: any,
+  require(id: string): any,
+  id: string,
+  filename: string,
+  loaded: boolean,
+  parent: any,
+  children: Array<any>,
+  path: string,
+  paths: Array<string>,
+  isPreloading: boolean,
+  ...
+};
+declare var require: {
+  (id: string): any,
+  resolve: (id: string, options?: {paths?: Array<string>, ...}) => string,
+  cache: any,
+  main: typeof module,
+  ...
+};
+declare var exports: {writeonly [key: string]: unknown};
 
 declare function setImmediate(
   callback: (...args: Array<any>) => unknown,

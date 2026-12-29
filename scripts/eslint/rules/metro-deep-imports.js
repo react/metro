@@ -5,16 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  *
  * @format
+ * @check-jsdoc
  * @flow strict-local
  */
 
 'use strict';
-
-/*::
-// $FlowExpectedError[untyped-type-import] - eslint not typed in OSS
-import type {RuleModule, SuggestionReportDescriptor} from 'eslint';
-import type {StringLiteral} from 'flow-estree';
-*/
 
 /**
  * Lint against imports from the `src` directory of Metro packages. These are
@@ -33,8 +28,10 @@ import type {StringLiteral} from 'flow-estree';
 const METRO_DEEP_IMPORT_RE = /^(metro(?!-runtime)(?:-[a-z\-]+)?)\/src\//;
 const messageId = 'METRO_DEEP_IMPORT';
 
+// $FlowExpectedError[untyped-type-import] - eslint not typed in OSS
 // $FlowExpectedError[value-as-type] - eslint not typed in OSS
-const rule /*: RuleModule */ = {
+/** @type {import('eslint').RuleModule} */
+const rule = {
   meta: {
     type: 'problem',
     docs: {
@@ -91,10 +88,10 @@ const rule /*: RuleModule */ = {
 
 module.exports = rule;
 
-function getFix(
-  nodeToReplace /*: StringLiteral */,
-  // $FlowExpectedError[value-as-type] - eslint not typed in OSS
-) /*: SuggestionReportDescriptor['fix'] */ {
+// $FlowExpectedError[untyped-type-import] - eslint not typed in OSS
+// $FlowExpectedError[value-as-type] - eslint not typed in OSS
+/** @type {(nodeToReplace: import('flow-estree').StringLiteral) => import('eslint').SuggestionReportDescriptor['fix']} */
+function getFix(nodeToReplace) {
   return fixer =>
     fixer.replaceText(
       nodeToReplace,

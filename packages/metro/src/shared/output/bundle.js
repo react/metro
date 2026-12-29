@@ -13,10 +13,6 @@
 
 'use strict';
 
-/*::
-export type * from './bundle.flow';
-*/
-
 try {
   // A devDependency, so only installed in the monorepo.
   // eslint-disable-next-line import/no-extraneous-dependencies

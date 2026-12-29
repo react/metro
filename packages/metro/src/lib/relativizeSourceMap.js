@@ -11,8 +11,15 @@
 
 import type {MixedSourceMap} from 'metro-source-map';
 
+import {normalizePathSeparatorsToPosix} from './pathUtils';
 import path from 'node:path';
 
+/**
+ * Rewrites the absolute file paths in a source map's `sources` to be relative
+ * to `sourcesRoot`, with POSIX separators. Other sources (e.g. URLs, virtual
+ * module paths and `__prelude__`) and sources with no relative path from
+ * `sourcesRoot` (i.e. on another Windows drive) are left as they are.
+ */
 export default function relativizeSourceMapInline(
   sourceMap: MixedSourceMap,
   sourcesRoot: string,
@@ -24,7 +31,21 @@ export default function relativizeSourceMapInline(
     }
   } else {
     for (let i = 0; i < sourceMap.sources.length; i++) {
-      sourceMap.sources[i] = path.relative(sourcesRoot, sourceMap.sources[i]);
+      sourceMap.sources[i] = relativizeSource(
+        sourceMap.sources[i],
+        sourcesRoot,
+      );
     }
   }
+}
+
+function relativizeSource(source: string, sourcesRoot: string): string {
+  // A source may be null in a source map parsed from JSON.
+  if (typeof source !== 'string' || !path.isAbsolute(source)) {
+    return source;
+  }
+  const relativePath = path.relative(sourcesRoot, source);
+  return path.isAbsolute(relativePath)
+    ? source
+    : normalizePathSeparatorsToPosix(relativePath);
 }

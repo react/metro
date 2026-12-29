@@ -82,6 +82,23 @@ describe('Minification:', () => {
     );
   });
 
+  test('keeps the names reserved in `mangle` along with the passed `reserved`', async () => {
+    await minify({
+      ...baseOptions,
+      reserved: ['_$$_METRO_DEPENDENCY_MAP'],
+      config: {mangle: {toplevel: true, reserved: ['BigInteger', 'ECPair']}},
+    });
+    expect(terser.minify).toBeCalledWith(
+      '',
+      objectContaining({
+        mangle: {
+          toplevel: true,
+          reserved: ['BigInteger', 'ECPair', '_$$_METRO_DEPENDENCY_MAP'],
+        },
+      }),
+    );
+  });
+
   test('returns the code provided by terser', async () => {
     /* $FlowFixMe[incompatible-type](>=0.99.0 site=react_native_fb) This comment suppresses an
      * error found when Flow v0.99 was deployed. To see the error, delete this

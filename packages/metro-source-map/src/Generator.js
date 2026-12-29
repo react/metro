@@ -192,9 +192,11 @@ export default class Generator {
       : {};
 
     const ignoreList: {
+      ignoreList?: Array<number>,
       x_google_ignoreList?: Array<number>,
     } = this.x_google_ignoreList.length
       ? {
+          ignoreList: this.x_google_ignoreList,
           x_google_ignoreList: this.x_google_ignoreList,
         }
       : {};
@@ -235,9 +237,8 @@ export default class Generator {
 
     let ignoreList;
     if (this.x_google_ignoreList.length) {
-      ignoreList = `"x_google_ignoreList":${JSON.stringify(
-        this.x_google_ignoreList,
-      )},`;
+      const indices = JSON.stringify(this.x_google_ignoreList);
+      ignoreList = `"ignoreList":${indices},"x_google_ignoreList":${indices},`;
     } else {
       ignoreList = '';
     }

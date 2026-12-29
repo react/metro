@@ -9,7 +9,10 @@
  * @oncall react_native
  */
 
-import type {ResolutionObservations} from '../../DeltaBundler/types';
+import type {
+  ObservedLookup,
+  ResolutionObservations,
+} from '../../DeltaBundler/types';
 import type {ObservedChanges} from '../ObservationIndex';
 import type {ChangeEvent} from 'metro-file-map';
 
@@ -18,19 +21,13 @@ import {HastePlugin} from 'metro-file-map';
 import path from 'node:path';
 
 function record({
-  existence = [],
-  content = [],
+  lookups = [],
   haste,
 }: {
-  existence?: ReadonlyArray<string>,
-  content?: ReadonlyArray<string>,
+  lookups?: ReadonlyArray<ObservedLookup>,
   haste?: ReadonlyArray<string>,
 }): ResolutionObservations {
-  return {
-    existence: new Set(existence),
-    content: new Set(content),
-    haste: haste == null ? null : new Set(haste),
-  };
+  return {lookups: [...lookups], haste: haste == null ? null : new Set(haste)};
 }
 
 function changes({
@@ -54,16 +51,13 @@ describe('ObservationIndex', () => {
 
   beforeEach(() => {
     index = new ObservationIndex();
-    index.set('existence', record({existence: ['a.ios.js', 'node_modules']}));
-    // As a resolver records them, with several kinds of observation each
+    // Lookups that observed one path's existence, given as the path
+    index.set('existence', record({lookups: ['a.ios.js', 'node_modules']}));
     index.set(
       'content',
-      record({existence: ['b.ios.js'], content: ['link', 'dir']}),
+      record({lookups: [{existence: ['b.ios.js'], content: ['link', 'dir']}]}),
     );
-    index.set(
-      'haste',
-      record({existence: ['c.ios.js'], haste: ['Foo', 'Baz']}),
-    );
+    index.set('haste', record({lookups: ['c.ios.js'], haste: ['Foo', 'Baz']}));
   });
 
   test.each([
@@ -75,6 +69,7 @@ describe('ObservationIndex', () => {
     [{modified: ['link']}, ['content']],
     [{modified: ['dir']}, ['content']],
     [{addedOrRemoved: ['link']}, ['content']],
+    [{addedOrRemoved: ['b.ios.js']}, ['content']],
     // Haste names by name, or all names
     [{hasteNames: ['Foo']}, ['haste']],
     [{hasteNames: ['Baz']}, ['haste']],
@@ -91,8 +86,19 @@ describe('ObservationIndex', () => {
     expect(index.getInvalidated(changes(given))).toEqual(new Set(expected));
   });
 
+  test('sees content first observed after a batch that only modified it', () => {
+    const modification = changes({modified: ['g.json']});
+    expect(index.getInvalidated(modification)).toEqual(new Set());
+
+    index.set(
+      'later',
+      record({lookups: [{existence: [], content: ['g.json']}]}),
+    );
+    expect(index.getInvalidated(modification)).toEqual(new Set(['later']));
+  });
+
   test('replaces, and forgets, what a key observed', () => {
-    index.set('existence', record({existence: ['b.js']}));
+    index.set('existence', record({lookups: ['b.js']}));
     expect(
       index.getInvalidated(changes({addedOrRemoved: ['a.ios.js']})),
     ).toEqual(new Set());

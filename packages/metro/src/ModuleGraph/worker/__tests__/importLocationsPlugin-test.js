@@ -23,6 +23,7 @@ function parse(code: string) {
   // $FlowExpectedError[incompatible-exact] - we don't care about the AST structure
   return flowParse(code, {
     babel: true,
+    flow: 'detect',
     sourceType: 'module',
     reactRuntimeTarget: '19',
   }) as BabelNodeFile;

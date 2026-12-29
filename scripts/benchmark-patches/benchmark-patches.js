@@ -11,6 +11,7 @@
 'use strict';
 
 const bundlingSpeed = require('./benchmarks/bundling_speed');
+const hermesBytecodeSize = require('./benchmarks/hermes_bytecode_size');
 const lazyBundling = require('./benchmarks/lazy_bundling');
 const run = require('./run');
 const fs = require('node:fs');
@@ -19,11 +20,13 @@ const {parseArgs} = require('node:util');
 
 const BENCHMARKS = {
   bundling_speed: bundlingSpeed,
+  hermes_bytecode_size: hermesBytecodeSize,
   lazy_bundling: lazyBundling,
 };
 
 const DIST_DIR = path.join(__dirname, 'dist');
 const PATCHES_DIR = path.join(__dirname, 'patches');
+const BASE_PATCH = path.join(PATCHES_DIR, 'base.patch');
 const METRO_ROOT = path.resolve(__dirname, '../..');
 
 const HELP = `Usage: node benchmark-patches.js <benchmark> [--runs=N] <target>...
@@ -34,6 +37,10 @@ unpatched.
 
 Patches directory:
   ${PATCHES_DIR}
+
+base.patch in the patches directory, if present, is applied to every variant,
+including unpatched, and is not a variant itself. Other patches are diffs on
+top of it.
 
 Each target gets one unmeasured warmup run, then variants are interleaved in a
 rotating order. dist/ is cleared on start and holds the last run's outputs
@@ -113,13 +120,32 @@ async function main() {
     {name: 'unpatched', patchFile: null},
     ...fs
       .readdirSync(PATCHES_DIR)
-      .filter(file => file.endsWith('.patch'))
+      .filter(file => file.endsWith('.patch') && file !== 'base.patch')
       .sort()
       .map(file => ({
         name: path.basename(file, '.patch'),
         patchFile: path.join(PATCHES_DIR, file),
       })),
   ];
+  const hasBasePatch = fs.existsSync(BASE_PATCH);
+
+  // Ctrl-C reaches the benchmark child; the finally blocks revert the patches.
+  process.on('SIGINT', () => {});
+
+  if (hasBasePatch) {
+    patch(BASE_PATCH, {dryRun: true});
+    patch(BASE_PATCH);
+  }
+  try {
+    await measureVariants(benchmark, targets, variants, runs);
+  } finally {
+    if (hasBasePatch) {
+      patch(BASE_PATCH, {reverse: true});
+    }
+  }
+}
+
+async function measureVariants(benchmark, targets, variants, runs) {
   for (const {patchFile} of variants) {
     if (patchFile != null) {
       patch(patchFile, {dryRun: true});
@@ -130,10 +156,6 @@ async function main() {
   for (const variant of variants) {
     fs.mkdirSync(path.join(DIST_DIR, variant.name), {recursive: true});
   }
-
-  // Ctrl-C reaches the benchmark child; the finally block below reverts the
-  // patch.
-  process.on('SIGINT', () => {});
 
   const results = new Map(
     targets.map(target => [

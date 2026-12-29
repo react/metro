@@ -21,7 +21,7 @@ const {mergeConfig} = require('metro-config');
 const path = require('node:path');
 const nullthrows = require('nullthrows');
 
-test('uses prefixed export helpers only when the prelude is included', async () => {
+test('builds tree-shaken modules that run under a global prefix without the prelude', async () => {
   const config = await Metro.loadConfig({
     config: require.resolve('../metro.config.js'),
   });
@@ -44,13 +44,10 @@ test('uses prefixed export helpers only when the prelude is included', async () 
     expect(execBundle(full.code, context)).toEqual({
       result: 'tree-shake-kept-marker',
     });
-    expect(context).toHaveProperty('app1__metroExport');
-    expect(context).not.toHaveProperty('__metroExport');
 
     const modules = await server.build({...options, modulesOnly: true});
-    expect(modules.code).not.toContain('__metroExport');
-    // Reuse the runtime, not its modules or shared export helper.
-    execBundle('app1__c(); delete globalThis.app1__metroExport;', context);
+    // Reuse the runtime, not its modules.
+    execBundle('app1__c();', context);
     expect(execBundle(modules.code, context)).toEqual({
       result: 'tree-shake-kept-marker',
     });

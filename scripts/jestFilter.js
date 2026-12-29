@@ -4,6 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
+ * @check-jsdoc
  * @flow strict-local
  * @format
  * @oncall react_native
@@ -23,9 +24,8 @@ if (process.env.NIGHTLY_TESTS_NO_LOCKFILE != null) {
   SKIPPED_PATHS.push('scripts/__tests__/babel-lib-defs-test.js');
 }
 
-module.exports = (
-  absoluteTestPaths /*: ReadonlyArray<string> */,
-) /*: {filtered: Array<{test: string}>}*/ => {
+/** @type {(absoluteTestPaths: ReadonlyArray<string>) => {filtered: Array<{test: string}>}} */
+module.exports = absoluteTestPaths => {
   const skippedPathsSet = new Set(
     SKIPPED_PATHS.map(relativePath =>
       path.resolve(__dirname, '..', relativePath),

@@ -239,9 +239,9 @@ describe('HmrServer', () => {
     });
 
     for (const [client, app, platform] of [
-      [ios, 'dev.example.ios', 'ios'],
-      [android, 'dev.example.android', 'android'],
-      [unidentified, null, null],
+      [ios, 'dev.example.ios', 'ios'] as [Client, string, string],
+      [android, 'dev.example.android', 'android'] as [Client, string, string],
+      [unidentified, null, null] as [Client, null, null],
     ]) {
       await message(client, {type: 'log', level: 'error', data: ['Oops']});
       expect(report).toHaveBeenLastCalledWith({
@@ -715,6 +715,44 @@ describe('HmrServer', () => {
     expect(changeEventSource.listenerCount('change')).toBe(0);
   });
 
+  test('should not revive a group whose last client disconnects during an update', async () => {
+    const client = await connect('/hot?bundleEntry=EntryPoint.js&platform=ios');
+
+    let finishUpdate = () => {};
+    updateGraphMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        finishUpdate = () =>
+          resolve({
+            revision: {id: 'rev1', graph: mockedGraph},
+            delta: {added: new Map(), modified: new Map(), deleted: new Set()},
+          });
+      }),
+    );
+    jest.useFakeTimers();
+    changeEventSource.emit('change');
+    jest.runAllTimers();
+    jest.useRealTimers();
+
+    hmrServer.onClientDisconnect(client);
+    finishUpdate();
+    await waitForAllChangeHandlers();
+    expect(changeEventSource.listenerCount('change')).toBe(0);
+
+    // A client that connects at the updated revision gets a group that listens.
+    getRevisionByGraphIdMock.mockReturnValueOnce(
+      Promise.resolve({graph: mockedGraph, id: 'rev1'}),
+    );
+    const sendMessage = jest.fn();
+    await connect('/hot?bundleEntry=EntryPoint.js&platform=ios', sendMessage);
+    expect(changeEventSource.listenerCount('change')).toBe(1);
+
+    sendMessage.mockReset();
+    await emitChangeEvent();
+    expect(
+      sendMessage.mock.calls.map(call => JSON.parse(call[0]).type),
+    ).toEqual(['update-start', 'update', 'update-done']);
+  });
+
   test('should send an initial update when a client connects', async () => {
     const sendMessage = jest.fn();
 
@@ -1110,5 +1148,5 @@ describe('HmrServer', () => {
 
 class TransformError extends SyntaxError {
   readonly type: string = 'TransformError';
-  filename: string;
+  filename: string | undefined;
 }

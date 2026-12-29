@@ -422,7 +422,13 @@ export default class HmrServer<TClient extends Client> {
 
       logger?.point('updateGraph_end');
 
-      this._clientGroups.delete(group.revisionId);
+      // Re-key the group only if it is still registered: its last client may
+      // have disconnected during the update, and a new client must not join a
+      // group that no longer listens for changes.
+      if (this._clientGroups.get(group.revisionId) === group) {
+        this._clientGroups.delete(group.revisionId);
+        this._clientGroups.set(revision.id, group);
+      }
       group.revisionId = revision.id;
       for (const client of group.clients) {
         client.revisionIds = client.revisionIds.filter(
@@ -430,7 +436,6 @@ export default class HmrServer<TClient extends Client> {
         );
         client.revisionIds.push(revision.id);
       }
-      this._clientGroups.set(group.revisionId, group);
 
       logger?.point('serialize_start');
 

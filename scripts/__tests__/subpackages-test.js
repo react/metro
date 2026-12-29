@@ -159,10 +159,6 @@ describe.each([...ALL_PACKAGES])('%s', packagePath => {
 
 'use strict';
 
-/*::
-export type * from './${flowFileBaseName}';
-*/
-
 try {
   // A devDependency, so only installed in the monorepo.
   // eslint-disable-next-line import/no-extraneous-dependencies

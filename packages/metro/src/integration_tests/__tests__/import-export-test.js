@@ -12,6 +12,7 @@
 
 const Metro = require('../../..');
 const execBundle = require('../execBundle');
+const MetroConfig = require('metro-config');
 
 jest.setTimeout(30 * 1000);
 
@@ -57,4 +58,70 @@ test('builds a simple bundle', async () => {
 
   await expect(object.asyncImportCJS).resolves.toMatchSnapshot();
   await expect(object.asyncImportESM).resolves.toMatchSnapshot();
+});
+
+test.each([
+  ['development', true],
+  ['production', false],
+])(
+  'runs async imports in a %s bundle with an inlined dependency map',
+  async (_name, dev) => {
+    const baseConfig = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+    });
+    const config = MetroConfig.mergeConfig(baseConfig, {
+      serializer: {unstable_inlineDependencyMap: true},
+      transformer: {unstable_dependencyMapReservedName: '_$$_DEPMAP'},
+    });
+
+    const result = await Metro.runBuild(config, {
+      entry: 'import-export/index.js',
+      dev,
+      minify: !dev,
+    });
+
+    expect(result.code).not.toMatch(/_\$\$_DEPMAP\s*\[/);
+    const object = execBundle(result.code);
+    await expect(object.asyncImportCJS).resolves.toMatchObject({
+      foo: 'export-5: FOO',
+    });
+    await expect(object.asyncImportESM).resolves.toMatchObject({
+      default: 'export-6: DEFAULT',
+      foo: 'export-6: FOO',
+    });
+    expect(object.asyncImportMaybeSyncCJS).toMatchObject({
+      foo: 'export-7: FOO',
+    });
+    expect(object.asyncImportMaybeSyncESM).toMatchObject({
+      default: 'export-8: DEFAULT',
+      foo: 'export-8: FOO',
+    });
+  },
+);
+
+async function build(entry, {liveBindings}) {
+  const config = await Metro.loadConfig({
+    config: require.resolve('../metro.config.js'),
+  });
+  return await Metro.runBuild(config, {
+    entry,
+    customTransformOptions: {unstable_liveBindings: liveBindings},
+  });
+}
+
+test('builds the same bundle with unstable_liveBindings', async () => {
+  const snapshot = await build('import-export/index.js', {liveBindings: false});
+  const live = await build('import-export/index.js', {liveBindings: true});
+  expect(live.code).not.toBe(snapshot.code);
+
+  // The bundles' functions are distinct, so compare them by name.
+  const named = value =>
+    JSON.parse(
+      JSON.stringify(value, (key, item) =>
+        typeof item === 'function' ? `[Function ${item.name}]` : item,
+      ),
+    );
+  expect(named(execBundle(live.code))).toEqual(
+    named(execBundle(snapshot.code)),
+  );
 });

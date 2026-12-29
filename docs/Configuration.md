@@ -646,7 +646,7 @@ type ExtraTransformOptions = {
 - **`transform`**: Advanced transformer options.
   - **`experimentalImportSupport`**: Whether to transform ES module `import`/`export` statements with Metro's own import/export plugin.
   - **`inlineRequires`**: A boolean enables or disables inline requires in this bundle. An object enables them in all modules except those whose absolute paths are keys of `inlineRequires.blockList`. Inline requires replace a top-level `require` assigned to a variable with the `require` call at each use, e.g. `const Foo = require('foo'); f(Foo);` becomes `f(require('foo'));`. This also applies to a property access (`const Bar = require('foo').bar`) and to destructuring (`const {Baz, qux: Qux} = require('foo')`), but not to destructuring with defaults, rest elements, nesting or computed keys.
-  - **`nonInlinedRequires`**: Unresolved module specifiers (e.g. `react`, `react-native`) to never inline, even when inline requires are enabled. Defaults to `['React', 'react', 'react/jsx-dev-runtime', 'react/jsx-runtime', 'react-compiler-runtime', 'react-native']`.
+  - **`nonInlinedRequires`**: Unresolved module specifiers (e.g. `react`, `react-native`) to never inline, even when inline requires are enabled. Defaults to `['React', 'react', 'react/compiler-runtime', 'react/jsx-dev-runtime', 'react/jsx-runtime', 'react-compiler-runtime', 'react-native']`.
 
 #### `minifierPath`
 
@@ -696,6 +696,14 @@ Type: `boolean`
 
 Enables `require.context()`, which imports all the files in a directory that match a pattern. Defaults to `false`.
 
+#### `unstable_moduleIRAnalyzers` <div class="label experimental">Experimental</div>
+
+Type: `{[name: string]: string}`
+
+Modules (paths or package names) that analyze each JS module after it is wrapped in its `__d()` call, keyed by name. Each exports `analyze(file)`, where `file` is `{ast, dependencies, sourceCode, globalPrefix}`: the wrapped AST, the module's dependencies, its original source and the `globalPrefix`. `analyze` returns JSON-serializable data, which Metro stores under its name in the module output's `data.unstable_moduleIRAnalysis` and caches with the transform result.
+
+An analyzer runs in the transform worker on the AST the worker already has, so it doesn't parse the output again. It must not change the AST, and its result must depend only on `file`. Each analyzer file's contents are part of the transform cache key, but the files it imports are not: change [`cacheVersion`](#cacheversion) when they change. Analyzers don't run on scripts, JSON files or assets, or when module wrapping is disabled. Defaults to none.
+
 #### `unstable_shareTransformResults` <div class="label experimental">Experimental</div>
 
 Type: `boolean`
@@ -732,7 +740,7 @@ Defaults to `false`. When `true`, Metro can remove unused ES module exports and 
 
 See [Tree Shaking](./TreeShaking.md) for examples of what Metro can remove and how to declare side effects.
 
-This option applies to complete production bundles built through `Server.build()` (including `metro build`). It does not apply to development, lazy or shallow bundles, RAM bundles, unwrapped modules, or static Hermes optimized module factories. Metro's default worker supports tree shaking. A custom worker must support both the deferred ES module transform and `finalizeModule`; workers without `finalizeModule` keep the normal single-pass transform.
+This option applies to complete production bundles built through `Server.build()` (including `metro build`). It does not apply to development, lazy or shallow bundles, RAM bundles, unwrapped modules, static Hermes optimized module factories, or builds with `unstable_moduleIRAnalyzers`. Metro's default worker supports tree shaking. A custom worker must support both the deferred ES module transform and `finalizeModule`; workers without `finalizeModule` keep the normal single-pass transform.
 
 Calling the lower-level graph APIs directly does not opt into tree shaking. See [Building a bundle from a graph](./TreeShaking.md#building-a-bundle-from-a-graph).
 
@@ -826,7 +834,7 @@ Discards modules for which it returns `false` from the output. Defaults to keepi
 
 Type: `(module: {path: string, ...}) => boolean`
 
-Determines which modules go in the source map's [`x_google_ignoreList`](https://developer.chrome.com/articles/x-google-ignore-list/), for ["Just My Code"](https://developer.chrome.com/blog/devtools-modern-web-debugging/#just-my-code) debugging in Chrome DevTools and compatible debuggers. Metro also adds bundler-generated modules to the list.
+Determines which modules go in the source map's [`ignoreList`](./SourceMapFormat.md#ignorelist), for ["Just My Code"](https://developer.chrome.com/blog/devtools-modern-web-debugging/#just-my-code) debugging in Chrome DevTools and compatible debuggers. Metro also adds bundler-generated modules to the list.
 
 Defaults to `true` for modules with a `node_modules` path component. React Native's default also returns `true` for its own internal modules.
 

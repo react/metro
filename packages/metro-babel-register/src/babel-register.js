@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  *
  * @format
+ * @check-jsdoc
  * @flow
  * @oncall react_native
  */
@@ -13,19 +14,16 @@
 
 'use strict';
 
-/*::
-import type {BabelCoreOptions} from '@babel/core';
-*/
-
 const escapeRegExp = require('escape-string-regexp');
 const fs = require('node:fs');
 const path = require('node:path');
 
-let _only /*: ReadonlyArray<RegExp | string> */ = [];
+/** @type {ReadonlyArray<RegExp | string>} */
+let _only = [];
 
 function register(
-  onlyList /*: ReadonlyArray<RegExp | string> */,
-  opts /*: ?Readonly<{earlyPlugins?: BabelCoreOptions['plugins']}> */ = {},
+  /** @type {ReadonlyArray<RegExp | string>} */ onlyList,
+  /** @type {Readonly<{earlyPlugins?: import('@babel/core').BabelCoreOptions['plugins']}> | null | undefined} */ opts = {},
 ) {
   // NB: `require('@babel/register')` registers Babel as a side-effect, and
   // also returns a register function that overrides the first registration
@@ -57,13 +55,8 @@ function register(
   require('@babel/register')(registerConfig);
 }
 
-function config(
-  onlyList /*: ReadonlyArray<RegExp | string> */,
-  options /*: ?Readonly<{
-    lazy?: boolean,
-    earlyPlugins?: BabelCoreOptions['plugins'],
-  }> */,
-) /*: BabelCoreOptions */ {
+/** @type {(onlyList: ReadonlyArray<RegExp | string>, options: Readonly<{lazy?: boolean, earlyPlugins?: import('@babel/core').BabelCoreOptions['plugins']}> | null | undefined) => import('@babel/core').BabelCoreOptions} */
+function config(onlyList, options) {
   _only = _only.concat(onlyList);
   return {
     babelrc: false,
@@ -122,11 +115,10 @@ function config(
  * We use absolute paths for matching only the top-level folders reliably. For
  * example, we would not want to match some deeply nested folder that happens to
  * have the same name as one of `BABEL_ENABLED_PATHS`.
+ *
+ * @type {(basePath: string, dirPaths: ReadonlyArray<RegExp | string>) => ReadonlyArray<RegExp>}
  */
-function buildRegExps(
-  basePath /*: string */,
-  dirPaths /*: ReadonlyArray<RegExp | string> */,
-) /*: ReadonlyArray<RegExp> */ {
+function buildRegExps(basePath, dirPaths) {
   return dirPaths.map(folderPath =>
     // Babel cares about Windows/Unix paths since v7b44
     // https://github.com/babel/babel/issues/8184

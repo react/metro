@@ -293,6 +293,15 @@ describe('FileMap.addRoot', () => {
     ]);
   });
 
+  test('does not crawl a root within a filesystem root', async () => {
+    const filesystemRoot = path.parse(ROOT_DIR).root;
+    fileMap = createFileMap({roots: [filesystemRoot]});
+    await fileMap.build();
+    await fileMap.addRoot(EXTERNAL_DIR);
+    expect(mockNodeCrawler).toHaveBeenCalledTimes(1);
+    expect(rootPaths(fileMap)).toEqual([filesystemRoot, EXTERNAL_DIR]);
+  });
+
   test('crawls only what is new when a root contains existing roots', async () => {
     const {fileSystem} = await fileMap.build();
     mockFiles.set(path.join(ROOT_DIR, 'other.js'), 1);
@@ -320,6 +329,20 @@ describe('FileMap.addRoot', () => {
     // A later attempt may succeed.
     await fileMap.addRoot(EXTERNAL_DIR);
     expect(rootPaths(fileMap)).toEqual([SRC_DIR, EXTERNAL_DIR]);
+  });
+
+  test('a root whose change listener throws is unmapped again', async () => {
+    const {fileSystem} = await fileMap.build();
+    fileMap.on('change', () => {
+      throw new Error('listener failed');
+    });
+    await expect(fileMap.addRoot(EXTERNAL_DIR)).rejects.toThrow(
+      'listener failed',
+    );
+    expect(rootPaths(fileMap)).toEqual([SRC_DIR]);
+    expect(fileSystem.isMapped(path.relative(ROOT_DIR, EXTERNAL_FILE))).toBe(
+      false,
+    );
   });
 
   test('waits for build() to finish when called during it', async () => {

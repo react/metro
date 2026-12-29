@@ -176,4 +176,21 @@ describe('HttpGetStore', () => {
       );
     });
   });
+
+  test('treats a connection lost mid-response as a miss', async () => {
+    const store = new HttpGetStore({endpoint: 'http://example.com'});
+    const promise = store.get(Buffer.from('key'));
+    const [, callback] = jest.requireMock('node:http').request.mock.calls[0];
+
+    const res = Object.assign(new PassThrough(), {statusCode: 200});
+    callback(res);
+    const err = new Error('aborted');
+    err.code = 'ECONNRESET';
+    res.emit('error', err);
+
+    expect(await promise).toBe(null);
+    expect(warningMessages).toEqual([
+      'Could not connect to the HTTP cache. Original error: aborted',
+    ]);
+  });
 });

@@ -42,6 +42,7 @@ const SUB_PREFIX = 'metro-file-map';
  * Watches `dir`.
  */
 export default class WatchmanWatcher extends AbstractWatcher {
+  // $FlowFixMe[uninitialized-property] See https://fburl.com/flow-strict-property-init
   #client: Client;
   #closed: boolean = false;
   readonly subscriptionName: string;

@@ -19,8 +19,9 @@ type SourceNameNormalizer = (
 ) => string;
 
 /**
-  * Consumes the `x_google_ignoreList` metadata field from a source map and
-  * exposes various queries on it.
+  * Consumes the `ignoreList` field from a source map, or its older name
+  * `x_google_ignoreList` if `ignoreList` is absent, and exposes various queries
+  * on it.
   *
   * By default, source names are normalized using the same logic that the
   * `source-map@0.5.6` package uses internally. This is crucial for keeping the
@@ -61,8 +62,8 @@ export default class GoogleIgnoreListConsumer {
    * Returns this map's ignore list as a new array with indices based on
    * `sources`.
    *
-   * This array can be used as the `x_google_ignoreList` field of a map whose
-   * `sources` field is the array that was passed into this method.
+   * This array can be used as the `ignoreList` or `x_google_ignoreList` field of
+   * a map whose `sources` field is the array that was passed into this method.
    */
   toArray(sources: ReadonlyArray<?string>): Array<number> {
     const ignoredSourceSet = this._getIgnoredSourceSet();
@@ -95,14 +96,13 @@ export default class GoogleIgnoreListConsumer {
    *
    * NOTE: If any sources are repeated in the map, we consider a source to be
    * ignored as long as a source with the same normalized name is listed in AT
-   * LEAST one `x_google_ignoreList` array. Technically, this means we lose
+   * LEAST one ignore list. Technically, this means we lose
    * the granularity afforded by index maps and by the ability to repeat source
    * names within a single `sources` array.
    *
    * Chrome's handling of duplicates is different: only the first occurrence of
    * a given source is considered when determining if a source is ignored. It's
-   * unclear whether this is intentional. Absent a formal spec for
-   * `x_google_ignoreList`, we will diverge from Chrome for now.
+   * unclear whether this is intentional, so we diverge from Chrome for now.
    *
    * See: https://github.com/ChromeDevTools/devtools-frontend/blob/7afc9157b8d05de06e273284119e9c55a4eadb72/front_end/core/sdk/SourceMap.ts#L425-L429
    */
@@ -119,15 +119,14 @@ export default class GoogleIgnoreListConsumer {
       return;
     }
 
-    if ('x_google_ignoreList' in map) {
-      const basicMap: BasicSourceMap = map;
-      (basicMap.x_google_ignoreList || []).forEach(sourceIndex => {
-        let source = basicMap.sources[sourceIndex];
-        if (source != null) {
-          source = this._normalizeSource(source, basicMap);
-          ignoredSourceSet.add(source);
-        }
-      });
-    }
+    const basicMap: BasicSourceMap = map;
+    const ignoreList = basicMap.ignoreList ?? basicMap.x_google_ignoreList;
+    ignoreList?.forEach(sourceIndex => {
+      let source = basicMap.sources[sourceIndex];
+      if (source != null) {
+        source = this._normalizeSource(source, basicMap);
+        ignoredSourceSet.add(source);
+      }
+    });
   }
 }

@@ -62,7 +62,6 @@ type ModuleDefinition = {
   hasError: boolean,
   hot?: HotModuleReloadingData,
   importedAll: any,
-  earlyNamespace?: Exports,
   importedDefault: any,
   isInitialized: boolean,
   path?: string,
@@ -248,6 +247,17 @@ function shouldPrintRequireCycle(modules: ReadonlyArray<?string>): boolean {
   return modules.every(module => !isIgnored(module));
 }
 
+// True while the module's factory is running, when its exports may be incomplete
+// and must not be cached. In production, `factory` is cleared once it has run.
+function isLoading(id: number, module: ModuleDefinition): boolean {
+  if (__DEV__) {
+    return initializingModuleIds.includes(id);
+  }
+  // Loose equality (`!= null`) is slower in Hermes.
+  // eslint-disable-next-line lint/strictly-null
+  return module.factory !== undefined && module.isInitialized;
+}
+
 function metroImportDefault(
   moduleId: ModuleID | VerboseModuleNameForDev,
 ): any | Exports {
@@ -276,7 +286,10 @@ function metroImportDefault(
   const initializedModule: ModuleDefinition = modules.get(
     moduleIdReallyIsNumber,
   );
-  return (initializedModule.importedDefault = importedDefault);
+  if (!isLoading(moduleIdReallyIsNumber, initializedModule)) {
+    initializedModule.importedDefault = importedDefault;
+  }
+  return importedDefault;
 }
 metroRequire.importDefault = metroImportDefault;
 
@@ -293,11 +306,20 @@ function metroImportAll(
 
   const maybeInitializedModule = modules.get(moduleIdReallyIsNumber);
 
-  if (maybeInitializedModule && maybeInitializedModule.importedAll !== EMPTY) {
-    return (
-      maybeInitializedModule.earlyNamespace ??
-      maybeInitializedModule.importedAll
-    );
+  if (maybeInitializedModule) {
+    if (maybeInitializedModule.importedAll !== EMPTY) {
+      return maybeInitializedModule.importedAll;
+    }
+  } else if (
+    moduleId != null &&
+    !global.nativeRequire &&
+    !moduleDefinersBySegmentID[
+      definingSegmentByModuleID.get(moduleIdReallyIsNumber) ?? 0
+    ]
+  ) {
+    // Nothing can define this module, so throw to the caller, which may be able
+    // to load it and retry, rather than report a fatal error.
+    throw unknownModuleError(moduleIdReallyIsNumber);
   }
 
   const exports: Exports = metroRequire(moduleIdReallyIsNumber);
@@ -324,55 +346,11 @@ function metroImportAll(
   const initializedModule: ModuleDefinition = modules.get(
     moduleIdReallyIsNumber,
   );
-  initializedModule.importedAll = importedAll;
-  return initializedModule.earlyNamespace ?? importedAll;
+  if (!isLoading(moduleIdReallyIsNumber, initializedModule)) {
+    initializedModule.importedAll = importedAll;
+  }
+  return importedAll;
 }
-// A hoisted function may see a namespace before its dependency's turn to
-// execute. Keep the same namespace object, but don't start the factory early.
-metroImportAll.early = function (id: ModuleID): Exports {
-  const module = modules.get(id);
-  if (module == null || module.isInitialized) {
-    return metroImportAll(id);
-  }
-  if (module.earlyNamespace == null) {
-    function resolve(): Exports {
-      if (!module.isInitialized) {
-        return module.publicModule.exports;
-      }
-      if (module.importedAll === EMPTY) {
-        metroImportAll(id);
-      }
-      return module.importedAll;
-    }
-    module.earlyNamespace = new Proxy(
-      {},
-      {
-        get(_target, key) {
-          if (!module.isInitialized) {
-            throw new ReferenceError(
-              'Cannot access export before initialization',
-            );
-          }
-          return resolve()[key];
-        },
-        ownKeys() {
-          return Reflect.ownKeys(resolve());
-        },
-        getOwnPropertyDescriptor(_target, key) {
-          const descriptor = Object.getOwnPropertyDescriptor(resolve(), key);
-          if (descriptor != null) {
-            descriptor.configurable = true;
-          }
-          return descriptor;
-        },
-        has(_target, key) {
-          return key in resolve();
-        },
-      },
-    );
-  }
-  return module.earlyNamespace;
-};
 metroRequire.importAll = metroImportAll;
 
 // The `require.context()` syntax is never executed in the runtime because it is converted
@@ -553,12 +531,13 @@ function loadModuleImplementation(
       metroImportAll,
       moduleObject,
       moduleObject.exports,
-      dependencyMap,
+      // Omitted when inlined, but `import()` still reads `paths` from it.
+      dependencyMap ?? EMPTY,
     );
 
     // avoid removing factory in DEV mode as it breaks HMR
     if (!__DEV__) {
-      // $FlowFixMe[incompatible-type]: This is only sound because we never access `factory` again
+      // $FlowFixMe[incompatible-type]: This is only sound because we never call `factory` again
       module.factory = undefined;
       module.dependencyMap = undefined;
     }
@@ -966,7 +945,6 @@ if (__DEV__) {
     mod.hasError = false;
     mod.error = undefined;
     mod.importedAll = EMPTY;
-    mod.earlyNamespace = undefined;
     mod.importedDefault = EMPTY;
     mod.isInitialized = false;
     const prevExports = mod.publicModule.exports;

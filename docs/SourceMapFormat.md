@@ -3,7 +3,7 @@ id: source-map-format
 title: Source Map Format
 ---
 
-Metro produces standard [source maps](https://tc39.es/ecma426/#sec-source-map-format) along with its JavaScript bundle output. In addition to the standard information, Metro encodes extra information in [vendor-specific fields](https://tc39.es/ecma426/#sec-extensions) within the source map. This page specifies these fields.
+Metro produces standard [source maps](https://tc39.es/ecma426/#sec-source-map-format) along with its JavaScript bundle output. In addition to the standard information, Metro encodes extra information in [vendor-specific fields](https://tc39.es/ecma426/#sec-extensions) within the source map. This page specifies these fields, and describes how Metro uses the standard `ignoreList` field.
 
 It's for authors of tools that read, generate or transform Metro's source maps, such as debuggers, symbolication services or bundle post-processors. App developers can skip it: their tools consume these fields.
 
@@ -143,15 +143,18 @@ decoded.push({column, name: names[nameIndex] /* 'b' */, line});
 */
 ```
 
-## `x_google_ignoreList`
+## `ignoreList`
 
-Metro's source maps include the [`x_google_ignoreList`](https://developer.chrome.com/articles/x-google-ignore-list/) field by default, listing sources that debuggers should treat as third-party code, e.g. by hiding them from stack traces and skipping them when stepping. Use the [`serializer.isThirdPartyModule`](./Configuration.md#isthirdpartymodule) option to control which modules are ignore-listed.
+Metro's source maps include the standard [`ignoreList`](https://tc39.es/ecma426/#sec-source-map-format) field by default, listing sources that debuggers should treat as third-party code, e.g. by hiding them from stack traces and skipping them when stepping. Use the [`serializer.isThirdPartyModule`](./Configuration.md#isthirdpartymodule) option to control which modules are ignore-listed.
 
 The field lists indices into `sources`. By default, files under `node_modules` are ignore-listed:
 
 ```json
 {
   "sources": ["index.js", "node_modules/react/index.js"],
+  "ignoreList": [1],
   "x_google_ignoreList": [1]
 }
 ```
+
+For compatibility with tools that don't support `ignoreList`, Metro also emits the same list under its older, deprecated name, [`x_google_ignoreList`](https://developer.chrome.com/articles/x-google-ignore-list/). When reading a source map, Metro uses `x_google_ignoreList` only if `ignoreList` is missing.

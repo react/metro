@@ -9,6 +9,7 @@
  * @oncall react_native
  */
 
+import type {TransformResultWithSource} from '../DeltaBundler/types';
 import type {ConfigT} from 'metro-config';
 
 import Bundler from '../Bundler';
@@ -55,7 +56,17 @@ describe('Bundler', () => {
       // $FlowFixMe[incompatible-type] Transform options are unused before initialization fails
       (bundler: Bundler) => bundler.transformFile('/entry.js', {}),
     ],
-  ])(
+  ] as Array<
+    Readonly<
+      [
+        string,
+        (
+          | ((bundler: Bundler) => Promise<void>)
+          | ((bundler: Bundler) => Promise<TransformResultWithSource<>>)
+        ),
+      ],
+    >,
+  >)(
     'propagates Transformer initialization errors from %s',
     async (_method, invoke) => {
       const error = new Error('Transformer initialization failed');
