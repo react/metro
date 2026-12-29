@@ -542,6 +542,29 @@ describe('computeReexportDemand', () => {
     expect(result.eliminable).toEqual(new Set([bPath]));
   });
 
+  test('reports no demand when only explicit exports are used', () => {
+    const graph = makeGraph({
+      entryPoints: [],
+      modules: [
+        [
+          '/barrel.js',
+          makeModule('/barrel.js', {
+            deps: [['a', makeResolvedReexportAllDependency('./a', '/a.js')]],
+            directExportNames: ['foo'],
+            exports: [{source: './a', type: 'reExportAll'}],
+          }),
+        ],
+        ['/a.js', makeModule('/a.js', {directExportNames: ['bar']})],
+      ],
+    });
+    expect(
+      computeReexportDemand(
+        graph,
+        new Map([['/barrel.js', usedNamed(['foo', 'default'])]]),
+      ),
+    ).toEqual(new Map([['/barrel.js', {}]]));
+  });
+
   test('skips demand when export-star attribution is ambiguous', () => {
     const barrelPath = '/barrel.js';
     const aPath = '/a.js';

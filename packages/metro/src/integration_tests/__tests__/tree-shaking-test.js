@@ -829,6 +829,32 @@ const cases = [
     removed: ['DEAD_S'],
   },
   {
+    name: 'still evaluates stars that provide no used names',
+    files: {
+      'index.js': `import './setup.js'; import {x} from './b.js'; export const result=[x, globalThis.ev];`,
+      'setup.js': `globalThis.ev=[];`,
+      'b.js': `export * from './first.js'; export {x} from './x.js'; export * from './last.js'; export * from './cjs.js';`,
+      'first.js': `globalThis.ev.push('first'); export const a='DEAD_A';`,
+      'x.js': `globalThis.ev.push('x'); export const x=1;`,
+      'last.js': `globalThis.ev.push('last'); export const c='DEAD_C';`,
+      'cjs.js': `globalThis.ev.push('cjs'); exports.d=1;`,
+    },
+    expected: [1, ['first', 'x', 'last', 'cjs']],
+    removed: ['DEAD_A', 'DEAD_C'],
+  },
+  {
+    name: 'evaluates a narrowed star in the same order',
+    files: {
+      'index.js': `import './setup.js'; import {x, a} from './b.js'; export const result=[x, a, globalThis.ev];`,
+      'setup.js': `globalThis.ev=[];`,
+      'b.js': `export {x} from './x.js'; export * from './last.js'; globalThis.ev.push('body');`,
+      'x.js': `globalThis.ev.push('x'); export const x=1;`,
+      'last.js': `globalThis.ev.push('last'); export const a=2; export const c='DEAD_C';`,
+    },
+    expected: [1, 2, ['x', 'last', 'body']],
+    removed: ['DEAD_C'],
+  },
+  {
     name: 'explicit after star',
     files: {
       'index.js': `import * as ns from './b.js'; export const result=[ns.x, ns.y];`,

@@ -365,7 +365,7 @@ export default class Server {
             filename: module.path,
             ...(isVlqMap(outputData.map) ? {sourceMap: outputData.map} : null),
             eliminatedReexportSources,
-            reexportDemandBySource: reexportDemand.get(module.path) ?? {},
+            reexportDemandBySource: reexportDemand.get(module.path) ?? null,
             dependencyMapName:
               moduleSyntax.dependencyMapName ??
               this._config.transformer.unstable_dependencyMapReservedName ??

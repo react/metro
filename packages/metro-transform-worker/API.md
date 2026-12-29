@@ -5,20 +5,30 @@
 ```ts
 
 import type {File as File_2} from '@babel/types';
+import type {PluginEntry} from '@babel/core';
 
 export type CustomTransformOptions = {
   [key: string]: unknown;
 };
 
+export type ESModuleFile = Readonly<{
+  ast: File_2;
+  code: string;
+  filename: string;
+  functionMap: FBSourceFunctionMap | null;
+  type: JSFileType;
+  unstable_importDeclarationLocs?: null | undefined | ReadonlySet<string>;
+}>;
+
 export type FinalizedOutput = {code: string; map: VlqMap; lineCount: number};
 
-export function finalizeModule(code: string, moduleSyntax: ModuleSyntaxMeta, options: FinalizeOptions): Promise<FinalizedOutput>;
+export function finalizeModule(code: string, moduleSyntax: ModuleSyntaxMeta, options: FinalizeOptions, plugins?: FinalizePlugins): Promise<FinalizedOutput>;
 
 export type FinalizeOptions = Readonly<{
   usedExports: UsedExports;
   filename: string;
   sourceMap?: VlqMap | undefined;
-  reexportDemandBySource: {[sourceLiteral: string]: ReadonlyArray<string>};
+  reexportDemandBySource: null | undefined | {[sourceLiteral: string]: ReadonlyArray<string>};
   dependencyMapName: string;
   esmDependencyIndices?: Readonly<{[source: string]: number}> | undefined;
   liveBindings?: boolean | undefined;
@@ -30,6 +40,10 @@ export type FinalizeOptions = Readonly<{
   dev: boolean;
   eliminatedReexportSources: {[sourceLiteral: string]: true};
   parserPlugins: ReadonlyArray<string | [string, unknown]>;
+}>;
+
+export type FinalizePlugins = Readonly<{
+  unstable_importExportPlugin?: PluginEntry | undefined;
 }>;
 
 export const getCacheKey: (config: JsTransformerConfig, opts?: Readonly<{projectRoot: string}>) => string;
@@ -133,6 +147,8 @@ export const transform: (config: JsTransformerConfig, projectRoot: string, proje
 export type transform = typeof transform;
 
 export type Type = 'script' | 'module' | 'asset';
+
+export function unstable_transformESModule(file: ESModuleFile, config: JsTransformerConfig, options: JsTransformOptions): null | undefined | TransformResponse;
 
 export type UsedExports = {type: 'all'} | {type: 'named'; names: ReadonlyArray<string>} | {type: 'none'};
 

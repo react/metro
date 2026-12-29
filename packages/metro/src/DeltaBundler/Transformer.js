@@ -448,7 +448,7 @@ export default class Transformer {
         ? transformResultKey
         : crypto.createHash('sha1').update(code).digest('hex');
     const cacheKey = stableHash([
-      'finalize-module-v4',
+      'finalize-module-v5',
       effectiveTransformResultKey,
       transformResultKey === '' ? [moduleSyntax, options.sourceMap] : null,
       options.filename,

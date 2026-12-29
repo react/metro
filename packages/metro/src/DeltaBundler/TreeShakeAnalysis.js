@@ -23,6 +23,8 @@ export type UsedExports =
   {type: 'all'} | {type: 'named', names: Set<string>} | {type: 'none'};
 
 export type UsedExportsMap = Map<string, UsedExports>;
+// The names used through each `export *` source. Unused sources are omitted, and
+// modules are omitted if a name can't be attributed to a single source.
 export type ReexportDemandMap = Map<
   string,
   {[sourceLiteral: string]: ReadonlyArray<string>},
@@ -134,7 +136,7 @@ export function computeReexportDemand(
     }
 
     const demand = getStarDemand(graph, module, moduleUsed.names, providers);
-    if (demand != null && demand.size > 0) {
+    if (demand != null) {
       demandByModule.set(
         modulePath,
         Object.fromEntries(
