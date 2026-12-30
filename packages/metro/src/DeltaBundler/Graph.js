@@ -686,6 +686,17 @@ export class Graph<T = MixedOutput> {
   }
 
   /**
+   * The paths of the `require.context` modules in the graph.
+   */
+  *getContextModulePaths(): Iterable<string> {
+    for (const [absolutePath, virtualSource] of this.#virtualSources) {
+      if (virtualSource.type === 'requireContext') {
+        yield absolutePath;
+      }
+    }
+  }
+
+  /**
    * Gets the list of modules affected by the deletion of a given file. The
    * caller is expected to mark these modules as modified in the next call to
    * traverseDependencies. Note that the list may contain duplicates.
