@@ -73,8 +73,7 @@ export function getObservedChanges(
   for (const [canonicalPath, {isSymlink}] of changes.modifiedFiles) {
     modified.add(canonicalPath);
     if (isSymlink) {
-      // A symlink is reported as modified when it replaces a file or changes
-      // target, and a lookup of its path may then find something else.
+      // A retargeted symlink may now resolve to a different entry.
       addedOrRemoved.add(canonicalPath);
     }
   }

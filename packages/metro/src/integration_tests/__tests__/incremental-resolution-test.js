@@ -34,7 +34,7 @@ const transformOptions = {
   unstable_transformProfile: 'default',
 } as const;
 
-describe('watch mode with unstable_incrementalResolution', () => {
+describe('incremental resolution in watch mode', () => {
   let tmpDir: string;
   let projectRoot: string;
   let bundler: IncrementalBundler;
@@ -54,6 +54,7 @@ describe('watch mode with unstable_incrementalResolution', () => {
       resolveRequest?: CustomResolver,
       unstable_allowVirtualModules?: boolean,
       unstable_enablePackageExports?: boolean,
+      unstable_incrementalResolution?: boolean,
     }> = {},
     {lazy = false}: Readonly<{lazy?: boolean}> = {},
   ) {
@@ -67,7 +68,7 @@ describe('watch mode with unstable_incrementalResolution', () => {
       projectRoot,
       fileMapCacheDirectory: tmpDir,
       watchFolders: [projectRoot],
-      resolver: {...resolverConfig, unstable_incrementalResolution: true},
+      resolver: {unstable_incrementalResolution: true, ...resolverConfig},
       serializer: {getPolyfills: (): ReadonlyArray<string> => []},
     });
     bundler = new IncrementalBundler(config, {watch: true});
@@ -149,6 +150,32 @@ describe('watch mode with unstable_incrementalResolution', () => {
     expect(modulePaths(delta.deleted)).toEqual(['foo.js']);
     expect(modulePaths(delta.modified.keys())).toEqual(['index.js']);
   });
+
+  test.each([false, true])(
+    'an unchanged importer follows a symlink replaced by a file and back (incremental resolution: %s)',
+    async unstable_incrementalResolution => {
+      const link = path.join(projectRoot, 'Button.js');
+      const replacement = path.join(projectRoot, 'replacement.tmp');
+      write('Target.js', 'module.exports = 1;');
+      fs.symlinkSync('Target.js', link);
+      await build({'index.js': "require('./Button');"}, 'index.js', {
+        unstable_incrementalResolution,
+      });
+      const toFile = await update(['Button.js'], () => {
+        fs.writeFileSync(replacement, 'module.exports = 2;');
+        fs.renameSync(replacement, link);
+      });
+      expect(modulePaths(toFile.added.keys())).toEqual(['Button.js']);
+      expect(modulePaths(toFile.deleted)).toEqual(['Target.js']);
+
+      const toLink = await update(['Button.js'], () => {
+        fs.symlinkSync('Target.js', replacement);
+        fs.renameSync(replacement, link);
+      });
+      expect(modulePaths(toLink.added.keys())).toEqual(['Target.js']);
+      expect(modulePaths(toLink.deleted)).toEqual(['Button.js']);
+    },
+  );
 
   test('a missing optional dependency appears', async () => {
     await build(

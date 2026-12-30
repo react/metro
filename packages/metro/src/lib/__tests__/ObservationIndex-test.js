@@ -151,7 +151,7 @@ describe('getObservedChanges', () => {
     [{addedFiles: [file(inParent)]}, [inParent], ['..']],
     // A modified file doesn't
     [{modifiedFiles: [file(inDir)]}, [], [inDir]],
-    // A symlink is reported as modified when it replaces a file
+    // A retargeted symlink can also invalidate a lookup of the path
     [{modifiedFiles: [file(inDir, true)]}, [inDir], [inDir]],
   ])('changes %j add or remove %j and modify %j', (given, added, modified) => {
     expect(getObservedChanges(changeEvent(given), null)).toEqual(

@@ -16,17 +16,18 @@ import type {
   ReadonlyFileSystemChanges,
 } from '../flow-types';
 
+import {isRegularFile} from './TreeFS';
+
 export class FileSystemChangeAggregator implements FileSystemListener {
   // Mutually exclusive with removedDirectories
   readonly #addedDirectories: Set<CanonicalPath> = new Set();
   // Mutually exclusive with addedDirectories
   readonly #removedDirectories: Set<CanonicalPath> = new Set();
 
-  // Mutually exclusive with modified and removed files
+  // Mutually exclusive per (path, kind). A replacement has both a removal
+  // and an addition at the same path, one regular file and one symlink.
   readonly #addedFiles: Map<CanonicalPath, FileMetadata> = new Map();
-  // Mutually exclusive with added and removed files
   readonly #modifiedFiles: Map<CanonicalPath, FileMetadata> = new Map();
-  // Mutually exclusive with added and modified files
   readonly #removedFiles: Map<CanonicalPath, FileMetadata> = new Map();
 
   // Removed files must be paired with the file's metadata the last time it was
@@ -54,11 +55,11 @@ export class FileSystemChangeAggregator implements FileSystemListener {
   }
 
   fileAdded(canonicalPath: CanonicalPath, data: FileMetadata): void {
-    if (this.#removedFiles.delete(canonicalPath)) {
-      // File was removed then re-added in the same batch - treat as modification
+    const removed = this.#removedFiles.get(canonicalPath);
+    if (removed != null && isRegularFile(removed) === isRegularFile(data)) {
+      this.#removedFiles.delete(canonicalPath);
       this.#modifiedFiles.set(canonicalPath, data);
     } else {
-      // New file
       this.#addedFiles.set(canonicalPath, data);
     }
   }
