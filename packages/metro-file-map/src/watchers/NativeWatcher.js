@@ -49,7 +49,7 @@ const RECRAWL_EVENT = 'recrawl';
  */
 export default class NativeWatcher extends AbstractWatcher {
   #fsWatcher: ?FSWatcher;
-  // The real path that #fsWatcher watches.
+  // The real path that #fsWatcher watches, or null if it has failed.
   #watchedPath: ?string;
 
   /**
@@ -105,7 +105,7 @@ export default class NativeWatcher extends AbstractWatcher {
   }
 
   #watch(): void {
-    this.#fsWatcher = watch(
+    const fsWatcher = watch(
       getWatchRoot(this.root),
       {
         // Don't hold the process open if we forget to close()
@@ -117,28 +117,40 @@ export default class NativeWatcher extends AbstractWatcher {
       (event, relativePath) => {
         // Start handling immediately so that stats are gathered concurrently
         // and as close as possible to the event, but emit in arrival order.
-        const settled = this.#handleEvent(event, relativePath).then(
-          change => ({change, error: null}),
-          (error: Error) => ({change: null, error}),
-        );
-        const emitted = this.#emitQueue.then(() =>
-          settled.then(({change, error}) => {
-            if (error != null) {
-              throw error;
-            }
-            if (change != null) {
-              this.emitFileEvent(change);
-            }
-          }),
-        );
-        // Report failures outside the queue, so that a throwing emitError
-        // (e.g. with no error listener) can't suppress later events.
-        this.#emitQueue = emitted.catch(() => {});
-        emitted.catch(error => {
-          this.emitError(error);
+        const handled = this.#handleEvent(event, relativePath);
+        void this.#enqueue(async () => {
+          const change = await handled;
+          if (change != null) {
+            this.emitFileEvent(change);
+          }
         });
       },
     );
+    // On macOS, this is FSEventStreamStart failing (EMFILE, reported to every
+    // handle) or ENOMEM, either of which can pass. Node has closed the handle,
+    // so report the root lost, to have it watched again and recrawled.
+    fsWatcher.on('error', error => {
+      this.#watchedPath = null;
+      void this.recover('', error, () => this.emitRootLost(), {
+        watchFailed: true,
+      });
+    });
+    this.#fsWatcher = fsWatcher;
+  }
+
+  /**
+   * Emit something after any events already being handled. Resolves once it has
+   * been, or has failed.
+   */
+  #enqueue(emit: () => Promise<void> | void): Promise<void> {
+    const emitted = this.#emitQueue.then(emit);
+    // Report failures outside the queue, so that a throwing emitError
+    // (e.g. with no error listener) can't suppress later events.
+    this.#emitQueue = emitted.catch(() => {});
+    emitted.catch(error => {
+      this.emitError(error);
+    });
+    return this.#emitQueue;
   }
 
   /**
@@ -224,11 +236,31 @@ export default class NativeWatcher extends AbstractWatcher {
         },
       };
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        throw error;
+      // Gone, a directory above it was replaced by a file, or it's in a
+      // directory we may not read, which the crawler skips too.
+      if (
+        error?.code === 'ENOENT' ||
+        error?.code === 'ENOTDIR' ||
+        error?.code === 'EACCES'
+      ) {
+        return {event: DELETE_EVENT, relativePath};
       }
-
-      return {event: DELETE_EVENT, relativePath};
+      // What's at this path is unknown, so have its directory recrawled.
+      const parent = path.dirname(relativePath);
+      const parentPath = parent === '.' ? '' : parent;
+      void this.recover(
+        parentPath,
+        error,
+        () =>
+          this.#enqueue(() =>
+            this.emitFileEvent({
+              event: RECRAWL_EVENT,
+              relativePath: parentPath,
+            }),
+          ),
+        {watchFailed: false},
+      );
+      return null;
     }
   }
 }
