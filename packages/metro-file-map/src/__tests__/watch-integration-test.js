@@ -250,4 +250,15 @@ describe('FileMap in watch mode', () => {
     write('src/deep/a/b/c/new.js');
     await until('new.js added', () => exists('src/deep/a/b/c/new.js'));
   });
+
+  test('watches a directory deleted and created again at once', async () => {
+    write('again/a.js');
+    await until('a.js added', () => exists('again/a.js'));
+    fs.rmSync(abs('again'), {recursive: true});
+    write('again/b.js');
+    await until('b.js added', () => exists('again/b.js'));
+
+    write('again/c.js');
+    await until('c.js added', () => exists('again/c.js'));
+  });
 });
