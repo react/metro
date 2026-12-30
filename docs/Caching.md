@@ -72,6 +72,16 @@ interface CacheStore<T: Buffer | JsonSerializable> {
   // Optional name used in Metro's cache logs. Defaults to the class name.
   name?: string;
 
+  // Optional setup, called once per Metro server or build before the store is
+  // first used. Reads and writes wait for a returned promise to resolve, and
+  // fail if it rejects.
+  init?: (options: {
+    // Hash of everything shared by all of Metro's cache keys: the Metro
+    // version, `cacheVersion`, the transformer and its configuration.
+    globalCacheKey: string,
+    projectRoot: string,
+  }) => void | Promise<void>;
+
   // Read an entry from the cache. Returns `null` if not found.
   get(key: Buffer): ?T | Promise<?T>;
 
@@ -84,6 +94,8 @@ interface CacheStore<T: Buffer | JsonSerializable> {
 
 type JsonSerializable = /* Any JSON-serializable value */;
 ```
+
+The options passed to `init()` do not change for the lifetime of the Metro server or build. A store instance shared by more than one server or build in the same process is initialized once by each of them, so `init()` should tolerate repeated calls. When [`resetCache`](./Configuration.md#resetcache) is set, `clear()` is called before `init()`.
 
 The value of a cache entry is either an instance of [`Buffer`](https://nodejs.org/api/buffer.html#buffer) or a JSON-serializable value (with unspecified internal structure in both cases). For a given cache key, `get()` _must_ return the same type of value that was passed to `set()`.
 

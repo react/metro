@@ -171,6 +171,13 @@ export default class Transformer {
           transformerConfig: transformerOptions,
         });
 
+    if (!this._cache.isDisabled) {
+      this._cache.init({
+        globalCacheKey,
+        projectRoot: this._config.projectRoot,
+      });
+    }
+
     const baseHashBuffer = stableHash([globalCacheKey]);
     this._baseHash = baseHashBuffer.toString('binary');
     debug('Base hash: %s', baseHashBuffer.toString('hex'));

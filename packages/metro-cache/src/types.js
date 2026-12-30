@@ -9,8 +9,18 @@
  * @oncall react_native
  */
 
+// Facts about the Metro instance using a store, fixed for that instance's
+// lifetime.
+export type CacheStoreInitOptions = Readonly<{
+  // Hash of everything shared by all of the instance's cache keys: the Metro
+  // version, `cacheVersion`, the transformer and its configuration.
+  globalCacheKey: string,
+  projectRoot: string,
+}>;
+
 export interface CacheStore<T> {
   name?: string;
+  init?: (options: CacheStoreInitOptions) => void | Promise<void>;
   get(key: Buffer): ?T | Promise<?T>;
   set(key: Buffer, value: T): void | Promise<void>;
   clear(): void | Promise<void>;

@@ -18,7 +18,7 @@ import HttpStore from './stores/HttpStore';
 
 export type {Options as FileOptions} from './stores/FileStore';
 export type {Options as HttpOptions} from './stores/HttpStore';
-export type {CacheStore} from './types';
+export type {CacheStore, CacheStoreInitOptions} from './types';
 
 export {
   AutoCleanFileStore,
