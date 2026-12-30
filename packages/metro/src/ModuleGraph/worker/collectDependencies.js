@@ -27,12 +27,13 @@ import type {
   StringLiteral,
 } from '@babel/types';
 
-import {traverse} from '@babel/core';
+import {traverse, types as babelTypes} from '@babel/core';
 import generate from '@babel/generator';
 import template from '@babel/template';
 import * as types from '@babel/types';
 import {isImport, isProgram} from '@babel/types';
 import invariant from 'invariant';
+import findSkippableSubtrees from 'metro-transform-plugins/private/utils/findSkippableSubtrees';
 import crypto from 'node:crypto';
 import nullthrows from 'nullthrows';
 
@@ -160,9 +161,10 @@ export default function collectDependencies(
 ): CollectedDependencies {
   const visited = new WeakSet<CallExpression>();
 
+  const dependencyCalls = new Set(['require', ...options.inlineableCalls]);
   const state: State = {
     asyncRequireModulePathStringLiteral: null,
-    dependencyCalls: new Set(),
+    dependencyCalls,
     dependencyRegistry: new DependencyRegistry(),
     dependencyTransformer:
       options.dependencyTransformer ?? DefaultDependencyTransformer,
@@ -174,7 +176,22 @@ export default function collectDependencies(
     unstable_isESMImportAtSource: options.unstable_isESMImportAtSource ?? null,
   };
 
+  // Most of a module can't declare a dependency, so don't descend into the
+  // subtrees with no node that the visitor below acts on. This assumes, as the
+  // visitor's binding checks do, that Babel's cached scopes for the AST are
+  // current.
+  const [skippable] = findSkippableSubtrees(
+    ast.program,
+    1,
+    node => (mayDeclareDependency(node, dependencyCalls) ? 1 : 0),
+    babelTypes.VISITOR_KEYS,
+  );
+
   const visitor = {
+    shouldSkip(path: NodePath<>): boolean {
+      return skippable.has(path.node);
+    },
+
     CallExpression(path: NodePath<CallExpression>, state: State): void {
       if (visited.has(path.node)) {
         return;
@@ -304,8 +321,6 @@ export default function collectDependencies(
         state.dependencyMapIdentifier =
           path.scope.generateUidIdentifier('dependencyMap');
       }
-
-      state.dependencyCalls = new Set(['require', ...options.inlineableCalls]);
     },
   };
 
@@ -327,6 +342,49 @@ export default function collectDependencies(
     dependencies,
     dependencyMapName: nullthrows(state.dependencyMapIdentifier).name,
   };
+}
+
+const REQUIRE_MEMBER_CALLS = new Set([
+  'context',
+  'resolveWeak',
+  'unstable_importMaybeSync',
+]);
+
+/**
+ * Whether the collectDependencies visitor can act on this node, judged by its
+ * shape alone (bindings are checked when it is visited).
+ */
+function mayDeclareDependency(
+  node: Node,
+  dependencyCalls: ReadonlySet<string>,
+): boolean {
+  switch (node.type) {
+    case 'CallExpression': {
+      const callee = node.callee;
+      if (callee.type === 'Import') {
+        return true;
+      }
+      if (callee.type === 'Identifier') {
+        return (
+          callee.name === '__prefetchImport' || dependencyCalls.has(callee.name)
+        );
+      }
+      return (
+        callee.type === 'MemberExpression' &&
+        !callee.computed &&
+        callee.object.type === 'Identifier' &&
+        callee.object.name === 'require' &&
+        callee.property.type === 'Identifier' &&
+        REQUIRE_MEMBER_CALLS.has(callee.property.name)
+      );
+    }
+    case 'ImportDeclaration':
+    case 'ExportNamedDeclaration':
+    case 'ExportAllDeclaration':
+      return node.source != null;
+    default:
+      return false;
+  }
 }
 
 /** Extract args passed to the `require.context` method. */

@@ -329,6 +329,7 @@ declare module '@babel/traverse' {
     ...Visitor<TState>,
     scope?: Scope,
     noScope?: boolean,
+    shouldSkip?: (path: NodePath<>) => boolean,
   };
 
   declare export interface HubInterface {
