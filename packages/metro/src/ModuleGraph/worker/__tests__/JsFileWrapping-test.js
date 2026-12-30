@@ -228,6 +228,13 @@ test('keeps JSON without a `__proto__` key as an object literal', () => {
   }
 });
 
+test('keeps deeply nested JSON with a `__proto__` string as a literal', () => {
+  const source = '['.repeat(5000) + '"__proto__"' + ']'.repeat(5000);
+  expect(JsFileWrapping.jsonToCommonJS(source)).toBe(
+    `module.exports = ${source};`,
+  );
+});
+
 test('wraps a JSON file with the static Hermes module factory', () => {
   const source = JSON.stringify({foo: 'foo', baz: true}, null, 2);
 
