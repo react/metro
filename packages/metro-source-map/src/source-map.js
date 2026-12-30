@@ -80,6 +80,7 @@ export type BabelSourceMapSegment = Readonly<{
 export type FBSegmentMap = {[id: string]: MixedSourceMap, ...};
 
 export type BasicSourceMap = {
+  readonly debugId?: string,
   readonly file?: string,
   readonly mappings: string,
   readonly names: Array<string>,
@@ -108,6 +109,7 @@ export type IndexMapSection = {
 };
 
 export type IndexMap = {
+  readonly debugId?: string,
   readonly file?: string,
   readonly mappings?: void, // avoids SourceMap being a disjoint union
   readonly sourcesContent?: void,

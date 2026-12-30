@@ -436,4 +436,101 @@ describe('composeSourceMaps', () => {
     });
     /* eslint-enable no-useless-computed-key*/
   });
+
+  describe('debugId', () => {
+    const DEBUG_ID_1 = '85314830-023f-4cf1-a267-535f4e37bb17';
+    const DEBUG_ID_2 = 'b4c0d2a1-9e73-4f82-81c4-0e6a3b5d9f20';
+
+    const makeBasicMap = (source: string, debugId?: string): BasicSourceMap =>
+      debugId != null
+        ? {
+            version: 3,
+            debugId,
+            sources: [source],
+            names: [],
+            mappings: 'AAAA',
+          }
+        : {
+            version: 3,
+            sources: [source],
+            names: [],
+            mappings: 'AAAA',
+          };
+
+    test('preserves debugId for a single map', () => {
+      const mergedMap = composeSourceMaps([makeBasicMap('src.js', DEBUG_ID_1)]);
+      expect(mergedMap.debugId).toBe(DEBUG_ID_1);
+    });
+
+    test.each([
+      [
+        'preserves debugId from the first map when later maps omit it',
+        [makeBasicMap('src.js', DEBUG_ID_1), makeBasicMap('bundle.js')],
+        DEBUG_ID_1,
+      ],
+      [
+        'preserves debugId from the last map when earlier maps omit it',
+        [makeBasicMap('src.js'), makeBasicMap('bundle.js', DEBUG_ID_2)],
+        DEBUG_ID_2,
+      ],
+      [
+        'prefers the last map debugId when multiple maps specify one',
+        [
+          makeBasicMap('src.js', DEBUG_ID_1),
+          makeBasicMap('bundle.js', DEBUG_ID_2),
+        ],
+        DEBUG_ID_2,
+      ],
+      [
+        'picks the latest non-empty debugId across more than two maps',
+        [
+          makeBasicMap('src.js', DEBUG_ID_1),
+          makeBasicMap('stage1.js', DEBUG_ID_2),
+          makeBasicMap('stage2.js', ''),
+        ],
+        DEBUG_ID_2,
+      ],
+    ])('%s', (_, maps, expectedDebugId) => {
+      expect(composeSourceMaps(maps).debugId).toBe(expectedDebugId);
+    });
+
+    test('preserves top-level debugId from an indexed first map when later maps omit it', () => {
+      const map1: IndexMap = {
+        version: 3,
+        debugId: DEBUG_ID_1,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: makeBasicMap('src.js'),
+          },
+        ],
+      };
+
+      const mergedMap = composeSourceMaps([map1, makeBasicMap('bundle.js')]);
+      expect(mergedMap.debugId).toBe(DEBUG_ID_1);
+    });
+
+    test('does not hoist section-level debugId from an indexed map', () => {
+      const map1: IndexMap = {
+        version: 3,
+        sections: [
+          {
+            offset: {line: 0, column: 0},
+            map: makeBasicMap('src.js', DEBUG_ID_1),
+          },
+        ],
+      };
+
+      const mergedMap = composeSourceMaps([map1, makeBasicMap('bundle.js')]);
+      expect(mergedMap).not.toHaveProperty('debugId');
+    });
+
+    test('omits debugId when no input map defines a non-empty debugId', () => {
+      const mergedMap = composeSourceMaps([
+        makeBasicMap('src.js'),
+        makeBasicMap('bundle.js', ''),
+      ]);
+      expect(mergedMap).not.toHaveProperty('debugId');
+    });
+  });
 });
