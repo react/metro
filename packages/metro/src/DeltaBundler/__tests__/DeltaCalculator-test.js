@@ -886,6 +886,18 @@ describe.each(['posix', 'win32'])('DeltaCalculator (%s)', osPlatform => {
       expect(traverseDependencies).toHaveBeenCalledTimes(1);
     });
 
+    test('finds the invalidated modules only when building', async () => {
+      const iterate = jest.fn(() => [p('/foo')].values());
+      getInvalidatedModules.mockReturnValueOnce({[Symbol.iterator]: iterate});
+      traverseDependencies.mockResolvedValue(noChange);
+      emitChange({addedFiles: ['foo.ios.js']});
+      expect(iterate).not.toHaveBeenCalled();
+
+      await deltaCalculator.getDelta({reset: false, shallow: false});
+      expect(iterate).toHaveBeenCalledTimes(1);
+      expect(traverseDependencies.mock.calls[0][0]).toEqual([p('/foo')]);
+    });
+
     test('revisits a virtual module invalidated by its virtual path', async () => {
       const {deriveVirtualModulePath} = require('../../lib/modulePath');
       const virtualModulePath = deriveVirtualModulePath(p('/virtual'));

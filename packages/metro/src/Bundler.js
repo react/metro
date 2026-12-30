@@ -66,9 +66,7 @@ export default class Bundler {
   /**
    * See `DependencyGraph.unstable_getInvalidatedModules`.
    */
-  unstable_getInvalidatedModules(
-    changeEvent: ChangeEvent,
-  ): ?ReadonlySet<string> {
+  unstable_getInvalidatedModules(changeEvent: ChangeEvent): ?Iterable<string> {
     return this._depGraph.unstable_getInvalidatedModules(changeEvent);
   }
 

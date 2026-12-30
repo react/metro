@@ -54,10 +54,11 @@ export default class DeltaCalculator<T> extends EventEmitter {
   _addedFiles: Set<string> = new Set();
   _requiresReset: boolean = false;
   readonly #getInvalidatedModules: ?GetInvalidatedModules;
-  // What `#getInvalidatedModules` has returned since the last build. These
-  // don't go through the file transitions, so an invalidation never undoes a
-  // deletion, including one restored after a failed build.
-  #invalidatedModules: Set<string> = new Set();
+  // What `#getInvalidatedModules` has returned since the last build, iterated
+  // only when the next build starts. These don't go through the file
+  // transitions, so an invalidation never undoes a deletion, including one
+  // restored after a failed build.
+  #invalidatedModules: Set<Iterable<string>> = new Set();
 
   _graph: Graph<T>;
 
@@ -151,10 +152,12 @@ export default class DeltaCalculator<T> extends EventEmitter {
     }
     // Revisit the modules that changes invalidated without naming them, e.g.
     // the importer of `foo` once there is a `foo.ios.js`.
-    for (const sourcePath of invalidatedModules) {
-      markModified(sourcePath);
-      // A virtual module resolves from its virtual path.
-      markModified(deriveVirtualModulePath(sourcePath));
+    for (const sourcePaths of invalidatedModules) {
+      for (const sourcePath of sourcePaths) {
+        markModified(sourcePath);
+        // A virtual module resolves from its virtual path.
+        markModified(deriveVirtualModulePath(sourcePath));
+      }
     }
 
     // Concurrent requests should reuse the same bundling process. To do so,
@@ -269,9 +272,8 @@ export default class DeltaCalculator<T> extends EventEmitter {
 
     const invalidatedModules = this.#getInvalidatedModules?.(changeEvent);
     if (invalidatedModules != null) {
-      for (const sourcePath of invalidatedModules) {
-        this.#invalidatedModules.add(sourcePath);
-      }
+      // Events may share a result.
+      this.#invalidatedModules.add(invalidatedModules);
     }
 
     for (const [canonicalPath, metadata] of changes.addedFiles) {

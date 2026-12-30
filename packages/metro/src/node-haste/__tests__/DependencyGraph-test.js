@@ -148,7 +148,8 @@ describe('DependencyGraph', () => {
         const added = changeEvent({added: ['foo.ios.js']});
         emitChange(added);
 
-        expect(depGraph.unstable_getInvalidatedModules(added)).toEqual(
+        const invalidated = depGraph.unstable_getInvalidatedModules(added);
+        expect(invalidated == null ? null : new Set(invalidated)).toEqual(
           expected,
         );
       },

@@ -71,6 +71,10 @@ describe('ResolutionCache', () => {
   ) =>
     cache.resolve('{}', '/root', originModulePath, './foo', platform, resolve);
 
+  // The modules that `changes` invalidate, found at once.
+  const invalidate = (changes: Partial<{...ChangeEvent['changes']}>) =>
+    new Set(cache.invalidate(changeEvent(changes)));
+
   // For a dependency whose resolution is expected to be held.
   const resolveHeld = (): BundlerResolution => {
     throw new Error('Expected a held resolution');
@@ -127,13 +131,11 @@ describe('ResolutionCache', () => {
       observing(sourceFile('/root/bar.js'), ['bar.ios.js']),
     );
 
-    expect(
-      cache.invalidate(changeEvent({addedFiles: [file('foo.ios.js')]})),
-    ).toEqual(new Set(['/root/a.js', '/root/b.js']));
+    expect(invalidate({addedFiles: [file('foo.ios.js')]})).toEqual(
+      new Set(['/root/a.js', '/root/b.js']),
+    );
     // Once, since the resolution is no longer held
-    expect(
-      cache.invalidate(changeEvent({removedFiles: [file('foo.ios.js')]})),
-    ).toEqual(new Set());
+    expect(invalidate({removedFiles: [file('foo.ios.js')]})).toEqual(new Set());
   });
 
   test('keeps the modules of a resolution that is resolved again', () => {
@@ -148,12 +150,10 @@ describe('ResolutionCache', () => {
       observing(sourceFile('/root/foo.js'), ['foo.native.js']),
     );
 
-    expect(
-      cache.invalidate(changeEvent({addedFiles: [file('foo.ios.js')]})),
-    ).toEqual(new Set());
-    expect(
-      cache.invalidate(changeEvent({addedFiles: [file('foo.native.js')]})),
-    ).toEqual(new Set(['/root/a.js', '/root/b.js']));
+    expect(invalidate({addedFiles: [file('foo.ios.js')]})).toEqual(new Set());
+    expect(invalidate({addedFiles: [file('foo.native.js')]})).toEqual(
+      new Set(['/root/a.js', '/root/b.js']),
+    );
   });
 
   test('applies a change event once', () => {
@@ -164,12 +164,52 @@ describe('ResolutionCache', () => {
     const event = changeEvent({addedFiles: [file('foo.ios.js')]});
 
     const invalidated = cache.invalidate(event);
-    expect(invalidated).toEqual(new Set(['/root/a.js']));
+    expect(new Set(invalidated)).toEqual(new Set(['/root/a.js']));
     resolveFoo('/root/a.js', resolve);
 
     expect(cache.invalidate(event)).toBe(invalidated);
     resolveFoo('/root/a.js', resolve);
     expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  test('applies changes recorded together in one batch', () => {
+    resolveFoo(
+      '/root/a.js',
+      observing(sourceFile('/root/foo.js'), ['foo.ios.js']),
+    );
+    resolveFoo(
+      '/root/b.js',
+      observing(sourceFile('/root/foo.js'), ['foo.native.js']),
+      'android',
+    );
+
+    const first = cache.invalidate(
+      changeEvent({addedFiles: [file('foo.ios.js')]}),
+    );
+    const second = cache.invalidate(
+      changeEvent({addedFiles: [file('foo.native.js')]}),
+    );
+
+    expect(second).toBe(first);
+    expect(new Set(first)).toEqual(new Set(['/root/a.js', '/root/b.js']));
+  });
+
+  test('applies recorded changes before resolving again', () => {
+    resolveFoo(
+      '/root/a.js',
+      observing(sourceFile('/root/foo.js'), ['foo.ios.js']),
+    );
+    const invalidated = cache.invalidate(
+      changeEvent({addedFiles: [file('foo.ios.js')]}),
+    );
+    // Resolved again from another module in the same directory, observing
+    // something else.
+    resolveFoo(
+      '/root/b.js',
+      observing(sourceFile('/root/foo.ios.js'), ['foo.native.js']),
+    );
+
+    expect(new Set(invalidated)).toEqual(new Set(['/root/a.js']));
   });
 
   describe('a resolution that failed', () => {
@@ -195,20 +235,18 @@ describe('ResolutionCache', () => {
       [{removedDirectories: ['unrelated']}],
       [{modifiedFiles: [file('package.json')]}],
     ])('has its module reported by changes %j', changes => {
-      expect(cache.invalidate(changeEvent(changes))).toEqual(
-        new Set(['/root/a.js']),
-      );
+      expect(invalidate(changes)).toEqual(new Set(['/root/a.js']));
       // Once, unless it fails again
-      expect(cache.invalidate(changeEvent(changes))).toEqual(new Set());
+      expect(invalidate(changes)).toEqual(new Set());
     });
 
     test('has its module kept through changes that cannot resolve it', () => {
-      expect(
-        cache.invalidate(changeEvent({modifiedFiles: [file('unrelated.js')]})),
-      ).toEqual(new Set());
-      expect(
-        cache.invalidate(changeEvent({addedFiles: [file('unrelated.js')]})),
-      ).toEqual(new Set(['/root/a.js']));
+      expect(invalidate({modifiedFiles: [file('unrelated.js')]})).toEqual(
+        new Set(),
+      );
+      expect(invalidate({addedFiles: [file('unrelated.js')]})).toEqual(
+        new Set(['/root/a.js']),
+      );
     });
   });
 });
