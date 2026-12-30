@@ -8,6 +8,10 @@ packages/*/build/**
 # and crashes out as the test includes purposely malformed json
 **/node_modules/resolve/test/**
 **/node_modules/invariant/**
+**/node_modules/throat/**
+
+[declarations]
+.*/node_modules/.*
 
 [options]
 emoji=true
@@ -17,6 +21,7 @@ munge_underscores=true
 experimental.definite_assignment_assertions=true
 experimental.strict_property_initialization=true
 
+module.name_mapper='^metro-memory-fs$' -> '<PROJECT_ROOT>/private/metro-memory-fs/src/index.js'
 module.name_mapper='\(metro-[^/]*\)' -> '<PROJECT_ROOT>/packages/\1/src/index.js'
 
 [lints]
@@ -40,4 +45,4 @@ untyped-import
 untyped-type-import
 
 [version]
-^0.351.0
+^0.354.0
