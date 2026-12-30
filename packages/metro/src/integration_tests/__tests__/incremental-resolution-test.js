@@ -408,7 +408,6 @@ module.exports = {
     });
   });
 
-  // With "exports" enabled, any manifest change resets the graph
   describe('with package exports off', () => {
     const resolverConfig = {unstable_enablePackageExports: false};
 
@@ -477,5 +476,48 @@ module.exports = {
         path.join('node_modules', 'pkg', 'a.js'),
       ]);
     });
+  });
+
+  // The origin of each resolution, recorded by a custom resolver that defers
+  // to Metro's.
+  function countingResolver(): {
+    origins: Array<string>,
+    resolveRequest: CustomResolver,
+  } {
+    const origins: Array<string> = [];
+    return {
+      origins,
+      resolveRequest: (context, moduleName, platform) => {
+        origins.push(path.relative(projectRoot, context.originModulePath));
+        return context.resolveRequest(context, moduleName, platform);
+      },
+    };
+  }
+
+  test('a manifest change revisits only the modules whose resolutions read it', async () => {
+    const {origins, resolveRequest} = countingResolver();
+    await build(
+      {
+        'index.js': "require('./a'); module.exports = require('pkg');",
+        'a.js': "module.exports = require('./b');",
+        'b.js': "module.exports = 'b';",
+        'node_modules/pkg/package.json': JSON.stringify({main: 'a.js'}),
+        'node_modules/pkg/a.js': "module.exports = 'a';",
+        'node_modules/pkg/b.js': "module.exports = 'b';",
+      },
+      'index.js',
+      {resolveRequest},
+    );
+    origins.length = 0;
+
+    const delta = await change(
+      'node_modules/pkg/package.json',
+      JSON.stringify({main: 'b.js'}),
+    );
+
+    expect(modulePaths(delta.added.keys())).toEqual([
+      path.join('node_modules', 'pkg', 'b.js'),
+    ]);
+    expect(origins).toEqual(['index.js', 'index.js']);
   });
 });
