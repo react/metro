@@ -40,6 +40,12 @@ jest.mock('fb-watchman', () => {
   return {Client};
 });
 
+let mockCanSync;
+jest.mock('../../lib/canWatchmanSync', () => ({
+  __esModule: true,
+  default: () => mockCanSync,
+}));
+
 const forcePOSIXPaths = path => path.replaceAll('\\', '/');
 const pearMatcher = path => /pear/.test(path);
 
@@ -80,6 +86,7 @@ describe('watchman watch', () => {
 
     watchman = require('fb-watchman');
 
+    mockCanSync = true;
     mockResponse = {
       query: {
         [ROOT_MOCK]: {
@@ -126,6 +133,37 @@ describe('watchman watch', () => {
 
   afterEach(() => {
     watchman.Client.mock.instances[0].command.mockClear();
+  });
+
+  test('with a subpath, removes only missing files under it', async () => {
+    mockResponse.query[ROOT_MOCK].files = [
+      {
+        exists: true,
+        mtime_ms: {toNumber: () => 30},
+        name: 'fruits/strawberry.js',
+        size: 40,
+      },
+    ];
+    const {changedFiles, removedFiles} = await watchmanCrawl({
+      previousState: {
+        clocks: new Map(),
+        fileSystem: getFS(
+          createMap({
+            [KIWI_RELATIVE]: [32, 42, 0, null, 0],
+            [MELON_RELATIVE]: [33, 43, 0, null, 0],
+            [STRAWBERRY_RELATIVE]: [30, 40, 0, null, 0],
+          }),
+        ),
+      },
+      extensions: ['js', 'json'],
+      ignore: pearMatcher,
+      rootDir: ROOT_MOCK,
+      roots: [FRUITS],
+      subpath: FRUITS_RELATIVE,
+    });
+
+    expect(changedFiles).toEqual(new Map());
+    expect(removedFiles).toEqual(new Set([KIWI_RELATIVE]));
   });
 
   test('returns a list of all files when there are no clocks', async () => {
@@ -365,7 +403,7 @@ describe('watchman watch', () => {
     );
   });
 
-  test('properly resets the file map when only one watcher is reset', async () => {
+  test('resets only the part of the file map under a watcher that is reset', async () => {
     mockResponse = {
       query: {
         [FRUITS]: {
@@ -376,6 +414,12 @@ describe('watchman watch', () => {
               mtime_ms: {toNumber: () => 42},
               name: 'kiwi.js',
               size: 52,
+            },
+            {
+              exists: false,
+              mtime_ms: null,
+              name: 'tomato.js',
+              size: 0,
             },
           ],
           is_fresh_instance: false,
@@ -405,6 +449,9 @@ describe('watchman watch', () => {
       },
     };
 
+    const carrot = path.join(VEGETABLES_RELATIVE, 'carrot.json');
+    mockFiles.set(carrot, [34, 44, 0, null, 0]);
+
     const {changedFiles, clocks, removedFiles} = await watchmanCrawl({
       previousState: {
         clocks: createMap({
@@ -433,9 +480,9 @@ describe('watchman watch', () => {
       }),
     );
 
-    expect(removedFiles).toEqual(
-      new Set([STRAWBERRY_RELATIVE, TOMATO_RELATIVE]),
-    );
+    // Vegetables are listed in full, so carrot is gone. Fruits are only the
+    // changes, so strawberry is unchanged.
+    expect(removedFiles).toEqual(new Set([carrot, TOMATO_RELATIVE]));
   });
 
   test('does not add directory filters to query when watching a ROOT', async () => {
@@ -604,6 +651,31 @@ describe('watchman watch', () => {
 
     expect(removedFiles).toEqual(new Set([TOMATO_RELATIVE]));
   });
+
+  test.each([
+    [true, undefined],
+    [false, 0],
+  ])(
+    'when Watchman can sync the watch root: %s, queries with sync_timeout %s',
+    async (canSync, syncTimeout) => {
+      mockCanSync = canSync;
+      await watchmanCrawl({
+        previousState: {
+          clocks: new Map(),
+          fileSystem: getFS(new Map()),
+        },
+        extensions: ['js', 'json'],
+        ignore: pearMatcher,
+        rootDir: ROOT_MOCK,
+        roots: ROOTS,
+      });
+      const queries = watchman.Client.mock.instances[0].command.mock.calls
+        .map(([command]) => command)
+        .filter(([name]) => name === 'query');
+      expect(queries).toHaveLength(1);
+      expect(queries[0][2].sync_timeout).toBe(syncTimeout);
+    },
+  );
 
   test('aborts the crawl on pre-aborted signal', async () => {
     const err = new Error('aborted for test');

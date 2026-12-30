@@ -20,6 +20,7 @@ import type {
 } from '../../flow-types';
 import type {WatchmanQueryResponse, WatchmanWatchResponse} from 'fb-watchman';
 
+import canWatchmanSync from '../../lib/canWatchmanSync';
 import hasIncludedExtension from '../../lib/hasIncludedExtension';
 import normalizePathSeparatorsToPosix from '../../lib/normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from '../../lib/normalizePathSeparatorsToSystem';
@@ -61,12 +62,14 @@ export default async function watchmanCrawl({
   previousState,
   rootDir,
   roots,
+  subpath,
 }: CrawlerOptions): Promise<CrawlResult> {
   abortSignal?.throwIfAborted();
 
   const client = new watchman.Client();
   const pathUtils = new RootPathUtils(rootDir);
-  abortSignal?.addEventListener('abort', () => client.end());
+  const onAbort = () => client.end();
+  abortSignal?.addEventListener('abort', onAbort);
 
   perfLogger?.point('watchmanCrawl_start');
 
@@ -195,6 +198,7 @@ export default async function watchmanCrawl({
   async function queryWatchmanForDirs(rootProjectDirMappings: WatchmanRoots) {
     perfLogger?.point('watchmanCrawl/queryWatchmanForDirs_start');
     const results = new Map<string, WatchmanQueryResponse>();
+    const incrementalDirectories: Array<string> = [];
     let isFresh = false;
 
     await Promise.all(
@@ -233,6 +237,13 @@ export default async function watchmanCrawl({
             includeSha1: computeSha1,
             includeSymlinks,
           });
+          if (
+            !canWatchmanSync(
+              normalizePathSeparatorsToSystem(posixSeparatedRoot),
+            )
+          ) {
+            query.sync_timeout = 0;
+          }
 
           perfLogger?.annotate({
             string: {
@@ -254,8 +265,15 @@ export default async function watchmanCrawl({
           // being incremental.
           const isSourceControlQuery =
             typeof since !== 'string' && since?.scm?.['mergebase-with'] != null;
-          if (!isSourceControlQuery) {
-            isFresh = isFresh || response.is_fresh_instance;
+          if (!isSourceControlQuery && response.is_fresh_instance) {
+            isFresh = true;
+          } else {
+            const fsRoot = normalizePathSeparatorsToSystem(posixSeparatedRoot);
+            incrementalDirectories.push(
+              ...(directoryFilters.length > 0
+                ? directoryFilters.map(filter => path.join(fsRoot, filter))
+                : [fsRoot]),
+            );
           }
 
           results.set(posixSeparatedRoot, response);
@@ -266,25 +284,31 @@ export default async function watchmanCrawl({
     perfLogger?.point('watchmanCrawl/queryWatchmanForDirs_end');
 
     return {
+      incrementalDirectories,
       isFresh,
       results,
     };
   }
 
-  let removedFiles: Set<CanonicalPath> = new Set();
-  let changedFiles: FileData = new Map();
+  const removedFiles: Set<CanonicalPath> = new Set();
   let results: Map<string, WatchmanQueryResponse>;
+  // Whether Watchman listed every file in any watch root, because it couldn't
+  // say what changed since a clock.
   let isFresh = false;
+  // The directories it did give only the changes to.
+  let incrementalDirectories: ReadonlyArray<string> = [];
   let queryError: ?Error;
   try {
     const watchmanRoots = await getWatchmanRoots(roots);
     const watchmanFileResults = await queryWatchmanForDirs(watchmanRoots);
     results = watchmanFileResults.results;
     isFresh = watchmanFileResults.isFresh;
+    incrementalDirectories = watchmanFileResults.incrementalDirectories;
   } catch (e) {
     queryError = e;
   }
   client.end();
+  abortSignal?.removeEventListener('abort', onAbort);
 
   if (results == null) {
     if (clientError) {
@@ -312,7 +336,7 @@ export default async function watchmanCrawl({
 
   perfLogger?.point('watchmanCrawl/processResults_start');
 
-  const freshFileData: FileData = new Map();
+  let changedFiles: FileData = new Map();
   const extensionSet = new Set(extensions);
   const additionalBasenameSet = new Set(additionalBasenames);
 
@@ -347,11 +371,7 @@ export default async function watchmanCrawl({
       const relativeFilePath = pathUtils.absoluteToNormal(filePath);
 
       if (!fileData.exists) {
-        if (!isFresh) {
-          removedFiles.add(relativeFilePath);
-        }
-        // Whether watchman can return exists: false in a fresh instance
-        // response is unknown, but there's nothing we need to do in that case.
+        removedFiles.add(relativeFilePath);
       } else if (!ignore(filePath)) {
         const {mtime_ms, size} = fileData;
         invariant(
@@ -384,20 +404,27 @@ export default async function watchmanCrawl({
           symlinkInfo,
         ];
 
-        // If watchman is fresh, the removed files map starts with all files
-        // and we remove them as we verify they still exist.
-        if (isFresh) {
-          freshFileData.set(relativeFilePath, nextData);
-        } else {
-          changedFiles.set(relativeFilePath, nextData);
-        }
+        changedFiles.set(relativeFilePath, nextData);
       }
     }
   }
 
   if (isFresh) {
-    ({changedFiles, removedFiles} =
-      previousState.fileSystem.getDifference(freshFileData));
+    const difference = previousState.fileSystem.getDifference(changedFiles, {
+      subpath,
+    });
+    changedFiles = difference.changedFiles;
+    for (const file of difference.removedFiles) {
+      const filePath = pathUtils.normalToAbsolute(file);
+      // Where Watchman gave only changes, a file it didn't mention is unchanged.
+      if (
+        !incrementalDirectories.some(
+          directory => relativePathWithin(directory, filePath) != null,
+        )
+      ) {
+        removedFiles.add(file);
+      }
+    }
   }
 
   perfLogger?.point('watchmanCrawl/processResults_end');
