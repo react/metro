@@ -30,6 +30,57 @@ import typeof * as Types from '@babel/types';
 
 type State = {stripped: boolean, droppedNodes: Set<BabelNode>};
 
+// Babel 7's `path.evaluate()` resolves a `var` to its initializer even when
+// the declaration may not have run before the read (e.g. it sits in an `if`
+// block and the read is outside it), where the var is still `undefined`.
+// Babel 8 checks this (babel/babel#18551). These two helpers are adapted from
+// @babel/traverse's `path/evaluation.ts` (MIT) and can go once Metro is on
+// Babel 8.
+function isVarDeclarationReachedBefore(
+  declaration: NodePath<>,
+  reference: NodePath<>,
+): boolean {
+  // Ancestors that run the declaration unconditionally and in order: a
+  // contiguous chain starting from the declaration, usually just the
+  // declaration statement and the enclosing function body.
+  const sequentialAncestors = new Set<BabelNode>();
+  for (
+    let child = declaration, parent = child.parentPath;
+    parent != null && isSequentialStep(child, parent);
+    child = parent, parent = child.parentPath
+  ) {
+    sequentialAncestors.add(parent.node);
+  }
+
+  // The first ancestor of the reference found in the chain is the closest
+  // common ancestor. If that one is not in the chain, no higher one is.
+  for (let p = reference.parentPath; p != null; p = p.parentPath) {
+    if (sequentialAncestors.has(p.node)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSequentialStep(child: NodePath<>, parent: NodePath<>): boolean {
+  const {listKey, key} = child;
+  return (
+    (listKey === 'declarations' && parent.isVariableDeclaration()) ||
+    (listKey === 'body' &&
+      (parent.isBlockStatement() ||
+        parent.isProgram() ||
+        parent.isStaticBlock() ||
+        parent.isTSModuleBlock())) ||
+    (listKey === 'consequent' && parent.isSwitchCase()) ||
+    (key === 'init' && parent.isForStatement()) ||
+    (key === 'declaration' && parent.isExportNamedDeclaration()) ||
+    // `break` cannot target a label from inside a variable declaration
+    (key === 'body' &&
+      parent.isLabeledStatement() &&
+      child.isVariableDeclaration())
+  );
+}
+
 export default function constantFoldingPlugin(context: {
   types: Types,
   traverse: Traverse,
@@ -47,6 +98,27 @@ export default function constantFoldingPlugin(context: {
     const state = {safe: true};
     const unsafe = (path: NodePath<>, state: {safe: boolean}) => {
       state.safe = false;
+    };
+    const unreachedVar = (path: NodePath<>, state: {safe: boolean}) => {
+      const node = path.node;
+      if (node.type !== 'Identifier' || !path.isReferencedIdentifier()) {
+        return;
+      }
+      const binding = path.scope.getBinding(node.name);
+      if (
+        binding?.kind === 'var' &&
+        !isVarDeclarationReachedBefore(binding.path, path)
+      ) {
+        state.safe = false;
+      }
+    };
+    // Only run once Babel is confident, so most expressions skip this walk.
+    const readsUnreachedVar = (path: NodePath<>): boolean => {
+      const varState = {safe: true};
+      // `traverse` skips the node it starts from.
+      unreachedVar(path, varState);
+      path.traverse({Identifier: unreachedVar}, varState);
+      return !varState.safe;
     };
 
     if (isUnaryExpression(path.node) && path.node.operator === 'void') {
@@ -94,6 +166,9 @@ export default function constantFoldingPlugin(context: {
         return {confident: false, value: null};
       }
       const evaluated = path.evaluate();
+      if (evaluated.confident && readsUnreachedVar(path)) {
+        return {confident: false, value: null};
+      }
       return {confident: evaluated.confident, value: evaluated.value};
     } catch {
       return {confident: false, value: null};
