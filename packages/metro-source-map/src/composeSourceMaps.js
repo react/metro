@@ -238,6 +238,7 @@ export default function composeSourceMaps(
     sources: Array<string>,
     names: Array<string>,
     mappings: string,
+    debugId?: string,
     file?: string,
     sourcesContent?: Array<?string>,
     x_facebook_sources?: FBSourcesArray,
@@ -248,6 +249,13 @@ export default function composeSourceMaps(
   const {file} = consumers[0];
   if (file != null) {
     composedMap.file = file;
+  }
+  // The composed map describes the last map's generated code, so prefer its
+  // debugId. Fall back to earlier maps because compilers such as `hermesc`
+  // do not emit one.
+  const debugId = maps.findLast(map => map.debugId)?.debugId;
+  if (debugId) {
+    composedMap.debugId = debugId;
   }
 
   composedMap.sourcesContent = composedMap.sources.map(source =>

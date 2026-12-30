@@ -20,6 +20,7 @@ export type BabelSourceMapSegment = Readonly<{
 }>;
 
 export type BasicSourceMap = {
+  readonly debugId?: string | undefined;
   readonly file?: string | undefined;
   readonly mappings: string;
   readonly names: Array<string>;
@@ -85,6 +86,7 @@ export interface IConsumer {
 }
 
 export type IndexMap = {
+  readonly debugId?: string | undefined;
   readonly file?: string | undefined;
   readonly mappings?: void | undefined;
   readonly sourcesContent?: void | undefined;
