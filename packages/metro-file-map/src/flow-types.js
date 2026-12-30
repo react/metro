@@ -140,6 +140,11 @@ export type FileMapRoot = Readonly<{
   // Whether the root was added after construction, rather than given in
   // `roots`.
   dynamic: boolean,
+  // 'pending' once the root's directory has been found missing, after which the
+  // file map holds no files under it, or couldn't be crawled or watched. In
+  // watch mode the directory is checked for until it appears. A root within
+  // another when added has that root's status.
+  status: 'live' | 'pending',
 }>;
 
 export type ChangedFileMetadata = Readonly<{
