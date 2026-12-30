@@ -171,6 +171,7 @@ declare module 'fb-watchman' {
 
   declare type WatchmanQuery = {
     defer?: ReadonlyArray<string>,
+    empty_on_fresh_instance?: boolean,
     expression?: WatchmanExpression,
     fields: ReadonlyArray<string>,
     glob?: ReadonlyArray<string>,
