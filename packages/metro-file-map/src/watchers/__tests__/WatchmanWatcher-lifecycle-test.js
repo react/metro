@@ -32,6 +32,7 @@ class MockProcess extends EventEmitter {
   stderr: EventEmitter = new EventEmitter();
 }
 class MockSocket extends EventEmitter {
+  destroy: JestMockFn<[], void> = jest.fn();
   end: JestMockFn<[], void> = jest.fn();
   write: JestMockFn<[Buffer], void> = jest.fn();
 }
@@ -93,6 +94,20 @@ describe('Watchman client shutdown', () => {
     expect(socket.write).not.toHaveBeenCalled();
     socket.emit('end');
     expect(childProcess.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  test('closes the connection without waiting for a command under way', async () => {
+    const watcher = createWatcher();
+    const starting = expect(watcher.startWatching()).rejects.toThrow(
+      'The client was ended',
+    );
+    proc.stdout.emit('data', JSON.stringify({sockname: '/mock-watchman.sock'}));
+    proc.emit('close', 0, null);
+    socket.emit('connect');
+    expect(socket.write).toHaveBeenCalledTimes(1);
+    await watcher.stopWatching();
+    await starting;
+    expect(socket.destroy).toHaveBeenCalled();
   });
 
   test('ignores discovery errors delivered after shutdown', async () => {

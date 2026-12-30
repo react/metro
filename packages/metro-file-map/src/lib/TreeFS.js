@@ -470,10 +470,7 @@ export default class TreeFS implements MutableFileSystem {
     // If a subpath is specified, start iteration from that node
     let rootNode: DirectoryNode = this.#rootNode;
     let prefix: string = '';
-    if (subpath === '') {
-      // '..' holds files outside rootDir, which are not under this subpath
-      rootNode = new Map([...this.#rootNode].filter(([name]) => name !== '..'));
-    } else if (subpath != null) {
+    if (subpath != null) {
       const lookupResult = this.#lookupByNormalPath(
         subpath,
         LOOKUP_OPTIONS_NO_FOLLOW_LEAF,
@@ -488,8 +485,14 @@ export default class TreeFS implements MutableFileSystem {
         removedFiles.add(lookupResult.canonicalPath);
         return {changedFiles, removedFiles, filesToStat};
       }
-      rootNode = lookupResult.node;
-      prefix = lookupResult.canonicalPath;
+      if (lookupResult.ancestorOfRootIdx != null) {
+        rootNode = this.#copyUpToNthAncestorOfRoot(
+          lookupResult.ancestorOfRootIdx,
+        );
+      } else {
+        rootNode = lookupResult.node;
+        prefix = lookupResult.canonicalPath;
+      }
     }
 
     for (const {canonicalPath, metadata} of this.#metadataIterator(
@@ -1609,6 +1612,18 @@ export default class TreeFS implements MutableFileSystem {
       node = node.get('..');
     }
     return isDirectory(node) ? node : new Map();
+  }
+
+  // The root node, without the '..' entry of its nth ancestor. This is
+  // everything under that ancestor, whose own node does not hold what is under
+  // the next ancestor down.
+  #copyUpToNthAncestorOfRoot(n: number): DirectoryNode {
+    let copy: DirectoryNode = new Map(this.#getNthAncestorOfRoot(n));
+    copy.delete('..');
+    for (let i = n - 1; i >= 0; i--) {
+      copy = new Map(this.#getNthAncestorOfRoot(i)).set('..', copy);
+    }
+    return copy;
   }
 
   // An ancestor of the root does not hold the next ancestor down (or the root

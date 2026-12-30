@@ -9,7 +9,10 @@
  * @oncall react_native
  */
 
-import type {ChangeEventMetadata} from '../../flow-types';
+import type {
+  ChangeEventMetadata,
+  WatcherBackendChangeEvent,
+} from '../../flow-types';
 import type {WatcherOptions} from '../common';
 
 import FallbackWatcher from '../FallbackWatcher';
@@ -107,6 +110,9 @@ export const startWatching = async (
   opts: WatcherOptions,
 ): (Promise<{
   eventHelpers: EventHelpers,
+  onFileEvent: (
+    listener: (event: WatcherBackendChangeEvent) => void,
+  ) => () => void,
   stopWatching: () => Promise<void>,
 }>) => {
   const Watcher = WATCHERS[watcherName];
@@ -236,8 +242,26 @@ export const startWatching = async (
 
   return {
     eventHelpers,
+    onFileEvent: listener => watcherInstance.onFileEvent(listener),
     stopWatching: async () => {
       await watcherInstance.stopWatching();
     },
   };
 };
+
+/**
+ * Resolves once `predicate` holds, checking every 20ms, and rejects if it
+ * doesn't within `timeout` ms.
+ */
+export async function waitFor(
+  predicate: () => boolean,
+  timeout: number = 5000,
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error('Timed out waiting for a condition');
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}

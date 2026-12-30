@@ -623,7 +623,10 @@ export default class FileMap extends EventEmitter {
    *
    * The directory need not exist. Once it is found missing, the root is
    * 'pending' (see `getRoots()`), and in watch mode is checked periodically,
-   * then crawled and watched once it appears.
+   * then crawled and watched once it appears. In watch mode, when the watch of
+   * a root is lost, including one given in `roots`, because its directory is
+   * deleted or replaced, the root is crawled again if its directory exists, and
+   * otherwise becomes pending after a 'change' event removing its files.
    *
    * A root reached through a symlink in the file map is added at the
    * symlink's target. A path through any other symlink should be given as its
@@ -966,7 +969,13 @@ export default class FileMap extends EventEmitter {
       return;
     }
 
-    await watcher.watch(change => changeQueue.addWatcherEvent(change), clocks);
+    await watcher.watch(change => {
+      if (change.event === 'lost') {
+        this.#onRootLost(change.root);
+      } else {
+        changeQueue.addWatcherEvent(change);
+      }
+    }, clocks);
 
     // end() may have been called during the build. It can't clear an interval
     // set after it.
@@ -989,6 +998,15 @@ export default class FileMap extends EventEmitter {
       );
     }
     this.#startupPerfLogger?.point('watch_end');
+  }
+
+  #onRootLost(absoluteRoot: string): void {
+    // A watch may be lost before the build finishes. If the build fails, there
+    // are no roots to update.
+    this.#buildPromise?.then(
+      () => this.#roots?.onLost(absoluteRoot),
+      () => {},
+    );
   }
 
   async end(): Promise<void> {
