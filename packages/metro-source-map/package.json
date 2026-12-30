@@ -32,7 +32,7 @@
   "license": "MIT",
   "devDependencies": {
     "@babel/parser": "^7.29.9",
-    "terser": "^5.15.0"
+    "terser": "^5.51.3"
   },
   "engines": {
     "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
