@@ -9,12 +9,13 @@
  * @oncall react_native
  */
 
-import type {Console, FileMapRoot} from '../flow-types';
+import type {FileMapRoot} from '../flow-types';
 import type {Watcher} from '../Watcher';
 import type {ChangeQueue} from './ChangeQueue';
 import type {DirectoryPoller} from './pollForDirectory';
 import type TreeFS from './TreeFS';
 
+import {WatchError} from '../Watcher';
 import {getDirectoryIdentity} from './directoryIdentity';
 import pollForDirectory from './pollForDirectory';
 import relativePathWithin from './relativePathWithin';
@@ -59,8 +60,9 @@ type FileMapRootsOptions = Readonly<{
   abortSignal: AbortSignal,
   changeQueue: ChangeQueue,
   configuredRoots: ReadonlyArray<FileMapRoot>,
-  console: Console,
   fileSystem: TreeFS,
+  // Called when a root could not be brought in line with its directory.
+  onError: (error: WatchError) => void,
   rootDir: string,
   watch: boolean,
   watcher: Watcher,
@@ -73,8 +75,8 @@ type FileMapRootsOptions = Readonly<{
 export class FileMapRoots {
   readonly #abortSignal: AbortSignal;
   readonly #changeQueue: ChangeQueue;
-  readonly #console: Console;
   readonly #fileSystem: TreeFS;
+  readonly #onError: (error: WatchError) => void;
   readonly #pathUtils: RootPathUtils;
   // Every root, by resolved path: those configured, then those added, in the
   // order added.
@@ -86,8 +88,8 @@ export class FileMapRoots {
   constructor(options: FileMapRootsOptions) {
     this.#abortSignal = options.abortSignal;
     this.#changeQueue = options.changeQueue;
-    this.#console = options.console;
     this.#fileSystem = options.fileSystem;
+    this.#onError = options.onError;
     this.#pathUtils = new RootPathUtils(options.rootDir);
     this.#roots = options.configuredRoots;
     this.#watch = options.watch;
@@ -159,7 +161,9 @@ export class FileMapRoots {
     return record.added;
   }
 
-  /** Handle the loss of the watch of a root. */
+  /**
+   * Handle the loss of the watch of a root, or a failure to recrawl part of it.
+   */
   onLost(absoluteRoot: string): void {
     const record = this.#records.get(absoluteRoot);
     // An added root that failed is no longer recorded.
@@ -204,10 +208,7 @@ export class FileMapRoots {
         if (this.#abortSignal.aborted) {
           return;
         }
-        this.#console.error(
-          `metro-file-map: Failed to update root ${record.absolutePath}:\n` +
-            `  ${error.stack ?? error.message}\n`,
-        );
+        this.#onError(new WatchError(record.absolutePath, error));
         this.#release(record);
         // Wait for the directory to be replaced before trying again.
         this.#setPending(record, true);
