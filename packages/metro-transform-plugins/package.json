@@ -22,7 +22,7 @@
     "@babel/core": "^7.25.2",
     "@babel/generator": "^7.29.1",
     "@babel/template": "^7.28.6",
-    "@babel/traverse": "^7.29.10",
+    "@babel/traverse": "^7.29.20",
     "@babel/types": "^7.29.8",
     "@types/babel__core": "^7.1.14",
     "@types/babel__traverse": "^7.0.6",

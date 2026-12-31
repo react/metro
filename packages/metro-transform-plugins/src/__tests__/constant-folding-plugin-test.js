@@ -686,4 +686,212 @@ describe('constant expressions', () => {
 
     compare([constantFoldingPlugin], code, code);
   });
+
+  test('does not fold a var assigned only inside a nested if block', () => {
+    const code = `
+      function f(x, y) {
+        if (x) {
+          var a = true;
+        }
+        if (y) {
+          return a ? 'yes' : 'no';
+        }
+      }
+      module.exports = f;
+    `;
+
+    compare([constantFoldingPlugin], code, code);
+
+    const ast = transformToAst([constantFoldingPlugin], code, {});
+    const transformed = generate(ast).code;
+    expect(
+      vm.runInNewContext(`${transformed}\nf(false, true);`, {
+        module: {exports: null},
+      }),
+    ).toBe('no');
+    expect(
+      vm.runInNewContext(`${transformed}\nf(true, true);`, {
+        module: {exports: null},
+      }),
+    ).toBe('yes');
+  });
+
+  test.each([
+    [
+      'a braceless if branch',
+      `
+        export function f(x) {
+          if (x) var a = true;
+          return a ? 'yes' : 'no';
+        }
+      `,
+    ],
+    [
+      'a sibling block via logical, binary, and unary expressions',
+      `
+        export function f(x, y) {
+          if (x) {
+            var a = 1;
+          }
+          if (y) {
+            return [a || 2, a + 1, !a, typeof a];
+          }
+        }
+      `,
+    ],
+    [
+      'a different switch case',
+      `
+        export function f(x) {
+          switch (x) {
+            case 1:
+              var a = true;
+              break;
+            case 2:
+              return a ? 'yes' : 'no';
+          }
+        }
+      `,
+    ],
+    [
+      'a fallthrough switch case',
+      `
+        export function f(x) {
+          switch (x) {
+            case 1:
+              var a = true;
+            case 2:
+              return a ? 'yes' : 'no';
+          }
+        }
+      `,
+    ],
+    [
+      'a try block read in catch',
+      `
+        export function f(g) {
+          try {
+            g();
+            var a = true;
+          } catch (e) {
+            return a ? 'yes' : 'no';
+          }
+        }
+      `,
+    ],
+    [
+      'a while loop read in a sibling block',
+      `
+        export function f(x, y) {
+          while (x) {
+            var a = true;
+            break;
+          }
+          if (y) {
+            return a ? 'yes' : 'no';
+          }
+        }
+      `,
+    ],
+    [
+      'a labeled block that may break early',
+      `
+        export function f(x, y) {
+          label: {
+            if (x) {
+              break label;
+            }
+            var a = true;
+          }
+          if (y) {
+            return a ? 'yes' : 'no';
+          }
+        }
+      `,
+    ],
+    [
+      'a transitive binding initialized from an unreached var',
+      `
+        export function f(x, y) {
+          if (x) {
+            var a = true;
+          }
+          if (y) {
+            const b = a;
+            return b ? 'yes' : 'no';
+          }
+        }
+      `,
+    ],
+  ])('does not fold a var initialized in %s', (_name, code) => {
+    compare([constantFoldingPlugin], code, code);
+  });
+
+  test('does not fold a var from a dead branch before it is hoisted', () => {
+    const code = `
+      export function f(x) {
+        if (false) {
+          var a = 1;
+        }
+        if (x) {
+          return a + 1;
+        }
+      }
+    `;
+
+    const expected = `
+      export function f(x) {
+        var a;
+        if (x) {
+          return a + 1;
+        }
+      }
+    `;
+
+    compare([constantFoldingPlugin], code, expected);
+  });
+
+  test('still folds a var that is guaranteed to be initialized before use', () => {
+    const code = `
+      export function f(x) {
+        if (x) {
+          var a = true;
+          return a ? 'yes' : 'no';
+        }
+        switch (x) {
+          case 1:
+            var b = true;
+            return b ? 'one' : 'other';
+        }
+        for (var c = true; x; ) {
+          return c ? 'loop' : 'none';
+        }
+        var d = true,
+          e = d ? 1 : 2;
+        return e;
+      }
+    `;
+
+    const expected = `
+      export function f(x) {
+        if (x) {
+          var a = true;
+          return 'yes';
+        }
+        switch (x) {
+          case 1:
+            var b = true;
+            return 'one';
+        }
+        for (var c = true; x; ) {
+          return 'loop';
+        }
+        var d = true,
+          e = 1;
+        return e;
+      }
+    `;
+
+    compare([constantFoldingPlugin], code, expected);
+  });
 });
