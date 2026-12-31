@@ -275,6 +275,7 @@ export type SerializerOptions = Readonly<{
   sourceMapUrl?: ?string,
   sourceUrl?: ?string,
   getSourceUrl?: ?(module: Module<>) => string,
+  unstable_asyncBundleLoadedModulesKey?: ?string,
   unstable_inlineDependencyMap?: boolean,
   unstable_getAsyncDependencyPath?: (
     dependency: ResolvedDependency,

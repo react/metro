@@ -34,6 +34,7 @@ export default function splitBundleOptions(
     serializerOptions: {
       excludeSource: options.excludeSource,
       inlineSourceMap: options.inlineSourceMap,
+      loadedModulesKey: options.loadedModulesKey,
       modulesOnly: options.modulesOnly,
       runModule: options.runModule,
       sourceMapUrl: options.sourceMapUrl,

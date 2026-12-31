@@ -27,6 +27,7 @@ export default function processModules(
     sourceUrl,
     dependencyMapReservedName,
     unstable_inlineDependencyMap,
+    unstable_asyncBundleLoadedModulesKey,
     unstable_getAsyncDependencyPath,
   }: Readonly<{
     filter?: (module: Module<>) => boolean,
@@ -39,6 +40,7 @@ export default function processModules(
     sourceUrl: ?string,
     dependencyMapReservedName?: ?string,
     unstable_inlineDependencyMap?: boolean,
+    unstable_asyncBundleLoadedModulesKey?: ?string,
     unstable_getAsyncDependencyPath?: WrapModuleOptions['unstable_getAsyncDependencyPath'],
   }>,
 ): ReadonlyArray<[Module<>, string]> {
@@ -57,6 +59,7 @@ export default function processModules(
         sourceUrl,
         dependencyMapReservedName,
         unstable_inlineDependencyMap,
+        unstable_asyncBundleLoadedModulesKey,
         unstable_getAsyncDependencyPath,
       }),
     ]);

@@ -491,6 +491,29 @@ describe('HmrServer', () => {
     },
   );
 
+  test('should not send the loaded modules key of one client to the group', async () => {
+    const sendMessage = jest.fn();
+    await connect(
+      '/EntryPoint.bundle?platform=ios&unstable_loadedModules=key',
+      sendMessage,
+      {baseUrl: 'http://localhost'},
+    );
+    sendMessage.mockReset();
+    updateGraphMock.mockResolvedValue({
+      revision: {id: 'rev1', graph: mockedGraph},
+      delta: {
+        added: new Map(),
+        modified: new Map([[hiModule.path, hiModule]]),
+        deleted: new Set(),
+      },
+    });
+    await emitChangeEvent();
+
+    const messages = sendMessage.mock.calls.map(call => call[0]).join('\n');
+    expect(messages).toContain('http://localhost/hi.bundle');
+    expect(messages).not.toContain('unstable_loadedModules');
+  });
+
   test('should normalize a JSC-safe URL returned by rewriteRequestUrl', async () => {
     jest
       .spyOn(config.server, 'rewriteRequestUrl')

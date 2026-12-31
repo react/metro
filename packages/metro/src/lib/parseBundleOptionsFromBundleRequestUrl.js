@@ -14,6 +14,7 @@ import type {TransformProfile} from 'metro-babel-transformer';
 
 import parsePlatformFilePath from '../node-haste/lib/parsePlatformFilePath';
 import {SourcePathsMode} from '../shared/types';
+import {LOADED_MODULES_URL_PARAM} from './LoadedModules';
 import {isVirtualModuleUrl} from './modulePath';
 import parseCustomResolverOptions from './parseCustomResolverOptions';
 import parseCustomTransformOptions from './parseCustomTransformOptions';
@@ -135,6 +136,7 @@ export default function parseBundleOptionsFromBundleRequestUrl(
     excludeSource: getBoolQueryParam(searchParams, 'excludeSource', false),
     inlineSourceMap: getBoolQueryParam(searchParams, 'inlineSourceMap', false),
     lazy: getBoolQueryParam(searchParams, 'lazy', false),
+    loadedModulesKey: searchParams.get(LOADED_MODULES_URL_PARAM),
     minify: getBoolQueryParam(searchParams, 'minify', false),
     modulesOnly: getBoolQueryParam(searchParams, 'modulesOnly', false),
     onProgress: null,
