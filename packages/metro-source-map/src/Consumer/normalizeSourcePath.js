@@ -12,27 +12,21 @@
 // $FlowFixMe[untyped-import]
 import util from 'source-map/lib/util';
 
-// Extracted from source-map@0.5.6's SourceMapConsumer
+const WINDOWS_DRIVE_PATH = /^[a-z]:[\\/]/i;
+
+/**
+ * Normalizes a source, i.e. "./foo.js" to "foo.js", and resolves it against the
+ * map's `sourceRoot`, if any. As in source-map@0.5.6's `SourceMapConsumer`, an
+ * absolute path or URL is not prefixed with `sourceRoot`.
+ */
 export default function normalizeSourcePath(
   sourceInput: string,
   map: {readonly sourceRoot?: ?string, ...},
 ): string {
   const {sourceRoot} = map;
-  let source = sourceInput;
-
-  source = String(source);
-  // Some source maps produce relative source paths like "./foo.js" instead of
-  // "foo.js".  Normalize these first so that future comparisons will succeed.
-  // See bugzil.la/1090768.
-  source = util.normalize(source);
-  // Always ensure that absolute sources are internally stored relative to
-  // the source root, if the source root is absolute. Not doing this would
-  // be particularly problematic when the source root is a prefix of the
-  // source (valid, but why??). See github issue #199 and bugzil.la/1188982.
-  source =
-    sourceRoot != null && util.isAbsolute(sourceRoot) && util.isAbsolute(source)
-      ? util.relative(sourceRoot, source)
-      : source;
-
-  return source;
+  const source = util.normalize(String(sourceInput));
+  // `util.join` handles POSIX paths and URLs, but not Windows drives.
+  return sourceRoot == null || WINDOWS_DRIVE_PATH.test(source)
+    ? source
+    : util.join(sourceRoot, source);
 }

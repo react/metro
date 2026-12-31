@@ -226,8 +226,9 @@ export default class MappingsConsumer
   }
 
   _indexOfSource(source: string): ?Number0 {
+    // `source` is already resolved against `sourceRoot`.
     const idx = this._normalizeAndCacheSources().indexOf(
-      normalizeSourcePath(source, this._sourceMap),
+      normalizeSourcePath(source, {}),
     );
     if (idx === -1) {
       return null;
