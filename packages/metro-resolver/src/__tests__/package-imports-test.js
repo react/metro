@@ -61,6 +61,7 @@ describe('import subpath patterns resolution support', () => {
         main: 'index.js',
         imports: {
           '#features/*': './src/features/*.js',
+          '#features/*/Bar*': './src/index.js',
         },
       }),
       [p('/root/node_modules/test-pkg/src/index.js')]: '',
@@ -81,6 +82,13 @@ describe('import subpath patterns resolution support', () => {
     expect(Resolver.resolve(baseContext, '#features/foo.js', null)).toEqual({
       type: 'sourceFile',
       filePath: p('/root/node_modules/test-pkg/src/features/foo.js.js'),
+    });
+  });
+
+  test('ignores keys with multiple nonconsecutive wildcards', () => {
+    expect(Resolver.resolve(baseContext, '#features/bar/Bar', null)).toEqual({
+      type: 'sourceFile',
+      filePath: p('/root/node_modules/test-pkg/src/features/bar/Bar.js'),
     });
   });
 
