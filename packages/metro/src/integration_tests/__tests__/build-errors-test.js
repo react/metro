@@ -157,4 +157,28 @@ describe('formatting edge cases', () => {
 
     await expect(buildPromise).rejects.toMatchSnapshot();
   });
+
+  test('reports resolution errors with the specifier on the second line of a multi-line loc', async () => {
+    const config = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+    });
+
+    const buildPromise = Metro.runBuild(config, {
+      entry: 'build-errors/cannot-resolve-multi-line-dynamic-import.js',
+    });
+
+    await expect(buildPromise).rejects.toMatchSnapshot();
+  });
+
+  test('reports resolution errors with the specifier repeated after the loc', async () => {
+    const config = await Metro.loadConfig({
+      config: require.resolve('../metro.config.js'),
+    });
+
+    const buildPromise = Metro.runBuild(config, {
+      entry: 'build-errors/cannot-resolve-require-with-trailing-comment.js',
+    });
+
+    await expect(buildPromise).rejects.toMatchSnapshot();
+  });
 });

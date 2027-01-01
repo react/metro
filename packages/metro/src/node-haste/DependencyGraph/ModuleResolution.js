@@ -540,8 +540,8 @@ function refineDependencyLocation(
       continue;
     }
     const maxColumn =
-      line === loc.end.line ? loc.end.column + 2 : lines[line].length;
-    const minColumn = line === loc.start.line ? loc.start.column - 1 : 0;
+      line === loc.end.line - 1 ? loc.end.column : lines[line].length;
+    const minColumn = line === loc.start.line - 1 ? loc.start.column : 0;
     const lineStr = lines[line];
     const lineSlice = lineStr.slice(minColumn, maxColumn);
     for (
@@ -551,7 +551,7 @@ function refineDependencyLocation(
       offset < lineSlice.length - 1;
       offset = lineSlice.lastIndexOf(targetSpecifier, offset - 1)
     ) {
-      const maybeQuoteBefore = lineSlice[minColumn + offset - 1];
+      const maybeQuoteBefore = lineSlice[offset - 1];
       const maybeQuoteAfter =
         lineStr[minColumn + offset + targetSpecifier.length];
       if (isQuote(maybeQuoteBefore) && maybeQuoteBefore === maybeQuoteAfter) {
