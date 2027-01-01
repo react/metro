@@ -28,6 +28,7 @@ import {FileSystemChangeAggregator} from './FileSystemChangeAggregator';
 import normalizePathSeparatorsToPosix from './normalizePathSeparatorsToPosix';
 import normalizePathSeparatorsToSystem from './normalizePathSeparatorsToSystem';
 import {RootPathUtils} from './RootPathUtils';
+import {isRegularFile} from './TreeFS';
 import invariant from 'invariant';
 import * as path from 'node:path';
 import {performance} from 'node:perf_hooks';
@@ -221,15 +222,17 @@ export class ChangeQueue {
       latestEvents.set(event.relativeFilePath, event);
     };
 
-    // Ignore an event that repeats the last one for the same file. An earlier
-    // match may have been undone since, e.g. by a deletion.
+    // Only coalesce consecutive deletes or touches of a regular file. A
+    // symlink can replace a file or change target at the same timestamp.
     const latestEvent = this.#nextEmit?.latestEvents.get(relativeFilePath);
     if (
       latestEvent != null &&
       latestEvent.type === change.event &&
       (latestEvent.type === 'delete' ||
-        (latestEvent.metadata[H.MTIME] != null &&
-          latestEvent.metadata[H.MTIME] === change.metadata?.modifiedTime))
+        (isRegularFile(latestEvent.metadata) &&
+          change.metadata?.type === 'f' &&
+          latestEvent.metadata[H.MTIME] != null &&
+          latestEvent.metadata[H.MTIME] === change.metadata.modifiedTime))
     ) {
       return;
     }

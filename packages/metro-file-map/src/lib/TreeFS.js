@@ -36,7 +36,7 @@ function isDirectory(node: ?MixedNode): node is DirectoryNode {
   return node != null && !Array.isArray(node);
 }
 
-function isRegularFile(node: FileNode): boolean {
+export function isRegularFile(node: FileNode): boolean {
   return node[H.SYMLINK] === 0;
 }
 
@@ -824,8 +824,12 @@ export default class TreeFS implements MutableFileSystem {
             'Detected addition or modification of file %s, but it is tracked as a non-empty directory',
             normalPath,
           );
-          // File already exists - this is a modification
-          changeListener.fileModified(normalPath, existingNode, metadata);
+          if (isRegularFile(existingNode) === isRegularFile(metadata)) {
+            changeListener.fileModified(normalPath, existingNode, metadata);
+          } else {
+            changeListener.fileRemoved(normalPath, existingNode);
+            changeListener.fileAdded(normalPath, metadata);
+          }
         } else {
           // New file
           changeListener.fileAdded(normalPath, metadata);

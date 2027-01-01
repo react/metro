@@ -2593,6 +2593,23 @@ describe.each([['win32'], ['posix']])('TreeFS on %s', platform => {
         ]);
       });
 
+      test('replaces an entry of a different kind but modifies a retargeted link', () => {
+        const file = p('existing.js');
+        const link: FileMetadata = [1, 0, 0, '', 'dir'];
+        const retargeted: FileMetadata = [2, 0, 0, '', 'elsewhere'];
+        const regular: FileMetadata = [3, 0, 0, '', 0];
+        simpleTfs.addOrModify(file, link, listener);
+        simpleTfs.addOrModify(file, retargeted, listener);
+        simpleTfs.addOrModify(file, regular, listener);
+        expect(logChange.mock.calls).toEqual([
+          ['fileRemoved', file, [123, 0, 0, '', 0]],
+          ['fileAdded', file, link],
+          ['fileModified', file, link, retargeted],
+          ['fileRemoved', file, retargeted],
+          ['fileAdded', file, regular],
+        ]);
+      });
+
       test('tracks removed symlinks with their metadata', () => {
         simpleTfs.remove(p('mylink'), listener);
         expect(logChange.mock.calls).toEqual([

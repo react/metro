@@ -274,6 +274,16 @@ export default class DeltaCalculator<T> extends EventEmitter {
       }
     }
 
+    // A file and a symlink replacing one another share a path. Process the
+    // deletion first so the subsequent addition marks the path modified.
+    for (const [canonicalPath, metadata] of changes.removedFiles) {
+      debug('Handling delete: %s', canonicalPath);
+      if (this.#shouldReset(canonicalPath, metadata)) {
+        this._requiresReset = true;
+      }
+      this.#markDeleted(path.resolve(rootDir, canonicalPath));
+    }
+
     for (const [canonicalPath, metadata] of changes.addedFiles) {
       debug('Handling add: %s', canonicalPath);
       if (this.#shouldReset(canonicalPath, metadata)) {
@@ -288,14 +298,6 @@ export default class DeltaCalculator<T> extends EventEmitter {
         this._requiresReset = true;
       }
       this.#markModified(path.join(rootDir, canonicalPath));
-    }
-
-    for (const [canonicalPath, metadata] of changes.removedFiles) {
-      debug('Handling delete: %s', canonicalPath);
-      if (this.#shouldReset(canonicalPath, metadata)) {
-        this._requiresReset = true;
-      }
-      this.#markDeleted(path.resolve(rootDir, canonicalPath));
     }
 
     let changeId = changeEventIds.get(changeEvent);

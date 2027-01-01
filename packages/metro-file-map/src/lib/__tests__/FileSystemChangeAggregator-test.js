@@ -12,6 +12,7 @@
 import type {FileMetadata} from '../../flow-types';
 
 import {FileSystemChangeAggregator} from '../FileSystemChangeAggregator';
+import {isRegularFile} from '../TreeFS';
 
 let aggregator: FileSystemChangeAggregator;
 
@@ -50,37 +51,47 @@ test('adding, modifying then removing a file records empty changes', () => {
   expect(changes.removedFiles.size).toBe(0);
 });
 
+test('removing and re-adding a different kind preserves both changes', () => {
+  const link: FileMetadata = [2, 1, 0, null, 'target.js'];
+  aggregator.fileModified(FOO, makeData(0), makeData(1));
+  aggregator.fileRemoved(FOO, makeData(1));
+  aggregator.fileAdded(FOO, link);
+  const changes = getData(aggregator);
+  expect(changes.removedFiles.get(FOO)).toEqual(makeData(0));
+  expect(changes.addedFiles.get(FOO)).toBe(link);
+  expect(changes.modifiedFiles.size).toBe(0);
+});
+
+test('a temporary link between two regular files cancels out', () => {
+  const link: FileMetadata = [1, 1, 0, null, 'target.js'];
+  aggregator.fileRemoved(FOO, makeData(0));
+  aggregator.fileAdded(FOO, link);
+  aggregator.fileRemoved(FOO, link);
+  aggregator.fileAdded(FOO, makeData(2));
+  expect(aggregator.getSize()).toBe(1);
+  expect(getData(aggregator).modifiedFiles.get(FOO)).toEqual(makeData(2));
+});
+
 afterEach(() => {
-  // assert mutual exclusivity
-  const changes = aggregator.getView();
-  const addedDirectories = new Set(changes.addedDirectories);
-  const removedDirectories = new Set(changes.removedDirectories);
-  const addedFilePaths = new Set(
-    Array.from(changes.addedFiles, ([path]) => path),
-  );
-  const modifiedFilePaths = new Set(
-    Array.from(changes.modifiedFiles, ([path]) => path),
-  );
-  const removedFilePaths = new Set(
-    Array.from(changes.removedFiles, ([path]) => path),
-  );
+  const {
+    addedDirectories,
+    removedDirectories,
+    addedFiles,
+    modifiedFiles,
+    removedFiles,
+  } = getData(aggregator);
   for (const dir of addedDirectories) {
     expect(removedDirectories.has(dir)).toBe(false);
   }
-  for (const dir of removedDirectories) {
-    expect(addedDirectories.has(dir)).toBe(false);
+  for (const path of modifiedFiles.keys()) {
+    expect(addedFiles.has(path)).toBe(false);
+    expect(removedFiles.has(path)).toBe(false);
   }
-  for (const path of addedFilePaths) {
-    expect(modifiedFilePaths.has(path)).toBe(false);
-    expect(removedFilePaths.has(path)).toBe(false);
-  }
-  for (const path of modifiedFilePaths) {
-    expect(addedFilePaths.has(path)).toBe(false);
-    expect(removedFilePaths.has(path)).toBe(false);
-  }
-  for (const path of removedFilePaths) {
-    expect(addedFilePaths.has(path)).toBe(false);
-    expect(modifiedFilePaths.has(path)).toBe(false);
+  for (const [path, added] of addedFiles) {
+    const removed = removedFiles.get(path);
+    if (removed != null) {
+      expect(isRegularFile(removed)).not.toBe(isRegularFile(added));
+    }
   }
 });
 

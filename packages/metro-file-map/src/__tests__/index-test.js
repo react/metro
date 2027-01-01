@@ -2522,6 +2522,94 @@ describe('FileMap', () => {
     );
 
     fm_it(
+      'does not discard a replacement with the same timestamp in one batch',
+      async ({fileMap, hasteMap}) => {
+        const root = p('/project/fruits');
+        const relativePath = 'Strawberry.ios.js';
+        const file = path.join(root, relativePath);
+        const emitter = mockEmitters[root];
+        mockFs[file] = {link: 'Strawberry.js'};
+        emitter.emitFileEvent({
+          event: 'touch',
+          relativePath,
+          metadata: MOCK_CHANGE_LINK,
+        });
+        // Let the queue read the link, but not flush the batch.
+        await Promise.resolve();
+        mockFs[file] = '// iOS';
+        emitter.emitFileEvent({
+          event: 'touch',
+          relativePath,
+          metadata: {...MOCK_CHANGE_FILE, modifiedTime: 46},
+        });
+        const {changes} = await waitForItToChange(fileMap);
+        expectChanges(changes, {
+          addedFiles: [
+            [
+              path.join('fruits', relativePath),
+              {isSymlink: false, modifiedTime: 46},
+            ],
+          ],
+        });
+        expect(hasteMap.getModule('Strawberry', 'ios')).toBe(file);
+      },
+      {config: {enableSymlinks: true}},
+    );
+
+    fm_it(
+      'updates the Haste index when a file replaces a symlink and back',
+      async ({fileMap, hasteMap}) => {
+        const getPluginChanges = require('../lib/getPluginChanges').default;
+        const root = p('/project/fruits');
+        const relativePath = 'Strawberry.ios.js';
+        const file = path.join(root, relativePath);
+        const canonicalPath = path.join('fruits', relativePath);
+        const generic = path.join(root, 'Strawberry.js');
+        const emitter = mockEmitters[root];
+        expect(hasteMap.getModule('Strawberry', 'ios')).toBe(generic);
+        mockFs[file] = '// iOS';
+        emitter.emitFileEvent({
+          event: 'touch',
+          relativePath,
+          metadata: MOCK_CHANGE_FILE,
+        });
+        const added = await waitForItToChange(fileMap);
+        expect(hasteMap.getModule('Strawberry', 'ios')).toBe(file);
+        expect(getPluginChanges(added, hasteMap)?.changedNames).toEqual(
+          new Set(['Strawberry']),
+        );
+        expectChanges(added.changes, {
+          removedFiles: [[canonicalPath, {isSymlink: true, modifiedTime: 32}]],
+          addedFiles: [[canonicalPath, {isSymlink: false, modifiedTime: 45}]],
+        });
+
+        mockFs[file] = {link: 'Strawberry.js'};
+        emitter.emitFileEvent({event: 'delete', relativePath});
+        emitter.emitFileEvent({
+          event: 'touch',
+          relativePath,
+          metadata: MOCK_CHANGE_LINK,
+        });
+        const removed = await waitForItToChange(fileMap);
+        expect(hasteMap.getModule('Strawberry', 'ios')).toBe(generic);
+        expect(getPluginChanges(removed, hasteMap)?.changedNames).toEqual(
+          new Set(['Strawberry']),
+        );
+        expectChanges(removed.changes, {
+          removedFiles: [[canonicalPath, {isSymlink: false, modifiedTime: 45}]],
+          addedFiles: [[canonicalPath, {isSymlink: true, modifiedTime: 46}]],
+        });
+      },
+      {
+        config: {enableSymlinks: true},
+        mockFs: {
+          [p('/project/fruits/Strawberry.js')]: '// generic',
+          [p('/project/fruits/Strawberry.ios.js')]: {link: 'Strawberry.js'},
+        },
+      },
+    );
+
+    fm_it(
       'symlink deletion is handled without affecting the symlink target',
       async ({fileMap, hasteMap}) => {
         const {fileSystem} = await fileMap.build();

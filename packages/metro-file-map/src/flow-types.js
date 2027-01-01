@@ -672,6 +672,7 @@ export interface FileSystemListener {
   directoryRemoved(canonicalPath: CanonicalPath): void;
 
   fileAdded(canonicalPath: CanonicalPath, data: FileMetadata): void;
+  // The previous and current entries must be of the same kind.
   fileModified(
     canonicalPath: CanonicalPath,
     oldData: FileMetadata,
@@ -680,6 +681,11 @@ export interface FileSystemListener {
   fileRemoved(canonicalPath: CanonicalPath, data: FileMetadata): void;
 }
 
+/**
+ * Net changes per path and kind. Replacing a regular file with a symlink or
+ * vice versa removes one and adds the other at the same path. Apply removals
+ * before additions. Retargeting a symlink is a modification.
+ */
 export interface ReadonlyFileSystemChanges<out T = FileMetadata> {
   readonly addedDirectories: Iterable<CanonicalPath>;
   readonly removedDirectories: Iterable<CanonicalPath>;
