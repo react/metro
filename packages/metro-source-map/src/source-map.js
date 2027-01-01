@@ -221,7 +221,7 @@ function fromRawMappingsImpl(
         `Unexpected module with full source map found: ${mod.path}`,
       );
     }
-    carryOver = carryOver + countLines(code);
+    carryOver = carryOver + (mod.lineCount ?? countLines(code));
     return false;
   }
 
@@ -308,7 +308,7 @@ function fromRawMappingsIndexed(
         map: toIndexMapSection(mod),
       });
     }
-    carryOver = carryOver + countLines(mod.code);
+    carryOver = carryOver + (mod.lineCount ?? countLines(mod.code));
   }
 
   return new IndexedSourceMapResult(sections);
