@@ -45,6 +45,14 @@ test('varies with unstable_supportsInlineModules', () => {
   ).not.toBe(getCacheKey(baseConfig));
 });
 
+test('varies with a RegExp in minifierConfig', () => {
+  expect(
+    getCacheKey({...baseConfig, minifierConfig: {keep_fnames: /^Foo/}}),
+  ).not.toBe(
+    getCacheKey({...baseConfig, minifierConfig: {keep_fnames: /^Bar/}}),
+  );
+});
+
 describe('unstable_moduleIRAnalyzers', () => {
   let dir;
   const writeAnalyzer = (name: string, code: string): string => {

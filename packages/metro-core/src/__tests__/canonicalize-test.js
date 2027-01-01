@@ -147,6 +147,14 @@ describe('canonicalize', () => {
     );
   });
 
+  test('works with JSON.stringify for RegExps', () => {
+    const stringify = (value: unknown) => JSON.stringify(value, canonicalize);
+
+    expect(stringify({a: /^x/})).toBe(stringify({a: /^x/}));
+    expect(stringify({a: /^x/})).not.toBe(stringify({a: /^y/}));
+    expect(stringify({a: /^x/})).not.toBe(stringify({a: /^x/i}));
+  });
+
   test('works with JSON.stringify for objects with no prototype', () => {
     const obj1 = Object.create(null);
     // $FlowFixMe[prop-missing]
