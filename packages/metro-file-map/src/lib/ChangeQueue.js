@@ -64,6 +64,9 @@ type ChangeQueueOptions = Readonly<{
   onChange: (event: ChangeEvent) => void,
   // Called when a watcher event can't be applied.
   onError: (error: Error) => void,
+  // Called when a changed file can't be read (EACCES) and is treated as
+  // missing, so that it does not disappear silently.
+  onUnreadableFile: (code: string, normalPath: string) => void,
   perfLoggerFactory: ?PerfLoggerFactory,
   // Fill in the metadata of an added or modified file.
   processFile: (normalPath: string, metadata: FileMetadata) => Promise<void>,
@@ -266,7 +269,11 @@ export class ChangeQueue {
         // watcher, but an unreadable (EACCES) one will not, and keeping
         // its existing entry would leave stale metadata (e.g. its old
         // SHA-1) in the map. Removing a file the map doesn't have is a
-        // no-op.
+        // no-op. Warn on EACCES so the file does not disappear silently;
+        // ENOENT is a normal deletion race and stays quiet.
+        if (e.code === 'EACCES') {
+          this.#options.onUnreadableFile(e.code, relativeFilePath);
+        }
         enqueueEvent({
           clock: change.clock,
           relativeFilePath,

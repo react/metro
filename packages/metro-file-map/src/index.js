@@ -840,6 +840,14 @@ export default class FileMap extends EventEmitter {
       /* $FlowFixMe[incompatible-type] Error exposed after improved typing of
        * Array.{includes,indexOf,lastIndexOf} */
       if (['ENOENT', 'EACCES'].includes(error.code)) {
+        if (error.code === 'EACCES') {
+          // This branch is reached when a file is processed eagerly
+          // (e.g. computeSha1, or a plugin worker) and processing fails.
+          // An unreadable file won't be reported any other way, so warn
+          // instead of silently dropping it from the file map. ENOENT is
+          // a normal deletion race and stays quiet.
+          this.#warnUnreadableFile(error.code, normalFilePath);
+        }
         delta.changedFiles.delete(normalFilePath);
         fileSystem.remove(normalFilePath, changeAggregator);
       } else {
@@ -906,6 +914,16 @@ export default class FileMap extends EventEmitter {
     this.#startupPerfLogger?.point('persist_end');
   }
 
+  // Warn that a file is being skipped because it can't be read, instead
+  // of dropping it from the file map silently.
+  #warnUnreadableFile(code: string, normalPath: string): void {
+    this.#console.warn(
+      `Error "${code}" reading "${this.#pathUtils.normalToAbsolute(
+        normalPath,
+      )}", skipping. Add this file to your ignore list to exclude it.`,
+    );
+  }
+
   #createChangeQueue(
     watcher: Watcher,
     fileSystem: TreeFS,
@@ -926,6 +944,9 @@ export default class FileMap extends EventEmitter {
           // $FlowFixMe[incompatible-type]
           `metro-file-map: watch error:\n  ${error.stack}\n`,
         );
+      },
+      onUnreadableFile: (code, normalPath) => {
+        this.#warnUnreadableFile(code, normalPath);
       },
       perfLoggerFactory: this.#options.perfLoggerFactory,
       processFile: async (normalPath, fileMetadata) => {
