@@ -901,8 +901,13 @@ export const getCacheKey = (
       : []),
   ]);
 
-  // $FlowFixMe[unsupported-syntax]
-  const babelTransformer = require(babelTransformerPath) as BabelTransformer;
+  // $FlowFixMe[unsupported-syntax] dynamic require
+  const mod = require(babelTransformerPath);
+  // `getCacheKey` may be on the default export, like `transform`.
+  const babelTransformer: BabelTransformer =
+    mod.__esModule === true && mod.default?.getCacheKey != null
+      ? mod.default
+      : mod;
 
   // Get cache key from babel transformer, which may include user's babel config files
   const babelTransformerCacheKey = babelTransformer.getCacheKey
