@@ -112,6 +112,10 @@ describe('babelTransformerPath', () => {
       'an ES module with a default and a named export',
       'exports.__esModule = true; exports.default = {transform}; exports.getCacheKey = getCacheKey;',
     ],
+    [
+      'an ES module whose default export has its own',
+      "exports.__esModule = true; exports.default = {transform, getCacheKey}; exports.getCacheKey = () => 'unused';",
+    ],
   ])("includes the transformer's own cache key from %s", (_, exportCode) => {
     const babelTransformerPath = path.join(dir, 'transformer.js');
     fs.writeFileSync(

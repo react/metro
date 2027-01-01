@@ -905,7 +905,7 @@ export const getCacheKey = (
   const mod = require(babelTransformerPath);
   // `getCacheKey` may be on the default export, like `transform`.
   const babelTransformer: BabelTransformer =
-    mod.getCacheKey == null && mod.__esModule === true && 'default' in mod
+    mod.__esModule === true && mod.default?.getCacheKey != null
       ? mod.default
       : mod;
 
