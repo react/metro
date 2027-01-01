@@ -56,8 +56,11 @@ export default function formatBundlingError(
     (error instanceof Error &&
       (error.type === 'TransformError' || error.type === 'NotFoundError'))
   ) {
+    // Clients receive this as JSON, where the Maps in `observations` would be
+    // empty objects.
+    const {observations: _, ...serializedError} = serializeError(error);
     return {
-      ...serializeError(error),
+      ...serializedError,
       // Ensure the type is passed to the client.
       type: error.type,
       errors: [
