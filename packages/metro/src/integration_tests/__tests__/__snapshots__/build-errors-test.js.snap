@@ -119,3 +119,31 @@ None of these files exist:
   29 | global.x = aaaaaaaaaa as DoesNotExistT;
   30 |
 `;
+
+exports[`formatting edge cases reports resolution errors with the specifier on the second line of a multi-line loc 1`] = `
+Unable to resolve module ./does-not-exist from <dir>/cannot-resolve-multi-line-dynamic-import.js: 
+
+None of these files exist:
+  * build-errors/does-not-exist(.web.js|.native.js|.js|.web.jsx|.native.jsx|.jsx|.web.json|.native.json|.json|.web.ts|.native.ts|.ts|.web.tsx|.native.tsx|.tsx)
+  * build-errors/does-not-exist
+  12 |   // prettier-ignore
+  13 |   import(
+> 14 |     './does-not-exist');
+     |      ^
+  15 |
+`;
+
+exports[`formatting edge cases reports resolution errors with the specifier repeated after the loc 1`] = `
+Unable to resolve module ./foo from <dir>/cannot-resolve-require-with-trailing-comment.js: 
+
+None of these files exist:
+  * build-errors/foo(.web.js|.native.js|.js|.web.jsx|.native.jsx|.jsx|.web.json|.native.json|.json|.web.ts|.native.ts|.ts|.web.tsx|.native.tsx|.tsx)
+  * build-errors/foo
+  10 |
+  11 | // $FlowExpectedError[cannot-resolve-module]
+> 12 | const DoesNotExist = require('./foo'); // Not this './foo'
+     |                               ^
+  13 |
+  14 | global.x = DoesNotExist;
+  15 |
+`;
