@@ -29,6 +29,6 @@
     "cleanup-release": "test ! -e build && mv src build && mv src.real src"
   },
   "engines": {
-    "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
+    "node": "^22.18.0 || ^24.11.0 || >= 26.0.0"
   }
 }
