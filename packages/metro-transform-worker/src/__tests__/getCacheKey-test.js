@@ -90,3 +90,39 @@ describe('unstable_moduleIRAnalyzers', () => {
     ).toBe(getCacheKey({...baseConfig, unstable_moduleIRAnalyzers: {a: two}}));
   });
 });
+
+describe('babelTransformerPath', () => {
+  let dir;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metro-babel-transformer-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+
+  test.each([
+    ['a CommonJS module', 'module.exports = {transform, getCacheKey};'],
+    [
+      'an ES module with a default export',
+      'exports.__esModule = true; exports.default = {transform, getCacheKey};',
+    ],
+    [
+      'an ES module with a default and a named export',
+      'exports.__esModule = true; exports.default = {transform}; exports.getCacheKey = getCacheKey;',
+    ],
+  ])("includes the transformer's own cache key from %s", (_, exportCode) => {
+    const babelTransformerPath = path.join(dir, 'transformer.js');
+    fs.writeFileSync(
+      babelTransformerPath,
+      `const transform = () => {};
+      const getCacheKey = ({projectRoot}) => 'key for ' + projectRoot;
+      ${exportCode}`,
+    );
+
+    expect(
+      getCacheKey({...baseConfig, babelTransformerPath}, {projectRoot: '/app'}),
+    ).toContain('key for /app');
+  });
+});
