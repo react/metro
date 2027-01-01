@@ -349,6 +349,27 @@ describe('fromRawMappingsIndexed', () => {
     expect(s1.map.x_google_ignoreList).toEqual([0]);
   });
 
+  test('offsets each section by lineCount, counting lines if absent', () => {
+    const mod = (code: string, lineCount?: number) => ({
+      code,
+      functionMap: null,
+      map: makeVlqMap('AAAA', []),
+      source: 'src',
+      path: 'file.js',
+      isIgnored: false,
+      lineCount,
+    });
+    const map = asIndexMap(
+      fromRawMappingsIndexed([
+        // A deliberately different count shows that `code` isn't rescanned.
+        mod('x', 2),
+        mod(lines(3)),
+        mod('x'),
+      ]).toMap(),
+    );
+    expect(map.sections.map(section => section.offset.line)).toEqual([0, 2, 5]);
+  });
+
   test('preserves functionMap as per-section x_facebook_sources', () => {
     const functionMap = {names: ['<global>'], mappings: 'AAA'};
     const map = asIndexMap(
