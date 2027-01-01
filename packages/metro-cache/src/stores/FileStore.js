@@ -19,6 +19,7 @@ import path from 'node:path';
 const BINARY_MARKER = 0x01;
 const BINARY_MARKER_BUFFER = Buffer.from([BINARY_MARKER]);
 const RENAME_CONFLICT_CODES = new Set(['EACCES', 'EBUSY', 'EPERM']);
+const TRASH_PATTERN = /^[0-9a-f]{2}\.\d+\.[0-9a-f]{8}\.trash$/;
 
 export type Options = Readonly<{
   root: string,
@@ -107,12 +108,51 @@ export default class FileStore<T> {
     );
   }
 
-  #removeDirs() {
+  #removeDirs(): void {
     for (let i = 0; i < 256; i++) {
-      fs.rmSync(path.join(this.#root, ('0' + i.toString(16)).slice(-2)), {
-        force: true,
-        recursive: true,
-      });
+      const dir = path.join(this.#root, ('0' + i.toString(16)).slice(-2));
+      // Another process may write to this directory while it is removed.
+      // Moving it aside first sends those writes to a fresh directory.
+      const trash = `${dir}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.trash`;
+      try {
+        fs.renameSync(dir, trash);
+      } catch (err) {
+        if (err.code === 'ENOENT') {
+          continue;
+        }
+        // Some file systems refuse the rename, e.g. Windows while another
+        // process holds a file in it open, or overlayfs. Remove it in place.
+        try {
+          fs.rmSync(dir, {force: true, recursive: true, maxRetries: 3});
+        } catch (rmError) {
+          if (rmError.code !== 'ENOTEMPTY') {
+            throw rmError;
+          }
+        }
+        continue;
+      }
+      this.#removeTrash(trash);
+    }
+
+    let entries;
+    try {
+      entries = fs.readdirSync(this.#root);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (TRASH_PATTERN.test(entry)) {
+        this.#removeTrash(path.join(this.#root, entry));
+      }
+    }
+  }
+
+  #removeTrash(trash: string): void {
+    try {
+      fs.rmSync(trash, {force: true, recursive: true});
+    } catch {
+      // A write already under way may still land here. Nothing reads from
+      // it, so a later clear removes it.
     }
   }
 }
