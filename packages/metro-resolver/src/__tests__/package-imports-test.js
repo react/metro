@@ -68,6 +68,9 @@ describe('import subpath patterns resolution support', () => {
       [p('/root/node_modules/test-pkg/src/features/foo.js.js')]: '',
       [p('/root/node_modules/test-pkg/src/features/bar/Bar.js')]: '',
       [p('/root/node_modules/test-pkg/src/features/baz.native.js')]: '',
+      [p('/root/node_modules/test-pkg/src/features/$price.js')]: '',
+      [p('/root/node_modules/test-pkg/src/features/$$price.js')]: '',
+      [p('/root/node_modules/test-pkg/src/features/a$&b.js')]: '',
     }),
     originModulePath: p('/root/node_modules/test-pkg/src/index.js'),
   };
@@ -108,6 +111,16 @@ describe('import subpath patterns resolution support', () => {
     expect(() => Resolver.resolve(context, '#features/bar', null)).toThrow();
     expect(logWarning).toHaveBeenCalledTimes(2);
   });
+
+  test.each(['$price', '$$price', 'a$&b'])(
+    'inserts a match containing "$" literally: %s',
+    name => {
+      expect(Resolver.resolve(baseContext, `#features/${name}`, null)).toEqual({
+        type: 'sourceFile',
+        filePath: p(`/root/node_modules/test-pkg/src/features/${name}.js`),
+      });
+    },
+  );
 });
 
 describe('import subpath conditional imports resolution', () => {
