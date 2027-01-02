@@ -12,6 +12,7 @@
 import type {DeltaResult, Module, ReadOnlyGraph} from '../types';
 import type {HmrModule} from 'metro-runtime/src/modules/types';
 
+import hasLiveBindings from '../../lib/hasLiveBindings';
 import {
   VIRTUAL_MODULE_URL_PARAM,
   getModuleSourcePath,
@@ -108,6 +109,9 @@ function prepareModule(
     platform: graph.transformOptions.platform,
     sourceUrl: options.clientUrl.toString(),
     dev: true,
+    unstable_liveBindings: hasLiveBindings(
+      graph.transformOptions.customTransformOptions,
+    ),
   });
 
   const inverseDependencies = getInverseDependencies(module.path, graph);

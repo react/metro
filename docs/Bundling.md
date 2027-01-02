@@ -42,6 +42,8 @@ __r(0);
 
 `__d` registers a module under its ID, and `__r` runs a module by ID. Both are defined by Metro's runtime, included at the start of the bundle. In development builds, each `__d` call also gets the module's path as a last argument, e.g. `"index.js"`.
 
+With [`unstable_liveBindings`](./Configuration.md#gettransformoptions), a `__d` call has a number of flags for the module system after the dependencies, e.g. `__d(factory, 0, [1], 2)`, where `2` has the module system mark the module's exports as an ES module's. Production builds leave the flags out when they are `0`, and write `null` for the dependencies of a module that has flags and no dependencies. Development builds always write the flags, before the module's path: `__d(factory, 0, [1], 2, "index.js")`.
+
 The string `_$$_METRO_` is reserved for identifiers that Metro generates for a serializer to find, such as `_$$_METRO_MODULE_ID`. To prevent accidental collisions, Metro's default transformer fails with an error on any source or JSON file containing the string, including in a comment or string literal. Custom transforms (e.g. Babel plugins) should not generate this string unless they expect Metro to process it. Metro's serializers replace `_$$_METRO_MODULE_ID` with the ID of the module that contains it.
 
 Modules refer to each other by numeric IDs assigned at build time, not by path. That's why `require()` needs a path known at build time, and dynamic requires such as `require('./images/' + name)` aren't supported (see [`require()`](./ModuleAPI.md#require)).

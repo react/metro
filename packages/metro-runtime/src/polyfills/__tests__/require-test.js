@@ -3145,6 +3145,16 @@ describe('require', () => {
     );
     const createLiveModuleSystem = dev =>
       createModuleSystemFor(moduleSystem, dev, '', true);
+    // As Metro defines a module with `unstable_liveBindings`, with its flags
+    // before its name.
+    const createLiveModule = (
+      moduleSystem,
+      moduleId,
+      verboseName,
+      factory,
+      dependencyMap = [],
+      flags = 0,
+    ) => moduleSystem.__d(factory, moduleId, dependencyMap, flags, verboseName);
 
     describe.each([[false], [true]])(
       'in the default import slot (dev: %s)',
@@ -3152,7 +3162,7 @@ describe('require', () => {
         test('factories read the default export through an object', () => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'foo.js',
@@ -3169,7 +3179,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'bar.js',
@@ -3182,7 +3192,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             2,
             'baz.js',
@@ -3191,7 +3201,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             3,
             'qux.js',
@@ -3208,7 +3218,7 @@ describe('require', () => {
           createLiveModuleSystem(dev);
           let readDefault;
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'foo.js',
@@ -3219,7 +3229,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'bar.js',
@@ -3237,7 +3247,7 @@ describe('require', () => {
         test('importDefault on require returns the default export', () => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'foo.js',
@@ -3254,7 +3264,7 @@ describe('require', () => {
           createLiveModuleSystem(dev);
 
           const reads = [];
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'cjs.js',
@@ -3263,7 +3273,7 @@ describe('require', () => {
               module.exports = 'cjs';
             },
           );
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'bar.js',
@@ -3319,7 +3329,7 @@ describe('require', () => {
         dev => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'barrel.js',
@@ -3352,7 +3362,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'source.js',
@@ -3379,7 +3389,7 @@ describe('require', () => {
           );
 
           let lazyReads = 0;
-          createModule(
+          createLiveModule(
             moduleSystem,
             2,
             'cjs.js',
@@ -3433,7 +3443,7 @@ describe('require', () => {
           createLiveModuleSystem(dev);
           const seen = [];
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'source.js',
@@ -3467,7 +3477,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'barrel.js',
@@ -3493,7 +3503,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             2,
             'cjs.js',
@@ -3530,7 +3540,7 @@ describe('require', () => {
       test('exports the default of a module that exports nothing', () => {
         createLiveModuleSystem(false);
 
-        createModule(
+        createLiveModule(
           moduleSystem,
           0,
           'barrel.js',
@@ -3548,7 +3558,7 @@ describe('require', () => {
             linkExports(1, exports, ['D'], ['default']);
           },
         );
-        createModule(
+        createLiveModule(
           moduleSystem,
           1,
           'cjs.js',
@@ -3565,7 +3575,7 @@ describe('require', () => {
         const Refresh = createReactRefreshMock(moduleSystem);
         jest.spyOn(Refresh, 'register');
 
-        createModule(
+        createLiveModule(
           moduleSystem,
           0,
           'source.js',
@@ -3594,7 +3604,7 @@ describe('require', () => {
         );
 
         let lazyReads = 0;
-        createModule(
+        createLiveModule(
           moduleSystem,
           1,
           'barrel.js',
@@ -3615,7 +3625,7 @@ describe('require', () => {
         );
 
         const Component = function Component() {};
-        createModule(
+        createLiveModule(
           moduleSystem,
           2,
           'cjs.js',
@@ -3654,7 +3664,7 @@ describe('require', () => {
         jest.spyOn(Refresh, 'register');
 
         const evaluated = [];
-        createModule(
+        createLiveModule(
           moduleSystem,
           0,
           'barrel.js',
@@ -3672,7 +3682,7 @@ describe('require', () => {
             linkExports(1, ['Component'], exports);
           },
         );
-        createModule(
+        createLiveModule(
           moduleSystem,
           1,
           'source.js',
@@ -3694,7 +3704,7 @@ describe('require', () => {
         dev => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'barrel.js',
@@ -3721,7 +3731,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'source.js',
@@ -3747,7 +3757,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             2,
             'cjs.js',
@@ -3765,7 +3775,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             3,
             'empty.js',
@@ -3801,7 +3811,7 @@ describe('require', () => {
           createLiveModuleSystem(dev);
           const seen = [];
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'source.js',
@@ -3826,7 +3836,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'barrel.js',
@@ -3847,7 +3857,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             2,
             'other-barrel.js',
@@ -3890,7 +3900,7 @@ describe('require', () => {
         dev => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'cjs.js',
@@ -3910,7 +3920,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'barrel.js',
@@ -3938,7 +3948,7 @@ describe('require', () => {
       test('exports only the names given from a module that is waiting to export all of another', () => {
         createLiveModuleSystem(false);
 
-        createModule(
+        createLiveModule(
           moduleSystem,
           0,
           'source.js',
@@ -3952,13 +3962,13 @@ describe('require', () => {
           },
         );
 
-        createModule(moduleSystem, 1, 'barrel.js', (...args) => {
+        createLiveModule(moduleSystem, 1, 'barrel.js', (...args) => {
           const [exports, , linkExports] = args.slice(5);
           esModule(exports);
           linkExports(0, exports);
         });
 
-        createModule(moduleSystem, 2, 'named.js', (...args) => {
+        createLiveModule(moduleSystem, 2, 'named.js', (...args) => {
           const [exports, , linkExports] = args.slice(5);
           esModule(exports);
           linkExports(1, exports, ['a']);
@@ -3974,7 +3984,7 @@ describe('require', () => {
         dev => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'source.js',
@@ -3995,7 +4005,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             1,
             'barrel.js',
@@ -4015,7 +4025,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             2,
             'later-barrel.js',
@@ -4034,7 +4044,7 @@ describe('require', () => {
             },
           );
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             3,
             'named-barrel.js',
@@ -4080,7 +4090,7 @@ describe('require', () => {
         dev => {
           createLiveModuleSystem(dev);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'source.js',
@@ -4108,7 +4118,7 @@ describe('require', () => {
           );
 
           const barrel = (id, sourceId) =>
-            createModule(
+            createLiveModule(
               moduleSystem,
               id,
               'barrel' + id + '.js',
@@ -4131,7 +4141,7 @@ describe('require', () => {
           barrel(2, 0);
           barrel(3, 2);
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             5,
             'barrel5.js',
@@ -4150,7 +4160,7 @@ describe('require', () => {
               require(6);
             },
           );
-          createModule(
+          createLiveModule(
             moduleSystem,
             4,
             'barrel4.js',
@@ -4170,7 +4180,7 @@ describe('require', () => {
               exports.own4 = 4;
             },
           );
-          createModule(
+          createLiveModule(
             moduleSystem,
             6,
             'barrel6.js',
@@ -4189,7 +4199,7 @@ describe('require', () => {
             },
           );
           barrel(7, 4);
-          createModule(
+          createLiveModule(
             moduleSystem,
             8,
             'named.js',
@@ -4232,7 +4242,7 @@ describe('require', () => {
 
       describe('lazy', () => {
         const defineSource = (id, evaluated) =>
-          createModule(
+          createLiveModule(
             moduleSystem,
             id,
             'source.js',
@@ -4265,7 +4275,7 @@ describe('require', () => {
             createLiveModuleSystem(dev);
             const evaluated = [];
 
-            createModule(
+            createLiveModule(
               moduleSystem,
               0,
               'barrel.js',
@@ -4293,7 +4303,7 @@ describe('require', () => {
               },
             );
             defineSource(1, evaluated);
-            createModule(
+            createLiveModule(
               moduleSystem,
               2,
               'cjs.js',
@@ -4375,7 +4385,7 @@ describe('require', () => {
             createLiveModuleSystem(dev);
             const seen = [];
 
-            createModule(
+            createLiveModule(
               moduleSystem,
               0,
               'barrel.js',
@@ -4394,7 +4404,7 @@ describe('require', () => {
                 linkExports(2, ['C'], exports, ['default']);
               },
             );
-            createModule(
+            createLiveModule(
               moduleSystem,
               1,
               'source.js',
@@ -4416,7 +4426,7 @@ describe('require', () => {
                 seen.push([barrel.a, barrel.D]);
               },
             );
-            createModule(
+            createLiveModule(
               moduleSystem,
               2,
               'cjs.js',
@@ -4463,7 +4473,7 @@ describe('require', () => {
             createLiveModuleSystem(dev);
             const seen = [];
 
-            createModule(
+            createLiveModule(
               moduleSystem,
               0,
               'source.js',
@@ -4484,7 +4494,7 @@ describe('require', () => {
                 seen.push(barrel.a);
               },
             );
-            createModule(
+            createLiveModule(
               moduleSystem,
               1,
               'barrel.js',
@@ -4513,7 +4523,7 @@ describe('require', () => {
           createLiveModuleSystem(false);
           let evaluations = 0;
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'barrel.js',
@@ -4531,7 +4541,7 @@ describe('require', () => {
               linkExports(1, ['a'], exports);
             },
           );
-          createModule(moduleSystem, 1, 'source.js', () => {
+          createLiveModule(moduleSystem, 1, 'source.js', () => {
             evaluations++;
             throw new Error('source.js failed');
           });
@@ -4547,7 +4557,7 @@ describe('require', () => {
           createLiveModuleSystem(false);
           const evaluated = [];
 
-          createModule(
+          createLiveModule(
             moduleSystem,
             0,
             'barrel.js',
@@ -4581,7 +4591,7 @@ describe('require', () => {
             createLiveModuleSystem(dev);
             const evaluated = [];
 
-            createModule(
+            createLiveModule(
               moduleSystem,
               0,
               'outer.js',
@@ -4600,7 +4610,7 @@ describe('require', () => {
                 linkExports(1, exports, ['b', 'n'], ['a', 'count']);
               },
             );
-            createModule(
+            createLiveModule(
               moduleSystem,
               1,
               'barrel.js',
@@ -4640,6 +4650,322 @@ describe('require', () => {
             }).toThrow(TypeError);
           },
         );
+      });
+    });
+
+    describe('modules defined as ES modules', () => {
+      const MARKER = {
+        configurable: false,
+        enumerable: false,
+        value: true,
+        writable: false,
+      };
+      const marker = exports =>
+        Object.getOwnPropertyDescriptor(exports, '__esModule');
+
+      const defineWith =
+        flags => (factory, moduleId, dependencyMap, verboseName, inverse) =>
+          moduleSystem.__d(
+            factory,
+            moduleId,
+            dependencyMap,
+            flags,
+            verboseName,
+            inverse,
+          );
+      const defineCommonJS = defineWith(0);
+      const defineESModule = defineWith(2);
+
+      test('takes a production module without flags as one with none', () => {
+        createLiveModuleSystem(false);
+        const seen = [];
+        const factory = (g, r, i, a, module, exports) => {
+          seen.push(marker(exports));
+        };
+        moduleSystem.__d(factory, 0);
+        moduleSystem.__d(factory, 1, [0]);
+        moduleSystem.__d(factory, 2, null, 2);
+        [0, 1, 2].forEach(moduleSystem.__r);
+        expect(seen).toStrictEqual([undefined, undefined, MARKER]);
+      });
+
+      test.each([
+        // As a serializer that writes no flags defines a module.
+        [['esm.js'], 'esm.js'],
+        [['esm.js', {0: []}], 'esm.js'],
+        [[], '7'],
+        [[null, 'esm.js'], '7'],
+      ])(
+        'throws in development for a module defined with %j after its dependencies',
+        (rest, name) => {
+          createLiveModuleSystem(true);
+          const message =
+            `Module ${name} was defined without flags. With ` +
+            '`unstable_liveBindings`, the fourth argument of `__d` must be a number';
+          expect(() => moduleSystem.__d(() => {}, 7, [], ...rest)).toThrow(
+            message,
+          );
+          // Whether the module system has the module or not.
+          createLiveModule(moduleSystem, 7, 'defined.js', () => {});
+          expect(() => moduleSystem.__d(() => {}, 7, [], ...rest)).toThrow(
+            message,
+          );
+        },
+      );
+
+      test.each([
+        [true, {flags: 2}],
+        [false, {hasError: false}],
+      ])(
+        'records the flags in place of hasError (live bindings: %s)',
+        (liveBindings, expected) => {
+          createModuleSystemFor(moduleSystem, true, '', liveBindings);
+          if (liveBindings) {
+            defineESModule(() => {}, 0, [], 'a.js');
+          } else {
+            createModule(moduleSystem, 0, 'a.js', () => {});
+          }
+          const record = moduleSystem.__r.getModules().get(0);
+          expect(Object.keys(record).sort()).toEqual(
+            [
+              'dependencyMap',
+              'factory',
+              'hot',
+              'importedAll',
+              'importedDefault',
+              'isInitialized',
+              'publicModule',
+              'verboseName',
+              ...Object.keys(expected),
+            ].sort(),
+          );
+          expect(record).toMatchObject({isInitialized: false, ...expected});
+        },
+      );
+
+      test.each([
+        [2, 0, [MARKER, undefined]],
+        [0, 2, [undefined, MARKER]],
+      ])(
+        'runs a module in error with flags %d that a hot update defines with %d',
+        (flags, nextFlags, expected) => {
+          createLiveModuleSystem(true);
+          const error = new Error('thrown while loading');
+          const seen = [];
+          let throws = true;
+          const factory = (g, r, i, a, module, exports) => {
+            module.hot.accept();
+            seen.push(marker(exports));
+            if (throws) {
+              throw error;
+            }
+          };
+          const getFlags = () => moduleSystem.__r.getModules().get(0).flags;
+          defineWith(flags)(factory, 0, [], 'a.js');
+          jest.spyOn(console, 'error').mockImplementation(() => {});
+          expect(() => moduleSystem.__r(0)).toThrowStrictEquals(error);
+          expect(() => moduleSystem.__r(0)).toThrowStrictEquals(error);
+          expect(getFlags()).toBe(flags + 1);
+
+          throws = false;
+          defineWith(nextFlags)(factory, 0, [], 'a.js', {0: []});
+          expect(seen).toStrictEqual(expected);
+          expect(getFlags()).toBe(nextFlags);
+        },
+      );
+
+      test('keeps a module out of error when its hot update throws', () => {
+        createLiveModuleSystem(true);
+        const factory = (g, r, i, a, module, exports) => {
+          module.hot.accept();
+          exports.a = 1;
+        };
+        defineESModule(factory, 0, [], 'a.js');
+        const exports = moduleSystem.__r(0);
+
+        moduleSystem.ErrorUtils = {reportFatalError: jest.fn()};
+        defineESModule(
+          () => {
+            throw new Error('thrown while loading');
+          },
+          0,
+          [],
+          'a.js',
+          {0: []},
+        );
+        expect(moduleSystem.ErrorUtils.reportFatalError).toHaveBeenCalled();
+        expect(moduleSystem.__r(0)).toBe(exports);
+        expect(moduleSystem.__r.getModules().get(0).flags).toBe(2);
+      });
+
+      test.each([[true], [false]])(
+        'marks the exports of a module with the flag before it runs (dev: %s)',
+        dev => {
+          createLiveModuleSystem(dev);
+          const seen = [];
+          const factory = (g, r, i, a, module, exports) => {
+            seen.push(marker(exports));
+            exports.a = r(1);
+          };
+          defineESModule(factory, 0, [], 'esm.js');
+          // Not defined again.
+          defineESModule(() => seen.push('redefined'), 0, [], 'esm.js');
+          createLiveModule(moduleSystem, 1, 'cjs.js', (g, r, i, a, module) => {
+            seen.push(marker(module.exports));
+            // While the ES module is loading.
+            seen.push(marker(r(0)));
+          });
+
+          expect(Object.keys(moduleSystem.__r(0))).toEqual(['a']);
+          expect(seen).toStrictEqual([MARKER, undefined, MARKER]);
+          expect(moduleSystem.__r(0)).toBe(moduleSystem.__r(0));
+          if (dev) {
+            expect(moduleSystem.__r('esm.js')).toBe(moduleSystem.__r(0));
+          }
+        },
+      );
+
+      test.each([
+        ['an ES module', 2, MARKER],
+        ['CommonJS', 0, undefined],
+      ])(
+        'runs a module that threw again as %s when it was defined as one',
+        (_, flags, expected) => {
+          createLiveModuleSystem(true);
+          const seen = [];
+          const error = new Error('thrown while loading');
+          let parentThrows = false;
+          defineWith(flags)(
+            (g, r, i, a, module, exports) => {
+              seen.push(marker(exports));
+              module.hot.accept();
+              r(1);
+              if (parentThrows) {
+                throw error;
+              }
+            },
+            0,
+            [],
+            'parent.js',
+          );
+          createLiveModule(moduleSystem, 1, 'child.js', () => {
+            throw error;
+          });
+          jest.spyOn(console, 'error').mockImplementation(() => {});
+          expect(() => moduleSystem.__r(0)).toThrowStrictEquals(error);
+          expect(() => moduleSystem.__r(0)).toThrowStrictEquals(error);
+
+          // An edit to the child runs the parent again.
+          const inverseDependencies = {1: [0], 0: []};
+          const editChild = () =>
+            defineCommonJS(() => {}, 1, [], 'child.js', inverseDependencies);
+          editChild();
+          expect(seen).toStrictEqual([expected, expected]);
+
+          // So it does after the parent throws when it runs again.
+          moduleSystem.ErrorUtils = {reportFatalError: jest.fn()};
+          parentThrows = true;
+          editChild();
+          parentThrows = false;
+          editChild();
+          expect(seen).toStrictEqual(new Array(4).fill(expected));
+        },
+      );
+
+      test('marks a module again when a hot update runs it, as it is then defined', () => {
+        createLiveModuleSystem(true);
+        const seen = [];
+        let parentThrows = false;
+        const factory = name => (g, r, i, a, module, exports) => {
+          seen.push([name, marker(exports)]);
+          if (name.startsWith('parent')) {
+            r(1);
+            module.hot.accept();
+            if (parentThrows) {
+              throw new Error('thrown while loading');
+            }
+          }
+        };
+        const inverseDependencies = {1: [0], 0: []};
+        defineESModule(factory('parent'), 0, [], 'parent.js');
+        defineESModule(factory('esm'), 1, [], 'child.js');
+        moduleSystem.__r(0);
+        expect(seen).toStrictEqual([
+          ['parent', MARKER],
+          ['esm', MARKER],
+        ]);
+
+        // An edit to CommonJS. The parent runs again as the ES module it is.
+        seen.length = 0;
+        defineCommonJS(factory('cjs'), 1, [], 'child.js', inverseDependencies);
+        expect(seen).toStrictEqual([
+          ['cjs', undefined],
+          ['parent', MARKER],
+        ]);
+
+        // An edit that throws, which keeps the module as it last ran.
+        seen.length = 0;
+        moduleSystem.ErrorUtils = {reportFatalError: jest.fn()};
+        defineESModule(
+          () => {
+            throw new Error('thrown while loading');
+          },
+          1,
+          [],
+          'child.js',
+          inverseDependencies,
+        );
+        expect(moduleSystem.ErrorUtils.reportFatalError).toHaveBeenCalled();
+        expect(seen).toStrictEqual([]);
+
+        // An edit back to an ES module, after which the parent throws.
+        const edit = () =>
+          defineESModule(
+            factory('esm'),
+            1,
+            [],
+            'child.js',
+            inverseDependencies,
+          );
+        parentThrows = true;
+        edit();
+        parentThrows = false;
+        edit();
+        expect(seen).toStrictEqual([
+          ['esm', MARKER],
+          ['parent', MARKER],
+          ['esm', MARKER],
+          ['parent', MARKER],
+        ]);
+
+        // An edit to the parent, as CommonJS, runs only the parent.
+        seen.length = 0;
+        defineCommonJS(
+          factory('parent as cjs'),
+          0,
+          [],
+          'parent.js',
+          inverseDependencies,
+        );
+        expect(seen).toStrictEqual([['parent as cjs', undefined]]);
+      });
+
+      test('defines a module that has not run as a hot update defines it', () => {
+        createLiveModuleSystem(true);
+        const seen = [];
+        const factory = name => (g, r, i, a, module, exports) => {
+          seen.push([name, marker(exports)]);
+        };
+        createLiveModule(moduleSystem, 0, 'a.js', factory('cjs'));
+        defineESModule(factory('esm'), 1, [], 'b.js');
+        defineESModule(factory('esm'), 0, [], 'a.js', {0: []});
+        defineCommonJS(factory('cjs'), 1, [], 'b.js', {1: []});
+        moduleSystem.__r(0);
+        moduleSystem.__r(1);
+        expect(seen).toStrictEqual([
+          ['esm', MARKER],
+          ['cjs', undefined],
+        ]);
       });
     });
   });

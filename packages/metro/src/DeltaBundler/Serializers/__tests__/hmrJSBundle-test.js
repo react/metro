@@ -296,3 +296,43 @@ test('async paths in updated modules carry the platform of the bundle', () => {
     '"paths":{"0":"/chunk.ios.js.bundle?lazy=true&platform=ios&modulesOnly=true&runModule=false"}',
   );
 });
+
+test('defines the modules of a graph with live bindings with their flags', () => {
+  const esModule: Module<> = {
+    ...barModule,
+    output: [
+      {
+        type: 'js/module',
+        data: {
+          ...barModule.output[0].data,
+          // $FlowFixMe[incompatible-type] Set by the transform worker.
+          unstable_isMarkedByModuleSystem: true,
+        },
+      },
+    ],
+  };
+  const {added, modified} = hmrJSBundle(
+    {
+      added: new Map([['root/foo', fooModule]]),
+      modified: new Map([['root/bar', esModule]]),
+      deleted: new Set(),
+      reset: false,
+    },
+    {
+      entryPoints: graph.entryPoints,
+      dependencies: graph.dependencies,
+      transformOptions: {
+        ...transformOptions,
+        customTransformOptions: {unstable_liveBindings: true},
+      },
+    },
+    options,
+  );
+  // The flags come before the name and the inverse dependencies.
+  expect(added[0].module[1].split('\n')[0]).toBe(
+    '__d(function() {/* code for foo */},1,[0],0,"foo",{});',
+  );
+  expect(modified[0].module[1].split('\n')[0]).toBe(
+    '__d(function() {/* code for bar */},0,null,2,"bar",{});',
+  );
+});

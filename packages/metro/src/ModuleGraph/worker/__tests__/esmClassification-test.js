@@ -335,3 +335,17 @@ describe('canDefineESModuleInterop', () => {
     });
   });
 });
+
+describe('definesESModuleInterop for a module that the module system marks', () => {
+  const definesMarked = (code: string) =>
+    definesESModuleInterop(ast(code), {isMarkedByModuleSystem: true});
+
+  test('needs no marker in the module', () => {
+    expect(definesMarked('exports.a = 1;')).toBe(true);
+    expect(defines('exports.a = 1;')).toBe(false);
+  });
+
+  test('rejects a module that replaces its exports', () => {
+    expect(definesMarked('module.exports = {};')).toBe(false);
+  });
+});
