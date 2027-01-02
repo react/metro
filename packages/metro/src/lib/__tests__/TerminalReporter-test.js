@@ -52,4 +52,24 @@ describe('TerminalReporter', () => {
     expect(terminal.status).toHaveBeenCalledTimes(3);
     expect(terminal.status.mock.calls[2][0]).toContain('(3/10)');
   });
+
+  test('labels a prebundle', () => {
+    const terminal = {log: jest.fn(), status: jest.fn()};
+    const reporter = new TerminalReporter(terminal as $FlowFixMe);
+    reporter.update({
+      buildID: 'build-1',
+      bundleDetails: {
+        bundleType: 'bundle',
+        customResolverOptions: {},
+        customTransformOptions: {},
+        dev: true,
+        entryFile: 'foo/bar.js',
+        minify: false,
+        platform: null,
+      },
+      isPrebundle: true,
+      type: 'bundle_build_started',
+    });
+    expect(terminal.status.mock.calls[0][0]).toContain('PREBUNDLE');
+  });
 });
