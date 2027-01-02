@@ -580,7 +580,7 @@ export default class Server {
       if (process.env.REACT_NATIVE_ENABLE_ASSET_CACHING === true) {
         res.setHeader('Cache-Control', 'max-age=31536000');
       }
-      res.setHeader('Content-Type', mime.contentType(path.basename(assetPath)));
+      res.setHeader('Content-Type', getContentType(assetPath));
       res.end(this._rangeRequestMiddleware(req, res, data, assetPath));
       process.nextTick(() => {
         log(createActionEndEntry(processingAssetRequestLogEntry));
@@ -744,8 +744,7 @@ export default class Server {
       res.end();
       return;
     }
-    const mimeType = mime.contentType(path.basename(filePath));
-    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Type', getContentType(filePath));
     const stream = fs.createReadStream(filePath);
     stream.pipe(res);
     stream.on('error', error => {
@@ -1760,6 +1759,13 @@ function* zip<X, Y>(xs: Iterable<X>, ys: Iterable<Y>): Iterable<[X, Y]> {
     }
     yield [x, y.value];
   }
+}
+
+// `mime.contentType` returns `false` for types it doesn't know, e.g. `.tsx`.
+function getContentType(filePath: string): string {
+  return (
+    mime.contentType(path.basename(filePath)) || 'application/octet-stream'
+  );
 }
 
 function getBuildID(buildNumber: number): string {

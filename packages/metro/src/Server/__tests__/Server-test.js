@@ -1150,6 +1150,16 @@ describe('processRequest', () => {
       );
     });
 
+    test('should return a binary content-type for an asset of an unknown type', async () => {
+      getAsset.mockResolvedValue('i am a model');
+
+      const response = await makeRequest('/assets/models/a.tflite');
+
+      expect(response.getHeader('content-type')).toBe(
+        'application/octet-stream',
+      );
+    });
+
     test("should serve assets files's name contain non-latin letter", async () => {
       getAsset.mockResolvedValue('i am image');
 
@@ -1236,6 +1246,17 @@ describe('processRequest', () => {
       const response = await makeRequest('/[metro-project]/logo.png');
 
       expect(response.getHeader('content-type')).toBe('image/png');
+    });
+
+    test('serves a source file of an unknown type with a valid content-type', async () => {
+      fs.writeFileSync(p('/root/App.tsx'), 'export {};\n');
+
+      const response = await makeRequest('/[metro-project]/App.tsx');
+
+      expect(response.getHeader('content-type')).toBe(
+        'application/octet-stream',
+      );
+      expect(response._getString()).toBe('export {};\n');
     });
 
     test('does not serve a file for a virtual module at its path', async () => {
