@@ -209,7 +209,7 @@ export type ReportableEvent =
   | {
       buildID: string;
       bundleDetails: BundleDetails;
-      isPrefetch?: boolean | undefined;
+      isPrebundle?: boolean | undefined;
       type: 'bundle_build_started';
     }
   | {error: Error; type: 'bundling_error'}
