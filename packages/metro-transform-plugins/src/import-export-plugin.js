@@ -14,6 +14,7 @@
 import type {PluginObj} from '@babel/core';
 import type {NodePath} from '@babel/traverse';
 import type {
+  ArrayExpression,
   CallExpression,
   ExportAllDeclaration,
   ExportDefaultDeclaration,
@@ -337,12 +338,7 @@ export default function importExportPlugin({
   ): Statement {
     const args: Array<Expression> = [t.identifier('exports')];
     if (names != null) {
-      const toArray = (index: 0 | 1) =>
-        t.arrayExpression(names.map(name => t.stringLiteral(name[index])));
-      args.push(toArray(0));
-      if (names.some(([exported, imported]) => exported !== imported)) {
-        args.push(toArray(1));
-      }
+      args.push(...createNameArrays(names));
       names.forEach(([exported]) => state.reexported.push(exported));
     }
     return withLocation(
@@ -351,6 +347,47 @@ export default function importExportPlugin({
       ),
       loc,
     );
+  }
+
+  /**
+   * Has the runtime define `names` ([exported, imported] pairs) as exports
+   * that evaluate 'm' when one of them is first read, and then re-export them
+   * from 'm' as `createReexport` does.
+   */
+  function exportDeferredFrom(
+    source: StringLiteral,
+    names: ReadonlyArray<[string, string]>,
+    loc: ?SourceLocation,
+    state: State,
+    linkExports: string,
+  ): void {
+    const [exported, ...imported] = createNameArrays(names);
+    state.deferredExports.push(
+      withLocation(
+        t.expressionStatement(
+          callWithModule(
+            linkExports,
+            source,
+            state,
+            exported,
+            t.identifier('exports'),
+            ...imported,
+          ),
+        ),
+        loc,
+      ),
+    );
+  }
+
+  /** The exported names, then the imported names if any differ. */
+  function createNameArrays(
+    names: ReadonlyArray<[string, string]>,
+  ): Array<ArrayExpression> {
+    const toArray = (index: 0 | 1) =>
+      t.arrayExpression(names.map(name => t.stringLiteral(name[index])));
+    return names.some(([exported, imported]) => exported !== imported)
+      ? [toArray(0), toArray(1)]
+      : [toArray(0)];
   }
 
   return {
@@ -453,6 +490,7 @@ export default function importExportPlugin({
         const specifiers = path.node.specifiers;
         if (specifiers) {
           const reexports: Array<[string, string]> = [];
+          const deferredReexports: Array<[string, string]> = [];
           specifiers.forEach(s => {
             const remote = s.exported;
 
@@ -469,6 +507,10 @@ export default function importExportPlugin({
 
             // $FlowFixMe[prop-missing] Set by parsers that support `export defer`
             if (path.node.phase === 'defer') {
+              if (linkExports != null && s.type === 'ExportSpecifier') {
+                deferredReexports.push([remote.name, s.local.name]);
+                return;
+              }
               const source = nullthrows(path.node.source);
               const name = s.type === 'ExportSpecifier' ? s.local.name : null;
               const value = createDeferredImport(source, name, loc, state);
@@ -607,6 +649,15 @@ export default function importExportPlugin({
                 linkExports,
               ),
             });
+          }
+          if (linkExports != null && deferredReexports.length > 0) {
+            exportDeferredFrom(
+              nullthrows(path.node.source),
+              deferredReexports,
+              loc,
+              state,
+              linkExports,
+            );
           }
         }
 

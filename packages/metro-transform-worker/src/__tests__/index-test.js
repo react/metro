@@ -979,6 +979,55 @@ test('defers `export defer` to reads of the exports', async () => {
   ]);
 });
 
+test('defers named `export defer` to the first read of the exports with unstable_liveBindings', async () => {
+  const contents = [
+    'export defer {a, default as b} from "./named";',
+    'export defer * as ns from "./namespace";',
+  ].join('\n');
+
+  const result = await Transformer.transform(
+    {
+      ...baseConfig,
+      babelTransformerPath: require.resolve('metro-babel-transformer'),
+      hermesParser: true,
+    },
+    '/root',
+    'local/file.js',
+    Buffer.from(contents, 'utf8'),
+    {
+      ...baseTransformOptions,
+      experimentalImportSupport: true,
+      unstable_liveBindings: true,
+    },
+  );
+
+  expect(result.output[0].data.code).toBe(
+    [
+      '__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap, _$$_LINK_EXPORTS) {',
+      '  "use strict";',
+      '',
+      '  _$$_LINK_EXPORTS(_dependencyMap[0], ["a", "b"], exports, ["a", "default"], "./named");',
+      '  Object.defineProperty(exports, "ns", {',
+      '    enumerable: true,',
+      '    get: function () {',
+      '      return _$$_IMPORT_ALL(_dependencyMap[1], "./namespace");',
+      '    }',
+      '  });',
+      '});',
+    ].join('\n'),
+  );
+  expect(result.dependencies).toEqual([
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './named',
+    },
+    {
+      data: expect.objectContaining({asyncType: null, isESMImport: true}),
+      name: './namespace',
+    },
+  ]);
+});
+
 test('does not add "use strict" on non-modules', async () => {
   const result = await Transformer.transform(
     baseConfig,
