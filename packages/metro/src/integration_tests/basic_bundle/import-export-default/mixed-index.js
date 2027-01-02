@@ -8,10 +8,10 @@
  * @format
  */
 
-// A namespace import, so that ./mixed is first loaded by a helper and not by a
-// `require`, whose result Hermes caches again once the module has loaded.
-// $FlowFixMe[untyped-import] An untyped CommonJS file
-import * as mixed from './mixed';
+// Through a re-export, which the module system loads on the first read, so
+// that ./mixed is not first loaded by a `require`, whose result Hermes caches
+// again once the module has loaded.
+import {seen} from './mixed-barrel';
 import {setHook} from './mixed-hook';
 import {read} from './mixed-reader';
 
@@ -20,5 +20,5 @@ import {read} from './mixed-reader';
 setHook(read);
 
 export function readAll(): Array<?string> {
-  return [mixed.seen, read()];
+  return [seen, read()];
 }
