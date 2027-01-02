@@ -1125,6 +1125,35 @@ test('exposes a string as `dependencyMapName` even without collecting dependenci
   expect(collectDependencies(ast, opts).dependencyMapName).toEqual(any(String));
 });
 
+test('keeps the arguments of a live re-export after the module ID', () => {
+  const ast = astFromCode(`
+    linkExports('a', exports);
+    linkExports('b', exports, ["x"]);
+    linkExports('c', exports, ["x"], ["y"]);
+  `);
+  const {dependencies, dependencyMapName} = collectDependencies(ast, {
+    ...opts,
+    linkExports: 'linkExports',
+  });
+  expect(dependencies.map(dependency => dependency.name)).toEqual([
+    'a',
+    'b',
+    'c',
+  ]);
+  expect(codeFromAst(ast)).toEqual(
+    comparableCode(`
+      linkExports(${dependencyMapName}[0], exports, "a");
+      linkExports(${dependencyMapName}[1], exports, ["x"], "b");
+      linkExports(${dependencyMapName}[2], exports, ["x"], ["y"], "c");
+    `),
+  );
+});
+
+test('does not collect live re-exports without linkExports', () => {
+  const ast = astFromCode("linkExports('a', exports);");
+  expect(collectDependencies(ast, opts).dependencies).toEqual([]);
+});
+
 test('ignores require functions defined by lower scopes', () => {
   const ast = astFromCode(`
     const a = require('b/lib/a');
@@ -1792,6 +1821,38 @@ test('uses the dependency transformer specified in the options to transform the 
       require("asyncRequire").async(_dependencyMap[3], "some/async/module").then(foo => {});
       require("asyncRequire").prefetch(_dependencyMap[4], "some/async/module");
       `),
+  );
+});
+
+test('lets a dependency transformer replace a require call with another node', () => {
+  const ast = astFromCode("const a = require('a');");
+
+  const {ast: transformedAst} = collectDependencies(ast, {
+    ...opts,
+    dependencyTransformer: {
+      transformImportCall: MockDependencyTransformer.transformImportCall,
+      transformImportMaybeSyncCall:
+        MockDependencyTransformer.transformImportMaybeSyncCall,
+      transformPrefetch: MockDependencyTransformer.transformPrefetch,
+      transformIllegalDynamicRequire:
+        MockDependencyTransformer.transformIllegalDynamicRequire,
+      transformSyncRequire(
+        path: NodePath<>,
+        dependency: InternalDependency,
+      ): void {
+        path.replaceWith(
+          t.memberExpression(
+            t.identifier('modules'),
+            t.stringLiteral(dependency.name),
+            true,
+          ),
+        );
+      },
+    },
+  });
+
+  expect(codeFromAst(transformedAst)).toEqual(
+    comparableCode('const a = modules["a"];'),
   );
 });
 

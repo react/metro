@@ -33,8 +33,14 @@ function wrapModule(
   dependencyMapName: string,
   globalPrefix: string,
   {
+    linkExportsName,
     unstable_useStaticHermesModuleFactory = false,
-  }: Readonly<{unstable_useStaticHermesModuleFactory?: boolean}> = {},
+  }: Readonly<{
+    // The name of an eighth factory parameter, which a module system built
+    // for `unstable_liveBindings` passes.
+    linkExportsName?: string,
+    unstable_useStaticHermesModuleFactory?: boolean,
+  }> = {},
 ): {
   ast: BabelNodeFile,
   requireName: string,
@@ -44,7 +50,10 @@ function wrapModule(
     importAllName,
     dependencyMapName,
   );
-  const factory = functionFromProgram(fileAst.program, params);
+  const factory = functionFromProgram(
+    fileAst.program,
+    linkExportsName != null ? [...params, linkExportsName] : params,
+  );
 
   const def = t.callExpression(t.identifier(`${globalPrefix}__d`), [
     unstable_useStaticHermesModuleFactory
