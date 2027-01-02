@@ -4486,6 +4486,10 @@ describe('require', () => {
               [true, true, true, true, true, true],
             );
             expect(evaluated).toEqual([]);
+            // A getter alone, as an ES module's exports can't be assigned to.
+            expect(Object.getOwnPropertyDescriptor(barrel, 'a')?.set).toBe(
+              undefined,
+            );
 
             // Reading one export defines every export of the same declaration.
             expect(barrel.a).toBe('a');
@@ -4503,10 +4507,6 @@ describe('require', () => {
             expect(barrel.count).toBe(0);
             moduleSystem.__r(1).increment();
             expect(barrel.count).toBe(1);
-            // No longer a lazy export.
-            expect(Object.getOwnPropertyDescriptor(barrel, 'count')?.set).toBe(
-              undefined,
-            );
 
             expect(barrel.D).toBe('default');
             expect(barrel.b).toBe('a');
