@@ -348,6 +348,54 @@ describe.each([false, true])(
   },
 );
 
+test.each([
+  [
+    'shorter than the line',
+    '\x1B[1mabcdefg\x1B[22m',
+    ['\x1B[1mabcdefg\x1B[22m'],
+  ],
+  [
+    'filling the line',
+    '\x1B[1mabcdefghij\x1B[22m',
+    ['\x1B[1mabcdefghij\x1B[22m'],
+  ],
+  [
+    'longer than the line',
+    '\x1B[1mabcdefghijkl\x1B[22m',
+    ['\x1B[1mabcdefghij', 'kl\x1B[22m'],
+  ],
+  [
+    'with a color after a newline',
+    '\x1B[2mtext\n\x1B[22m',
+    ['\x1B[2mtext', '\x1B[22m'],
+  ],
+  [
+    'with a color before a newline',
+    '\x1B[2m\ntext\x1B[22m',
+    ['\x1B[2m', 'text\x1B[22m'],
+  ],
+  ['with only a color', '\x1B[2m', ['\x1B[2m']],
+])(
+  "doesn't count or split colors when wrapping a status %s",
+  async (_, status, expectedLines) => {
+    let written = '';
+    const stream = {
+      columns: 10,
+      write(str: string, callback: () => void = () => {}) {
+        written += str;
+        setTimeout(callback, 33);
+      },
+    };
+    Object.setPrototypeOf(stream, require('node:tty').WriteStream.prototype);
+    Object.defineProperty(stream, 'bytesWritten', {get: () => written.length});
+    // $FlowFixMe[incompatible-type] - a partial fake of a TTY stream
+    const terminal = new Terminal(stream);
+    terminal.status(status);
+    await settle(terminal.flush());
+    expect(written).toBe(expectedLines.join('\n') + '\n');
+  },
+);
+
 test('keeps logs in order with output written to stderr', async () => {
   const order: Array<string> = [];
   const makeStream = (name: string) => {

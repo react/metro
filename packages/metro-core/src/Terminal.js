@@ -35,7 +35,17 @@ const EXTERNAL_WRITES_MAX_WAIT_MS = 2000;
 function chunkString(str: string, size: number): Array<string> {
   const ANSI_COLOR = '\x1B\\[([0-9]{1,2}(;[0-9]{1,2})?)?m';
   const SKIP_ANSI = `(?:${ANSI_COLOR})*`;
-  return str.match(new RegExp(`(?:${SKIP_ANSI}.){1,${size}}`, 'g')) || [];
+  // Colors after the last character stay on its line. `.` must not match the
+  // start of a color, or it would be counted and could be split. A line may
+  // also have only colors, e.g. when a styled string ends with a newline.
+  return (
+    str.match(
+      new RegExp(
+        `(?:${SKIP_ANSI}(?!${ANSI_COLOR}).){1,${size}}${SKIP_ANSI}|(?:${ANSI_COLOR})+`,
+        'g',
+      ),
+    ) || []
+  );
 }
 
 /**
