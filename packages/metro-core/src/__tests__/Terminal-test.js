@@ -364,6 +364,17 @@ test.each([
     '\x1B[1mabcdefghijkl\x1B[22m',
     ['\x1B[1mabcdefghij', 'kl\x1B[22m'],
   ],
+  [
+    'with a color after a newline',
+    '\x1B[2mtext\n\x1B[22m',
+    ['\x1B[2mtext', '\x1B[22m'],
+  ],
+  [
+    'with a color before a newline',
+    '\x1B[2m\ntext\x1B[22m',
+    ['\x1B[2m', 'text\x1B[22m'],
+  ],
+  ['with only a color', '\x1B[2m', ['\x1B[2m']],
 ])(
   "doesn't count or split colors when wrapping a status %s",
   async (_, status, expectedLines) => {
