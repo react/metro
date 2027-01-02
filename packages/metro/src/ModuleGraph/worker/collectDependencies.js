@@ -93,6 +93,8 @@ export type State = {
   dependencyTransformer: DependencyTransformer,
   dynamicRequires: DynamicRequiresBehavior,
   dependencyMapIdentifier: ?Identifier,
+  canRequireInlineableCalls: ?boolean,
+  inlineableCalls: ReadonlyArray<string>,
   keepRequireNames: boolean,
   linkExports: ?string,
   allowOptionalDependencies: AllowOptionalDependencies,
@@ -123,6 +125,11 @@ export type CollectedDependencies = Readonly<{
   ast: File,
   dependencyMapName: string,
   dependencies: ReadonlyArray<Dependency>,
+  // Whether the module calls one of `inlineableCalls`, e.g.
+  // `importDefault(dependencyMap[0])`, and no binding named `require` is in
+  // scope at any of the calls, so that a `require` call in place of one calls
+  // the module's `require`.
+  canRequireInlineableCalls: boolean,
 }>;
 
 export interface DependencyTransformer {
@@ -174,6 +181,8 @@ export default function collectDependencies(
       options.dependencyTransformer ?? DefaultDependencyTransformer,
     dependencyMapIdentifier: null,
     dynamicRequires: options.dynamicRequires,
+    canRequireInlineableCalls: null,
+    inlineableCalls: options.inlineableCalls,
     keepRequireNames: options.keepRequireNames,
     linkExports: options.linkExports,
     allowOptionalDependencies: options.allowOptionalDependencies,
@@ -336,6 +345,7 @@ export default function collectDependencies(
     ast,
     dependencies,
     dependencyMapName: nullthrows(state.dependencyMapIdentifier).name,
+    canRequireInlineableCalls: state.canRequireInlineableCalls === true,
   };
 }
 
@@ -614,6 +624,14 @@ function processRequireCall(
   if (linkExportsArguments.length > 0) {
     // After the module ID, and before the debug name in development.
     path.node.arguments.splice(1, 0, ...linkExportsArguments);
+  }
+  if (
+    callee.type === 'Identifier' &&
+    state.inlineableCalls.includes(callee.name)
+  ) {
+    state.canRequireInlineableCalls =
+      state.canRequireInlineableCalls !== false &&
+      path.scope.getBinding('require') == null;
   }
 }
 
