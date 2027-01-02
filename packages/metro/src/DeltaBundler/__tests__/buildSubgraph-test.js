@@ -82,7 +82,7 @@ describe('GraphTraversal', () => {
           type: 'sourceFile' as const,
         };
       }),
-      transform: jest.fn(async (path, requireContext) => {
+      transformFn: jest.fn(async (path, requireContext) => {
         if (path === p('/bad')) {
           throw new BadTransformError();
         }
@@ -133,7 +133,7 @@ describe('GraphTraversal', () => {
       new Map(),
       params,
     );
-    expect(params.transform).toHaveBeenCalledWith(
+    expect(params.transformFn).toHaveBeenCalledWith(
       p('/entryWithContext'),
       undefined,
     );
@@ -143,15 +143,15 @@ describe('GraphTraversal', () => {
       mode: 'sync',
       recursive: true,
     };
-    expect(params.transform).toHaveBeenCalledWith(
+    expect(params.transformFn).toHaveBeenCalledWith(
       p('/virtual?ctx=af3bf59b8564d441084c02bdf04c4d662d74d3bd'),
       {type: 'requireContext', requireContext: expectedResolvedContext},
     );
-    expect(params.transform).toHaveBeenCalledWith(
+    expect(params.transformFn).toHaveBeenCalledWith(
       p('/contextMatch'),
       undefined,
     );
-    expect(params.transform).toHaveBeenCalledWith(
+    expect(params.transformFn).toHaveBeenCalledWith(
       p('/entryWithContext'),
       undefined,
     );
@@ -260,7 +260,7 @@ describe('GraphTraversal', () => {
     expect(moduleData.has(modulePath)).toBe(true);
     // The transformer and the resolver see the virtual path itself, so that
     // extension checks and relative resolution behave as for a file there.
-    expect(params.transform).toHaveBeenCalledWith(virtualPath, {
+    expect(params.transformFn).toHaveBeenCalledWith(virtualPath, {
       type: 'buffer',
       source,
       sha1,
@@ -313,9 +313,9 @@ describe('GraphTraversal', () => {
                 sha1: resolved.sha1,
               }
             : params.resolve(from, dep),
-        transform: jest.fn(async (path: string, source: ?VirtualSource) => {
+        transformFn: jest.fn(async (path: string, source: ?VirtualSource) => {
           if (path !== virtualPath || source?.type !== 'buffer') {
-            return params.transform(path, source);
+            return params.transformFn(path, source);
           }
           await beforeVirtualTransformSettles.get(source.sha1)?.();
           return {
@@ -351,7 +351,7 @@ describe('GraphTraversal', () => {
       'takes the source its importer resolves, not the stored one (entries: %p)',
       async entryPaths => {
         expectResolvedSource(await build(entryPaths));
-        expect(localParams.transform).toHaveBeenCalledWith(
+        expect(localParams.transformFn).toHaveBeenCalledWith(
           virtualPath,
           resolved,
         );
@@ -362,8 +362,8 @@ describe('GraphTraversal', () => {
     // the visit that discovered it has recorded its own result.
     const transformStarted = (filePath: string): Promise<void> =>
       new Promise(resolve => {
-        const transform = params.transform;
-        params.transform = jest.fn(async (path, source) => {
+        const transform = params.transformFn;
+        params.transformFn = jest.fn(async (path, source) => {
           if (path === filePath) {
             resolve();
           }
@@ -461,7 +461,7 @@ describe('GraphTraversal', () => {
         nullthrows(moduleData.get(modulePath)).getSource().toString(),
       ).toBe('resolved');
       expect(
-        localParams.transform.mock.calls.filter(
+        localParams.transformFn.mock.calls.filter(
           ([path]) => path === virtualPath,
         ),
       ).toHaveLength(1);
@@ -480,8 +480,8 @@ describe('GraphTraversal', () => {
       }),
     });
 
-    expect(params.transform).toHaveBeenCalledWith(modulePath, undefined);
-    expect(params.transform).not.toHaveBeenCalledWith(
+    expect(params.transformFn).toHaveBeenCalledWith(modulePath, undefined);
+    expect(params.transformFn).not.toHaveBeenCalledWith(
       p('/foo'),
       expect.anything(),
     );
