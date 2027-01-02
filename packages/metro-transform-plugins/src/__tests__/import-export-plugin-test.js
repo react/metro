@@ -882,10 +882,16 @@ describe('with live bindings', () => {
     linkExports: '_$$_LINK_EXPORTS',
   };
 
-  function run(code: string): {[key: string]: unknown} {
+  function run(
+    code: string,
+    options: Readonly<{
+      ...typeof liveOpts,
+      moduleSystemMarksESModule?: boolean,
+    }> = liveOpts,
+  ): {[key: string]: unknown} {
     const exports: {[key: string]: unknown} = {};
     const transformedCode = generate(
-      transformToAst([importExportPlugin], code, liveOpts),
+      transformToAst([importExportPlugin], code, options),
     ).code;
     vm.runInNewContext('"use strict";\n' + transformedCode, {exports});
     return exports;
@@ -951,6 +957,28 @@ describe('with live bindings', () => {
   });
 
   test.each([
+    [
+      'export let a = 1; for (const a of [1]) {}',
+      'let a = 1; exports.a = a; for (const a of [1]) {}',
+    ],
+    [
+      'export let a = 1; a: for (;;) break a;',
+      'let a = 1; exports.a = a; a: for (;;) break a;',
+    ],
+    [
+      'import * as a from "foo"; export {a};',
+      'var a = _$$_IMPORT_ALL("foo"); exports.a = a;',
+    ],
+  ])('exports a binding where it is declared (%s)', (code, expected) => {
+    compare(
+      [importExportPlugin],
+      `${code} f();`,
+      `Object.defineProperty(exports, '__esModule', {value: true}); ${expected} f();`,
+      liveOpts,
+    );
+  });
+
+  test.each([
     ['export const a = 1;', true, 'const a = 1; exports.a = a;'],
     ['import "foo"; a();', false, 'require("foo"); a();'],
   ])(
@@ -973,20 +1001,27 @@ describe('with live bindings', () => {
     ['export * from "foo";', false],
     ['export {b} from "foo";', false],
     ['import {b} from "foo"; export {b};', false],
-    ['export let a = 1; a = 2;', false],
+    ['export let a = 1; a = 2;', true],
     ['export const a = 1; exports.b = 2;', false],
     ['export const a = 1; module.exports.b = 2;', false],
     ['const exports = {}; export const a = exports;', true],
+    ['export let a = 1; if (b) { a = 2; }', true],
+    ['export let a = 1; export function f() { a = 2; }', false, true],
+    ['export let a = 1; export function f() { [a] = [2]; }', false],
   ])(
-    'says whether the module only exports values that it assigns itself (%s)',
-    (code, exportsOwnValues) => {
-      const out = {isESModule: false, exportsOwnValues: !exportsOwnValues};
+    'says whether the module only exports values that it assigns itself, and whether it may reassign one once it has loaded (%s)',
+    (code, exportsOwnValues, mayReassignExports = false) => {
+      const out = {
+        isESModule: false,
+        exportsOwnValues: !exportsOwnValues,
+        mayReassignExports: !mayReassignExports,
+      };
       transformToAst([importExportPlugin], code, {
         ...liveOpts,
         moduleSystemMarksESModule: true,
         out,
       });
-      expect(out.exportsOwnValues).toBe(exportsOwnValues);
+      expect(out).toMatchObject({exportsOwnValues, mayReassignExports});
     },
   );
 
@@ -1230,39 +1265,83 @@ describe('with live bindings', () => {
     );
   });
 
-  test('exports a reassigned binding through an accessor', () => {
+  test('exports a reassigned binding again wherever it is assigned', () => {
     const code = `
       export let count = 0;
       export {count as default};
       export function increment() {
         count++;
       }
-    `;
-
-    const expected = `
-      Object.defineProperty(exports, '__esModule', {value: true});
-      Object.defineProperty(exports, "count", {
-        enumerable: true,
-        get: function () { return count; }
-      });
-      Object.defineProperty(exports, "default", {
-        enumerable: true,
-        get: function () { return count; }
-      });
-      exports.increment = increment;
-      let count = 0;
-      function increment() {
-        count++;
+      export function next() {
+        return count++;
+      }
+      export function update(value) {
+        count = value;
+        count ??= 1;
+        return ++count;
       }
     `;
 
-    compare([importExportPlugin], code, expected, liveOpts);
+    const expected = `
+      var _count;
+      exports.increment = increment;
+      exports.next = next;
+      exports.update = update;
+      let count = 0;
+      exports.count = count;
+      exports.default = count;
+      function increment() {
+        exports.default = exports.count = ++count;
+      }
+      function next() {
+        return (_count = count++, exports.default = exports.count = count, _count);
+      }
+      function update(value) {
+        exports.default = exports.count = count = value;
+        exports.default = exports.count = count ??= 1;
+        return exports.default = exports.count = ++count;
+      }
+    `;
 
-    const exports = run(code);
-    // $FlowFixMe[not-a-function] The module exports `increment` as a function
-    exports.increment();
-    expect(exports.count).toBe(1);
-    expect(exports.default).toBe(1);
+    const flaggedOpts = {...liveOpts, moduleSystemMarksESModule: true};
+    compare([importExportPlugin], code, expected, flaggedOpts);
+
+    const exports = run(code, flaggedOpts);
+    const call = (name: string, ...args: Array<number>): unknown =>
+      // $FlowFixMe[not-a-function] The module exports these as functions
+      exports[name](...args);
+    call('increment');
+    expect([exports.count, exports.default]).toEqual([1, 1]);
+    expect(call('next')).toBe(1);
+    expect([exports.count, exports.default]).toEqual([2, 2]);
+    expect(call('update', 3)).toBe(4);
+    expect([exports.count, exports.default]).toEqual([4, 4]);
+  });
+
+  test.each([
+    ['[count] = [1];'],
+    ['for (count of [1]);'],
+    ['var count = 1;'],
+    ['(function (exports) { count = 1; })({});'],
+    // Without the module system's flags, which say that it may change.
+    ['(function () { count = 1; })();'],
+  ])('keeps an accessor for a binding that is assigned by: %s', assignment => {
+    const code = `export var count = 0; ${assignment}`;
+    compare(
+      [importExportPlugin],
+      code,
+      `
+          Object.defineProperty(exports, '__esModule', {value: true});
+          Object.defineProperty(exports, "count", {
+            enumerable: true,
+            get: function () { return count; }
+          });
+          var count = 0;
+          ${assignment}
+        `,
+      liveOpts,
+    );
+    expect(run(code).count).toBe(1);
   });
 
   test('keeps exports when a later pass folds constants', () => {
@@ -1311,11 +1390,7 @@ describe('with live bindings', () => {
 
     const expected = `
       Object.defineProperty(exports, '__esModule', {value: true});
-      exports.default = exports.later = exports.b = exports.a = void 0;
-      Object.defineProperty(exports, "reassigned", {
-        enumerable: true,
-        get: function () { return reassigned; }
-      });
+      exports.default = exports.later = exports.reassigned = exports.b = exports.a = void 0;
       exports.f = f;
       require('foo');
       _$$_LINK_EXPORTS('bar', exports);
@@ -1323,7 +1398,8 @@ describe('with live bindings', () => {
       _$$_LINK_EXPORTS('qux', exports, ["a", "b"]);
       function f() {}
       let reassigned = 1;
-      reassigned = 2;
+      exports.reassigned = reassigned;
+      exports.reassigned = reassigned = 2;
       const later = 3;
       exports.later = later;
       var _default = 4;

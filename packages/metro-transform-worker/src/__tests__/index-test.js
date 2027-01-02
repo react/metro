@@ -337,9 +337,7 @@ test('gives exports live bindings with unstable_liveBindings', async () => {
     },
   );
 
-  expect(result.output[0].data.code).toMatch(
-    /Object\.defineProperty\(exports, "a", \{[^]*return a;/,
-  );
+  expect(result.output[0].data.code).toMatch('exports.a = ++a;');
 });
 
 test('inlines live imports with inline requires', async () => {
@@ -652,6 +650,17 @@ test.each([
     },
   ],
   [
+    'reports an ES module that may reassign an export once it has loaded',
+    'export let a = 1; export function f() { a = 2; }',
+    {},
+    {
+      hasInlineMarker: false,
+      isESModule: true,
+      isMarked: true,
+      mayReassignExports: true,
+    },
+  ],
+  [
     'does not report the exports of a module that re-exports as its own values',
     'export * from "./m";',
     {},
@@ -709,6 +718,7 @@ test.each([
       isESModule,
       unstable_isMarkedByModuleSystem,
       unstable_exportsOwnValues,
+      unstable_mayReassignExports,
     } = result.output[0].data;
     // Wrapped or not, as without live bindings.
     expect(code.slice(0, 4)).toBe(
@@ -719,6 +729,7 @@ test.each([
       isESModule,
       isMarked: unstable_isMarkedByModuleSystem,
       exportsOwnValues: unstable_exportsOwnValues,
+      mayReassignExports: unstable_mayReassignExports,
     }).toEqual(expected);
   },
 );

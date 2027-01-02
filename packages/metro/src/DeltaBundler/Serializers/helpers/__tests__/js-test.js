@@ -484,6 +484,7 @@ describe('wrapModule() with unstable_liveBindings', () => {
     // In production they are left out when they are 0.
     [{dev: false}, {isMarked: true}, '0,[1,2],2'],
     [{dev: false}, {isMarked: true, exportsOwnValues: true}, '0,[1,2],6'],
+    [{dev: false}, {isMarked: true, mayReassignExports: true}, '0,[1,2],10'],
     [{dev: false}, {isMarked: false}, '0,[1,2]'],
     [{dev: false}, {isMarked: true, hasDependencies: false}, '0,null,2'],
     [{dev: false}, {isMarked: false, hasDependencies: false}, '0'],
@@ -515,7 +516,12 @@ describe('wrapModule() with unstable_liveBindings', () => {
     'with %j, defines a module that has %j with %s',
     (
       options,
-      {isMarked, exportsOwnValues = false, hasDependencies = true},
+      {
+        isMarked,
+        exportsOwnValues = false,
+        mayReassignExports = false,
+        hasDependencies = true,
+      },
       expected,
     ) => {
       const factory = `function(g,r,i,a,m,e,${NAME}){}`;
@@ -528,6 +534,10 @@ describe('wrapModule() with unstable_liveBindings', () => {
       if (exportsOwnValues) {
         // $FlowFixMe[prop-missing] Set by the transform worker.
         data.unstable_exportsOwnValues = true;
+      }
+      if (mayReassignExports) {
+        // $FlowFixMe[prop-missing] Set by the transform worker.
+        data.unstable_mayReassignExports = true;
       }
       if (!hasDependencies) {
         myModule.dependencies.clear();

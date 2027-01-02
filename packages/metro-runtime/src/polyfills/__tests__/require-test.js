@@ -3438,6 +3438,73 @@ describe('require', () => {
         },
       );
 
+      test.each([[false], [true]])(
+        'forwards the exports of a loaded module that may reassign them (dev: %s)',
+        dev => {
+          createLiveModuleSystem(dev);
+          const reexport = (moduleId, link) =>
+            createLiveModule(
+              moduleSystem,
+              moduleId,
+              `barrel${moduleId}.js`,
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                link(linkExports, exports);
+              },
+            );
+          reexport(1, (linkExports, exports) =>
+            linkExports(0, exports, ['count', 'constant']),
+          );
+          reexport(2, (linkExports, exports) =>
+            linkExports(0, ['count', 'constant'], exports),
+          );
+          reexport(3, (linkExports, exports) => linkExports(0, exports));
+          // Required while counter.js is loading.
+          reexport(4, (linkExports, exports) => linkExports(0, exports));
+          createLiveModule(
+            moduleSystem,
+            0,
+            'counter.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              require(4);
+              let count = 0;
+              exports.count = count;
+              exports.constant = 'constant';
+              exports.increment = () => {
+                exports.count = ++count;
+              };
+            },
+            [],
+            // Marked as an ES module (2) that may reassign its exports (8).
+            10,
+          );
+
+          const counter = moduleSystem.__r(0);
+          const barrels = [1, 2, 3, 4].map(moduleId =>
+            moduleSystem.__r(moduleId),
+          );
+          expect(barrels.map(barrel => barrel.count)).toEqual([0, 0, 0, 0]);
+          counter.increment();
+          expect(
+            barrels.map(barrel => [barrel.count, barrel.constant]),
+          ).toEqual([
+            [1, 'constant'],
+            [1, 'constant'],
+            [1, 'constant'],
+            [1, 'constant'],
+          ]);
+        },
+      );
+
       test.each([[true], [false]])(
         'forwards to a module that is still loading (dev: %s)',
         dev => {
