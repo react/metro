@@ -3648,6 +3648,47 @@ describe('require', () => {
         expect(registered).toEqual(['Component']);
       });
 
+      test('keeps Fast Refresh from reading a lazy export', () => {
+        createLiveModuleSystem(true);
+        const Refresh = createReactRefreshMock(moduleSystem);
+        jest.spyOn(Refresh, 'register');
+
+        const evaluated = [];
+        createModule(
+          moduleSystem,
+          0,
+          'barrel.js',
+          (
+            global,
+            require,
+            importDefault,
+            importAll,
+            module,
+            exports,
+            dependencyMap,
+            linkExports,
+          ) => {
+            esModule(exports);
+            linkExports(1, ['Component'], exports);
+          },
+        );
+        createModule(
+          moduleSystem,
+          1,
+          'source.js',
+          (global, require, importDefault, importAll, module, exports) => {
+            evaluated.push('source');
+            esModule(exports);
+            exports.Component = function Component() {};
+          },
+        );
+
+        const barrel = moduleSystem.__r(0);
+        expect(evaluated).toEqual([]);
+        expect(barrel.Component).toEqual(expect.any(Function));
+        expect(evaluated).toEqual(['source']);
+      });
+
       test.each([[true], [false]])(
         'exports all but the default export and those already defined (dev: %s)',
         dev => {
@@ -4188,6 +4229,418 @@ describe('require', () => {
           });
         },
       );
+
+      describe('lazy', () => {
+        const defineSource = (id, evaluated) =>
+          createModule(
+            moduleSystem,
+            id,
+            'source.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              evaluated.push('source');
+              esModule(exports);
+              let count = 0;
+              Object.defineProperty(exports, 'count', {
+                enumerable: true,
+                get: () => count,
+              });
+              exports.a = 'a';
+              exports.default = 'default';
+              exports.increment = () => count++;
+            },
+          );
+
+        test.each([[true], [false]])(
+          'loads a module when one of its re-exports is first read, then copies its final exports (dev: %s)',
+          dev => {
+            createLiveModuleSystem(dev);
+            const evaluated = [];
+
+            createModule(
+              moduleSystem,
+              0,
+              'barrel.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                const returned = dev
+                  ? linkExports(1, ['a', 'count'], exports, 'source.js')
+                  : linkExports(1, ['a', 'count'], exports);
+                expect(returned).toBe(undefined);
+                if (dev) {
+                  linkExports(1, ['D', 'b'], exports, ['default', 'a'], 's.js');
+                } else {
+                  linkExports(1, ['D', 'b'], exports, ['default', 'a']);
+                }
+                linkExports(2, ['C', 'x'], exports, ['default', 'x']);
+              },
+            );
+            defineSource(1, evaluated);
+            createModule(
+              moduleSystem,
+              2,
+              'cjs.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                evaluated.push('cjs');
+                module.exports = {x: 'x'};
+              },
+            );
+
+            const barrel = moduleSystem.__r(0);
+            expect(Object.keys(barrel)).toEqual([
+              'a',
+              'count',
+              'D',
+              'b',
+              'C',
+              'x',
+            ]);
+            expect(Object.keys(barrel).map(k => isAccessor(barrel, k))).toEqual(
+              [true, true, true, true, true, true],
+            );
+            expect(evaluated).toEqual([]);
+
+            // Reading one export defines every export of the same declaration.
+            expect(barrel.a).toBe('a');
+            expect(evaluated).toEqual(['source']);
+            // As an export that was copied where the re-export ran.
+            expect(Object.getOwnPropertyDescriptor(barrel, 'a')).toEqual({
+              configurable: true,
+              enumerable: true,
+              value: 'a',
+              writable: true,
+            });
+            expect(Object.keys(barrel).map(k => isAccessor(barrel, k))).toEqual(
+              [false, true, true, true, true, true],
+            );
+            expect(barrel.count).toBe(0);
+            moduleSystem.__r(1).increment();
+            expect(barrel.count).toBe(1);
+            // No longer a lazy export.
+            expect(Object.getOwnPropertyDescriptor(barrel, 'count')?.set).toBe(
+              undefined,
+            );
+
+            expect(barrel.D).toBe('default');
+            expect(barrel.b).toBe('a');
+            expect(isAccessor(barrel, 'D')).toBe(false);
+            expect(isAccessor(barrel, 'b')).toBe(false);
+            expect(evaluated).toEqual(['source']);
+
+            expect(barrel.x).toBe('x');
+            expect(barrel.C).toBe(moduleSystem.__r(2));
+            expect(isAccessor(barrel, 'C')).toBe(false);
+            expect(isAccessor(barrel, 'x')).toBe(false);
+            expect(evaluated).toEqual(['source', 'cjs']);
+            expect(Object.keys(barrel)).toEqual([
+              'a',
+              'count',
+              'D',
+              'b',
+              'C',
+              'x',
+            ]);
+          },
+        );
+
+        test.each([[true], [false]])(
+          'forwards to a module that reads its own re-export while loading (dev: %s)',
+          dev => {
+            createLiveModuleSystem(dev);
+            const seen = [];
+
+            createModule(
+              moduleSystem,
+              0,
+              'barrel.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                linkExports(1, ['a', 'D'], exports, ['a', 'default']);
+                linkExports(2, ['C'], exports, ['default']);
+              },
+            );
+            createModule(
+              moduleSystem,
+              1,
+              'source.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                const barrel = require(0);
+                seen.push([barrel.a, barrel.D]);
+                exports.a = 'a';
+                exports.default = 'default';
+                seen.push([barrel.a, barrel.D]);
+              },
+            );
+            createModule(
+              moduleSystem,
+              2,
+              'cjs.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                seen.push(require(0).C);
+                module.exports = 'cjs';
+                seen.push(require(0).C);
+              },
+            );
+
+            const barrel = moduleSystem.__r(0);
+            // The first read, here, loads the module, which reads it again.
+            expect(barrel.a).toBe('a');
+            expect(barrel.D).toBe('default');
+            expect(barrel.C).toBe('cjs');
+            expect(seen).toEqual([
+              [undefined, undefined],
+              ['a', 'default'],
+              // The exports that cjs.js had when it began to load.
+              {},
+              'cjs',
+            ]);
+            // The module had loaded by the time the first read returned.
+            expect(['a', 'D', 'C'].map(k => isAccessor(barrel, k))).toEqual([
+              false,
+              false,
+              false,
+            ]);
+          },
+        );
+
+        test.each([[true], [false]])(
+          'forwards to a module that is still loading when its re-export is first read (dev: %s)',
+          dev => {
+            createLiveModuleSystem(dev);
+            const seen = [];
+
+            createModule(
+              moduleSystem,
+              0,
+              'source.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                const barrel = require(1);
+                seen.push(barrel.a);
+                exports.a = 'a';
+                seen.push(barrel.a);
+              },
+            );
+            createModule(
+              moduleSystem,
+              1,
+              'barrel.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                linkExports(0, ['a'], exports);
+              },
+            );
+
+            moduleSystem.__r(0);
+            expect(seen).toEqual([undefined, 'a']);
+            expect(moduleSystem.__r(1).a).toBe('a');
+          },
+        );
+
+        test('throws again on the next read if the module throws', () => {
+          createLiveModuleSystem(false);
+          let evaluations = 0;
+
+          createModule(
+            moduleSystem,
+            0,
+            'barrel.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              esModule(exports);
+              linkExports(1, ['a'], exports);
+            },
+          );
+          createModule(moduleSystem, 1, 'source.js', () => {
+            evaluations++;
+            throw new Error('source.js failed');
+          });
+
+          const barrel = moduleSystem.__r(0);
+          expect(() => barrel.a).toThrow('source.js failed');
+          expect(() => barrel.a).toThrow('source.js failed');
+          expect(evaluations).toBe(1);
+          expect(isAccessor(barrel, 'a')).toBe(true);
+        });
+
+        test('throws on assignment to a lazy re-export', () => {
+          createLiveModuleSystem(false);
+          const evaluated = [];
+
+          createModule(
+            moduleSystem,
+            0,
+            'barrel.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              esModule(exports);
+              linkExports(1, ['a'], exports);
+            },
+          );
+          defineSource(1, evaluated);
+
+          const barrel = moduleSystem.__r(0);
+          expect(() => {
+            barrel.a = 'b';
+          }).toThrow(TypeError);
+          expect(evaluated).toEqual([]);
+          expect(barrel.a).toBe('a');
+        });
+
+        test.each([[true], [false]])(
+          'keeps a lazy re-export lazy through `export *` and named re-exports (dev: %s)',
+          dev => {
+            createLiveModuleSystem(dev);
+            const evaluated = [];
+
+            createModule(
+              moduleSystem,
+              0,
+              'outer.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                linkExports(1, exports);
+                linkExports(1, exports, ['b', 'n'], ['a', 'count']);
+              },
+            );
+            createModule(
+              moduleSystem,
+              1,
+              'barrel.js',
+              (
+                global,
+                require,
+                importDefault,
+                importAll,
+                module,
+                exports,
+                dependencyMap,
+                linkExports,
+              ) => {
+                esModule(exports);
+                linkExports(2, ['a', 'count'], exports);
+              },
+            );
+            defineSource(2, evaluated);
+
+            const outer = moduleSystem.__r(0);
+            expect(Object.keys(outer)).toEqual(['a', 'count', 'b', 'n']);
+            expect(evaluated).toEqual([]);
+
+            expect(outer.b).toBe('a');
+            expect(evaluated).toEqual(['source']);
+            expect(outer.a).toBe('a');
+            expect(outer.count).toBe(0);
+            expect(outer.n).toBe(0);
+            moduleSystem.__r(2).increment();
+            expect(outer.count).toBe(1);
+            expect(outer.n).toBe(1);
+            expect(
+              ['a', 'count', 'b', 'n'].map(k => isAccessor(outer, k)),
+            ).toEqual([false, true, false, true]);
+            expect(() => {
+              outer.count = 2;
+            }).toThrow(TypeError);
+          },
+        );
+      });
     });
   });
 });
