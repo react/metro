@@ -39,6 +39,9 @@ export const MODULE_FLAGS = {
   // Bit 1: The module system marks the module's exports as an ES module's
   // before the module runs.
   IS_MARKED_ES_MODULE: 2,
+  // Bit 2: Every export of the module is a value that it assigns itself, so
+  // other modules can copy its exports without looking for accessors.
+  EXPORTS_OWN_VALUES: 4,
 };
 
 export type Options = Readonly<{
@@ -234,9 +237,13 @@ function pushModuleFlags(
   options: Options,
 ): void {
   // Only a transform with live bindings marks a module's output.
+  const {data} = getJsOutput(module);
   const flags =
-    getJsOutput(module).data.unstable_isMarkedByModuleSystem === true
-      ? MODULE_FLAGS.IS_MARKED_ES_MODULE
+    data.unstable_isMarkedByModuleSystem === true
+      ? data.unstable_exportsOwnValues === true
+        ? // eslint-disable-next-line no-bitwise
+          MODULE_FLAGS.IS_MARKED_ES_MODULE | MODULE_FLAGS.EXPORTS_OWN_VALUES
+        : MODULE_FLAGS.IS_MARKED_ES_MODULE
       : 0;
   if (flags === 0 && !(options.dev && options.unstable_liveBindings === true)) {
     return;

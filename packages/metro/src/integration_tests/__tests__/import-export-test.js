@@ -233,9 +233,10 @@ test.each([[true], [false]])(
         match => match[1],
       );
     const inlineMarker = /Object\.defineProperty\(exports, '__esModule', \{/g;
-    // The four that are ES modules have the flag.
+    // The four that are ES modules have the flag, and the three of those that
+    // export only their own bindings have the flag for that too.
     const names = ['index', 'cjs', 'cjs-marked', 'cycle-a', 'cycle-b', 'esm'];
-    const flags = [2, 0, 0, 2, 2, 2];
+    const flags = [6, 0, 0, 2, 6, 6];
     expect(defineCallEndings(live.code)).toEqual(
       names.map((name, i) =>
         dev

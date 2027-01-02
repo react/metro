@@ -3806,6 +3806,116 @@ describe('require', () => {
       );
 
       test.each([[true], [false]])(
+        'copies the exports of a module that exports only its own values (dev: %s)',
+        dev => {
+          createLiveModuleSystem(dev);
+          const seen = [];
+
+          createLiveModule(
+            moduleSystem,
+            0,
+            'barrel.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              exports.own = undefined;
+              if (dev) {
+                linkExports(1, exports, 'values.js');
+                linkExports(1, exports, ['D', 'b'], ['default', 'b'], 'v.js');
+              } else {
+                linkExports(1, exports);
+                linkExports(1, exports, ['D', 'b'], ['default', 'b']);
+              }
+              linkExports(2, exports);
+              if (dev) {
+                linkExports(3, ['L'], exports, ['c'], 'lazy.js');
+              } else {
+                linkExports(3, ['L'], exports, ['c']);
+              }
+              exports.own = 'own';
+            },
+            [],
+            2,
+          );
+
+          createLiveModule(
+            moduleSystem,
+            1,
+            'values.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              exports.default = 'default';
+              exports.own = 'star';
+              exports.a = 'a';
+              // The flag is trusted, so this is copied like a value.
+              Object.defineProperty(exports, 'b', {
+                enumerable: true,
+                get: () => 'b',
+              });
+            },
+            [],
+            6,
+          );
+
+          // Re-exported while it is loading, so the barrel can't copy what it
+          // has yet to export.
+          createLiveModule(
+            moduleSystem,
+            2,
+            'loading.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              exports.early = 'early';
+              seen.push({...require(0)});
+              exports.early = 'changed';
+              exports.late = 'late';
+            },
+            [],
+            6,
+          );
+
+          createLiveModule(
+            moduleSystem,
+            3,
+            'lazy.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              Object.defineProperty(exports, 'c', {
+                enumerable: true,
+                get: () => 'c',
+              });
+            },
+            [],
+            6,
+          );
+
+          moduleSystem.__r(2);
+          const barrel = moduleSystem.__r(0);
+          expect(seen).toEqual([
+            {own: 'own', a: 'a', b: 'b', D: 'default', early: 'early', L: 'c'},
+          ]);
+          expect({...barrel}).toEqual({
+            own: 'own',
+            a: 'a',
+            b: 'b',
+            D: 'default',
+            early: 'changed',
+            late: 'late',
+            L: 'c',
+          });
+          expect(barrel.__esModule).toBe(true);
+          for (const key of ['own', 'a', 'b', 'D', 'L']) {
+            expect(isAccessor(barrel, key)).toBe(false);
+          }
+          expect(isAccessor(barrel, 'early')).toBe(true);
+        },
+      );
+
+      test.each([[true], [false]])(
         'completes exporting all of a module once it has loaded (dev: %s)',
         dev => {
           createLiveModuleSystem(dev);
