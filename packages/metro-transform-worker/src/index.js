@@ -514,6 +514,7 @@ async function transformJS(
           dependencies,
           sourceCode: file.code,
           globalPrefix: config.globalPrefix,
+          liveBindings: options.unstable_liveBindings === true,
         })
       : null;
 
