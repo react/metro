@@ -1061,6 +1061,51 @@ describe('with live bindings', () => {
     );
   });
 
+  test('copies the exports that Babel imports from a JSX runtime', () => {
+    const code = `
+      import {jsx as _jsx, Fragment as _Fragment, other} from 'react/jsx-runtime';
+      import {jsxDEV as _jsxDEV} from 'react/jsx-dev-runtime';
+      import {jsx} from 'react';
+      _jsx(_Fragment, {});
+      _jsxDEV('a', {});
+      other();
+      jsx();
+    `;
+
+    const expected = `
+      var _reactJsxRuntime = require('react/jsx-runtime');
+      var _jsx = _reactJsxRuntime.jsx;
+      var _Fragment = _reactJsxRuntime.Fragment;
+      var _reactJsxDevRuntim = require('react/jsx-dev-runtime');
+      var _jsxDEV = _reactJsxDevRuntim.jsxDEV;
+      var _react = require('react');
+      _jsx(_Fragment, {});
+      _jsxDEV('a', {});
+      (0, _reactJsxRuntime.other)();
+      (0, _react.jsx)();
+    `;
+
+    compare([importExportPlugin], code, expected, liveOpts);
+  });
+
+  test('checks in development that copies from a JSX runtime are defined', () => {
+    const code = `
+      import {jsx as _jsx, jsxs as _jsxs} from 'react/jsx-runtime';
+      _jsx(_jsxs);
+    `;
+
+    const expected = `
+      var _reactJsxRuntime = require('react/jsx-runtime');
+      var _jsx = _reactJsxRuntime.jsx;
+      var _jsxs = _reactJsxRuntime.jsxs;
+      if (_jsx == null || _jsxs == null)
+        throw new Error("Imports from 'react/jsx-runtime' are undefined. With live bindings, they are copied when this module loads, so the runtime must not depend on this module.");
+      _jsx(_jsxs);
+    `;
+
+    compare([importExportPlugin], code, expected, {...liveOpts, dev: true});
+  });
+
   test('reads each import at the location of its reference', () => {
     const ast = nullthrows(
       transformSync(

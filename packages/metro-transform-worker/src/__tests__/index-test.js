@@ -372,6 +372,34 @@ test('inlines live imports with inline requires', async () => {
   );
 });
 
+test('copies imports from a JSX runtime with unstable_liveBindings, checking them in development', async () => {
+  const transform = (dev: boolean) =>
+    Transformer.transform(
+      baseConfig,
+      '/root',
+      'local/file.js',
+      Buffer.from(
+        'import {jsx} from "react/jsx-runtime";\nexport const e = jsx("a", {});',
+        'utf8',
+      ),
+      {
+        ...baseTransformOptions,
+        dev,
+        experimentalImportSupport: true,
+        inlineRequires: true,
+        nonInlinedRequires: ['react/jsx-runtime'],
+        unstable_liveBindings: true,
+      },
+    );
+
+  const prod = (await transform(false)).output[0].data.code;
+  const dev = (await transform(true)).output[0].data.code;
+  expect(prod).toContain('var jsx = _reactJsxRuntime.jsx;');
+  expect(prod).not.toContain('throw');
+  expect(dev).toContain('var jsx = _reactJsxRuntime.jsx;');
+  expect(dev).toContain('if (jsx == null) throw');
+});
+
 const LIVE_DEFAULT_IMPORT =
   'import M from "./m"; import {n} from "./n"; export {x} from "./m"; M(M, n);';
 // With these, Hermes compiles a `require` of a literal module ID to a cached
