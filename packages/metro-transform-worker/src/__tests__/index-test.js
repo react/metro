@@ -1129,6 +1129,270 @@ test('allows outputting comments when `minify: true`', async () => {
   `);
 });
 
+test('preserves ESM for tree-shake analysis and finalizes selected exports', async () => {
+  const passthroughTransformerPath =
+    require.resolve('./fixtures/passthroughTransformer');
+  const result = await Transformer.transform(
+    {...baseConfig, babelTransformerPath: passthroughTransformerPath},
+    '/root',
+    'local/file.js',
+    Buffer.from(
+      [
+        'import {dep} from "./dep";',
+        'export const foo = dep + 1;',
+        'export const bar = dep + 2;',
+      ].join('\n'),
+      'utf8',
+    ),
+    {
+      ...baseTransformOptions,
+      dev: false,
+      minify: false,
+      unstable_treeShake: true,
+    },
+  );
+
+  expect(result.output[0].type).toBe('js/module');
+  expect(result.output[0].data.code).toContain('export const foo');
+  expect(result.output[0].data.code).toContain('export const bar');
+  expect(result.output[0].data.code).not.toContain('__d(function');
+  expect(result.moduleSyntax?.isESModule).toBe(true);
+  expect(result.dependencies).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: './dep',
+        data: expect.objectContaining({
+          importBindings: [{type: 'named', name: 'dep'}],
+        }),
+      }),
+    ]),
+  );
+
+  const moduleSyntax = result.moduleSyntax;
+  expect(moduleSyntax).toBeDefined();
+  if (moduleSyntax == null) {
+    throw new Error('Expected moduleSyntax metadata to be present');
+  }
+
+  const finalized = await Transformer.finalizeModule(
+    result.output[0].data.code,
+    moduleSyntax,
+    {
+      usedExports: {type: 'named', names: ['foo']},
+      filename: 'local/file.js',
+      compact: true,
+      reexportDemandBySource: {},
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: moduleSyntax.parserPlugins,
+    },
+  );
+
+  expect(finalized.code).toContain('__d(function');
+  expect(finalized.code).toContain('exports.foo=');
+  expect(finalized.code).not.toContain('exports.bar=');
+});
+
+test('does not defer CJS modules when tree-shake mode is enabled', async () => {
+  const result = await Transformer.transform(
+    baseConfig,
+    '/root',
+    'local/file.js',
+    Buffer.from('const x = require("./dep"); module.exports = x;', 'utf8'),
+    {
+      ...baseTransformOptions,
+      dev: false,
+      minify: false,
+      unstable_treeShake: true,
+    },
+  );
+
+  expect(result.output[0].type).toBe('js/module');
+  expect(result.output[0].data.code).toContain('__d(function');
+  expect(result.output[0].data.code).toContain('require(_dependencyMap[0])');
+  expect(result.moduleSyntax).toBeUndefined();
+});
+
+test('narrows export-star during finalization when demand is proven', async () => {
+  const finalized = await Transformer.finalizeModule(
+    'export * from "./dep";',
+    {
+      directExportNames: [],
+      exports: [{source: './dep', type: 'reExportAll'}],
+      isESModule: true,
+      parserPlugins: ['flow'],
+    },
+    {
+      usedExports: {type: 'named', names: ['foo']},
+      filename: 'local/file.js',
+      compact: true,
+      reexportDemandBySource: {'./dep': ['foo']},
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: ['flow'],
+    },
+  );
+
+  expect(finalized.code).toContain('./dep');
+  expect(finalized.code).toContain('exports.foo=');
+  expect(finalized.code).not.toContain('for(');
+});
+
+test('keeps export-star during finalization when demand is not proven', async () => {
+  const finalized = await Transformer.finalizeModule(
+    'export * from "./dep";',
+    {
+      directExportNames: [],
+      exports: [{source: './dep', type: 'reExportAll'}],
+      isESModule: true,
+      parserPlugins: ['flow'],
+    },
+    {
+      usedExports: {type: 'named', names: ['foo']},
+      filename: 'local/file.js',
+      compact: true,
+      reexportDemandBySource: null,
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: ['flow'],
+    },
+  );
+
+  expect(finalized.code).toContain('./dep');
+  expect(finalized.code).toContain('for(');
+});
+
+test('replaces export-star with an import when none of its names are used', async () => {
+  const finalized = await Transformer.finalizeModule(
+    'export * from "./dep";',
+    {
+      directExportNames: [],
+      exports: [{source: './dep', type: 'reExportAll'}],
+      isESModule: true,
+      parserPlugins: ['flow'],
+    },
+    {
+      usedExports: {type: 'named', names: ['foo']},
+      filename: 'local/file.js',
+      compact: true,
+      reexportDemandBySource: {},
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: ['flow'],
+    },
+  );
+
+  expect(finalized.code).toContain('./dep');
+  expect(finalized.code).not.toContain('for(');
+});
+
+test('finalizes with the import/export plugin of a custom worker', async () => {
+  const importExportPlugin = jest.fn((_babel: unknown, _options: unknown) => ({
+    visitor: {
+      ExportNamedDeclaration(path: $FlowFixMe) {
+        path.replaceWithSourceString('customLowering()');
+      },
+    },
+  }));
+  const finalized = await Transformer.finalizeModule(
+    'export const foo = 1;',
+    {
+      directExportNames: ['foo'],
+      exports: [{localName: 'foo', name: 'foo', type: 'named'}],
+      isESModule: true,
+      parserPlugins: ['flow'],
+    },
+    {
+      usedExports: {type: 'all'},
+      filename: 'local/file.js',
+      compact: true,
+      reexportDemandBySource: null,
+      dependencyMapName: '_dependencyMap',
+      globalPrefix: '',
+      liveBindings: true,
+      minify: false,
+      minifierPath: 'minifyModulePath',
+      minifierConfig: {output: {comments: false}},
+      dev: false,
+      eliminatedReexportSources: {},
+      parserPlugins: ['flow'],
+    },
+    {unstable_importExportPlugin: importExportPlugin},
+  );
+
+  expect(finalized.code).toContain('customLowering()');
+  expect(finalized.code).not.toContain('exports.foo');
+  expect(importExportPlugin.mock.calls[0][1]).toEqual({
+    importAll: '_$$_IMPORT_ALL',
+    importDefault: '_$$_IMPORT_DEFAULT',
+    liveBindings: true,
+    resolve: false,
+  });
+});
+
+describe('unstable_transformESModule', () => {
+  const transformSource = (code: string) =>
+    Transformer.unstable_transformESModule(
+      {
+        ast: require('@babel/parser').parse(code, {sourceType: 'unambiguous'}),
+        code,
+        filename: 'local/file.js',
+        functionMap: null,
+        type: 'js/module',
+      },
+      baseConfig,
+      {...baseTransformOptions, dev: false, unstable_treeShake: true},
+    );
+
+  test('matches the output of transform for an ES module', async () => {
+    const code = 'import {a} from "./a"; export const b = a;';
+    const expected = await Transformer.transform(
+      {
+        ...baseConfig,
+        babelTransformerPath:
+          require.resolve('./fixtures/passthroughTransformer'),
+      },
+      '/root',
+      'local/file.js',
+      Buffer.from(code, 'utf8'),
+      {
+        ...baseTransformOptions,
+        dev: false,
+        unstable_treeShake: true,
+      },
+    );
+    const actual = transformSource(code);
+
+    expect(actual?.output[0].data.code).toBe(expected.output[0].data.code);
+    expect(actual?.moduleSyntax).toEqual(expected.moduleSyntax);
+    expect(actual?.dependencies.map(dep => dep.name)).toEqual(['./a']);
+  });
+
+  test('returns null for a CommonJS module', () => {
+    expect(transformSource('module.exports = require("./a");')).toBe(null);
+  });
+});
+
 describe('import() parsed as ImportExpression', () => {
   let createImportExpressions = false;
 

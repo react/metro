@@ -60,6 +60,23 @@ export type RequireContextParams = Readonly<{
   mode: ContextMode,
 }>;
 
+export type ImportBinding =
+  | {type: 'unused'}
+  | {type: 'default', onlyUsedBy?: ReadonlyArray<string>}
+  | {
+      type: 'named',
+      name: string,
+      as?: string,
+      onlyUsedBy?: ReadonlyArray<string>,
+    }
+  | {type: 'namespace'}
+  | {type: 'sideEffectOnly'};
+
+export type ReexportBinding =
+  | {type: 'reExportNamed', name: string, as: string}
+  | {type: 'reExportAll'}
+  | {type: 'reExportNamespace', as: string};
+
 type DependencyData = Readonly<{
   // A locally unique key for this dependency within the current module.
   key: string,
@@ -75,11 +92,17 @@ type DependencyData = Readonly<{
   locs: ReadonlyArray<ReadonlySourceLocation>,
   /** Context for requiring a collection of modules. */
   contextParams?: RequireContextParams,
+  /** Import bindings from ImportDeclaration (tree shaking). */
+  importBindings?: ReadonlyArray<ImportBinding>,
+  /** Re-export bindings from export-from declarations (tree shaking). */
+  reexportBindings?: ReadonlyArray<ReexportBinding>,
 }>;
 
 export type MutableInternalDependency = {
   ...DependencyData,
   locs: Array<ReadonlySourceLocation>,
+  importBindings: Array<ImportBinding>,
+  reexportBindings: Array<ReexportBinding>,
   index: number,
   name: string,
 };
@@ -87,6 +110,7 @@ export type MutableInternalDependency = {
 export type InternalDependency = Readonly<MutableInternalDependency>;
 
 export type State = {
+  analyzeImportUsage: boolean,
   asyncRequireModulePathStringLiteral: ?StringLiteral,
   dependencyCalls: Set<string>,
   dependencyRegistry: DependencyRegistry,
@@ -101,6 +125,7 @@ export type State = {
 };
 
 export type Options = Readonly<{
+  analyzeImportUsage?: boolean,
   asyncRequireModulePath: string,
   dependencyMapName: ?string,
   dynamicRequires: DynamicRequiresBehavior,
@@ -161,6 +186,7 @@ export default function collectDependencies(
   const visited = new WeakSet<CallExpression>();
 
   const state: State = {
+    analyzeImportUsage: options.analyzeImportUsage === true,
     asyncRequireModulePathStringLiteral: null,
     dependencyCalls: new Set(),
     dependencyRegistry: new DependencyRegistry(),
@@ -292,6 +318,13 @@ export default function collectDependencies(
     ExportAllDeclaration: collectImports,
 
     Program(path: NodePath<Program>, state: State) {
+      if (state.analyzeImportUsage) {
+        // Earlier transforms can replace references without updating bindings.
+        path.scope.crawl();
+        if (path.scope.hasGlobal('eval')) {
+          state.analyzeImportUsage = false;
+        }
+      }
       state.asyncRequireModulePathStringLiteral = types.stringLiteral(
         options.asyncRequireModulePath,
       );
@@ -315,10 +348,33 @@ export default function collectDependencies(
   // Compute the list of dependencies.
   const dependencies = new Array<Dependency>(collectedDependencies.length);
 
-  for (const {index, name, ...dependencyData} of collectedDependencies) {
+  for (const {
+    index,
+    name,
+    importBindings,
+    reexportBindings,
+    ...dependencyData
+  } of collectedDependencies) {
+    const data: {
+      key: string,
+      asyncType: AsyncDependencyType | null,
+      isESMImport: boolean,
+      isOptional?: boolean,
+      locs: ReadonlyArray<ReadonlySourceLocation>,
+      contextParams?: RequireContextParams,
+      importBindings?: ReadonlyArray<ImportBinding>,
+      reexportBindings?: ReadonlyArray<ReexportBinding>,
+    } = {...dependencyData};
+    // Only attach binding arrays when non-empty (tree-shaking metadata)
+    if (importBindings.length > 0) {
+      data.importBindings = importBindings;
+    }
+    if (reexportBindings.length > 0) {
+      data.reexportBindings = reexportBindings;
+    }
     dependencies[index] = {
       name,
-      data: dependencyData,
+      data,
     };
   }
 
@@ -484,6 +540,69 @@ function processResolveWeakCall(
   );
 }
 
+function getNamespaceReads(
+  references: ReadonlyArray<NodePath<>>,
+): ?Set<string> {
+  const names = new Set<string>();
+  for (const reference of references) {
+    const member = reference.parentPath;
+    if (
+      member == null ||
+      member.node.type !== 'MemberExpression' ||
+      member.node.object !== reference.node
+    ) {
+      return null;
+    }
+    const parent = member.parent;
+    // Calling a method can expose the entire namespace via `this`.
+    if (
+      ((parent.type === 'CallExpression' ||
+        parent.type === 'OptionalCallExpression') &&
+        parent.callee === member.node) ||
+      (parent.type === 'TaggedTemplateExpression' && parent.tag === member.node)
+    ) {
+      return null;
+    }
+    const {computed, property} = member.node;
+    if (!computed && property.type === 'Identifier') {
+      names.add(property.name);
+    } else if (computed && property.type === 'StringLiteral') {
+      names.add(property.value);
+    } else {
+      return null;
+    }
+  }
+  return names;
+}
+
+// Only defer demand for functions that stripUnusedExports can remove in full.
+function getExportedFunctionOwners(
+  references: ReadonlyArray<NodePath<>>,
+): ?ReadonlyArray<string> {
+  const owners = new Set<string>();
+  for (const reference of references) {
+    const fn = reference.getFunctionParent();
+    if (
+      fn?.node.type !== 'FunctionDeclaration' ||
+      fn.node.id == null ||
+      fn.parentPath?.node.type !== 'ExportNamedDeclaration'
+    ) {
+      return null;
+    }
+    const name = fn.node.id.name;
+    const binding = fn.parentPath.scope.getBinding(name);
+    if (
+      binding == null ||
+      !binding.constant ||
+      binding.referencePaths.some(ref => ref.node !== fn.parent)
+    ) {
+      return null;
+    }
+    owners.add(name);
+  }
+  return [...owners];
+}
+
 function collectImports(path: NodePath<>, state: State): void {
   if (path.node.source) {
     invariant(
@@ -491,13 +610,136 @@ function collectImports(path: NodePath<>, state: State): void {
       'Expected import source to be a string literal.',
     );
 
+    const name = path.node.source.value;
+    const importBindings: Array<ImportBinding> = [];
+    const reexportBindings: Array<ReexportBinding> = [];
+
+    if (path.isImportDeclaration()) {
+      const specifierNodes = path.node.specifiers ?? [];
+      // Skip type-only imports (Flow/TypeScript) — no runtime dependency
+      if (
+        path.node.importKind === 'type' ||
+        path.node.importKind === 'typeof'
+      ) {
+        return;
+      }
+      // Filter out inline type specifiers: import { type T, value } from 'x'
+      const specifiers = specifierNodes.filter(
+        spec =>
+          spec.type !== 'ImportSpecifier' ||
+          (spec.importKind !== 'type' && spec.importKind !== 'typeof'),
+      );
+      // If ALL specifiers were type-only, skip the entire dependency
+      if (specifierNodes.length > 0 && specifiers.length === 0) {
+        return;
+      }
+      if (specifiers.length === 0) {
+        importBindings.push({type: 'sideEffectOnly'});
+      }
+      for (const spec of specifiers) {
+        const binding =
+          state.analyzeImportUsage && spec.local != null
+            ? path.scope.getBinding(spec.local.name)
+            : null;
+        let owners;
+        if (binding != null && binding.constant) {
+          if (!binding.referenced) {
+            importBindings.push({type: 'unused'});
+            continue;
+          }
+          if (spec.type === 'ImportNamespaceSpecifier') {
+            const names = getNamespaceReads(binding.referencePaths);
+            if (names != null) {
+              for (const name of names) {
+                importBindings.push({type: 'named', name});
+              }
+              continue;
+            }
+          } else {
+            owners = getExportedFunctionOwners(binding.referencePaths);
+          }
+        }
+        const condition = owners?.length ? {onlyUsedBy: owners} : {};
+        if (spec.type === 'ImportDefaultSpecifier') {
+          importBindings.push({type: 'default', ...condition});
+        } else if (spec.type === 'ImportNamespaceSpecifier') {
+          importBindings.push({type: 'namespace'});
+        } else if (spec.type === 'ImportSpecifier') {
+          const imported =
+            spec.imported.type === 'StringLiteral'
+              ? spec.imported.value
+              : spec.imported.name;
+          if (imported === 'default') {
+            importBindings.push({type: 'default', ...condition});
+          } else if (imported !== spec.local.name) {
+            importBindings.push({
+              type: 'named',
+              name: imported,
+              as: spec.local.name,
+              ...condition,
+            });
+          } else {
+            importBindings.push({type: 'named', name: imported, ...condition});
+          }
+        }
+      }
+    } else if (path.isExportAllDeclaration()) {
+      // Skip type-only: `export type * from 'x'` (TypeScript 5.0+)
+      if (path.node.exportKind === 'type') {
+        return;
+      }
+      if (path.node.exported != null) {
+        // export * as ns from 'x' (ES2020)
+        const exportedName =
+          path.node.exported.type === 'StringLiteral'
+            ? path.node.exported.value
+            : path.node.exported.name;
+        reexportBindings.push({type: 'reExportNamespace', as: exportedName});
+      } else {
+        reexportBindings.push({type: 'reExportAll'});
+      }
+    } else if (path.isExportNamedDeclaration()) {
+      const specifiers = path.node.specifiers ?? [];
+      // Skip type-only re-exports
+      if (path.node.exportKind === 'type') {
+        return;
+      }
+      // `export {} from 'x'` — side-effect import (forces module evaluation)
+      if (specifiers.length === 0) {
+        importBindings.push({type: 'sideEffectOnly'});
+      }
+      for (const spec of specifiers) {
+        if (spec.type === 'ExportNamespaceSpecifier') {
+          const as = spec.exported.name;
+          reexportBindings.push({type: 'reExportNamespace', as});
+          continue;
+        }
+        if (spec.type !== 'ExportSpecifier') {
+          continue;
+        }
+        const exported =
+          spec.exported.type === 'StringLiteral'
+            ? spec.exported.value
+            : spec.exported.name;
+        const local = spec.local.name;
+        reexportBindings.push({
+          type: 'reExportNamed',
+          name: local,
+          as: exported,
+        });
+      }
+    }
+
     registerDependency(
       state,
       {
-        name: path.node.source.value,
+        name,
         asyncType: null,
         isESMImport: true,
         optional: false,
+        importBindings: importBindings.length > 0 ? importBindings : undefined,
+        reexportBindings:
+          reexportBindings.length > 0 ? reexportBindings : undefined,
       },
       path,
     );
@@ -622,6 +864,8 @@ export type ImportQualifier = Readonly<{
   isESMImport: boolean,
   optional: boolean,
   contextParams?: RequireContextParams,
+  importBindings?: ReadonlyArray<ImportBinding>,
+  reexportBindings?: ReadonlyArray<ReexportBinding>,
 }>;
 
 function registerDependency(
@@ -1029,6 +1273,12 @@ class DependencyRegistry {
         asyncType: qualifier.asyncType,
         isESMImport: qualifier.isESMImport,
         locs: [],
+        importBindings: qualifier.importBindings
+          ? [...qualifier.importBindings]
+          : [],
+        reexportBindings: qualifier.reexportBindings
+          ? [...qualifier.reexportBindings]
+          : [],
         index: this._dependencies.size,
         key: crypto.createHash('sha1').update(key).digest('base64'),
       };
@@ -1042,14 +1292,26 @@ class DependencyRegistry {
 
       dependency = newDependency;
     } else {
+      // Merge bindings when the same module is imported multiple times
+      // (e.g., `import { x } from 'B'` and `export { y } from 'B'`)
+      const mergedImportBindings = qualifier.importBindings?.length
+        ? [...dependency.importBindings, ...qualifier.importBindings]
+        : dependency.importBindings;
+      const mergedReexportBindings = qualifier.reexportBindings?.length
+        ? [...dependency.reexportBindings, ...qualifier.reexportBindings]
+        : dependency.reexportBindings;
+
+      let updated: MutableInternalDependency = {
+        ...dependency,
+        importBindings: mergedImportBindings,
+        reexportBindings: mergedReexportBindings,
+      };
       if (dependency.isOptional && !qualifier.optional) {
         // A previously optionally required dependency was required non-optionally.
         // Mark it non optional for the whole module
-        dependency = {
-          ...dependency,
-          isOptional: false,
-        };
+        updated = {...updated, isOptional: false};
       }
+      dependency = updated;
     }
 
     this._dependencies.set(key, dependency);

@@ -228,6 +228,7 @@ function deferred(
   value: Readonly<{
     dependencies: ReadonlyArray<TransformResultDependency>,
     getSource: () => Buffer,
+    moduleSyntax?: unknown,
     output: ReadonlyArray<MixedOutput>,
     unstable_transformResultKey?: ?string,
   }>,

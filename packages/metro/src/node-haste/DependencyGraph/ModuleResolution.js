@@ -37,6 +37,7 @@ import util from 'node:util';
 
 type Options = Readonly<{
   assetExts: ReadonlySet<string>,
+  collectPackageSideEffects: boolean,
   disableHierarchicalLookup: boolean,
   emptyModulePath: string,
   extraNodeModules: ?any,
@@ -364,6 +365,26 @@ export class ModuleResolver {
     );
   }
 
+  _getSideEffectsFields(
+    filePath: string,
+    observations: ?ResolutionObservations,
+  ): {
+    sideEffects?: boolean | ReadonlyArray<string>,
+    sideEffectsRoot?: string,
+  } {
+    if (!this._options.collectPackageSideEffects) {
+      return {};
+    }
+    const pkg = this._options.getPackageForModule(filePath, observations);
+    if (pkg?.packageJson.sideEffects == null) {
+      return {};
+    }
+    return {
+      sideEffects: pkg.packageJson.sideEffects,
+      sideEffectsRoot: pkg.rootPath,
+    };
+  }
+
   /**
    * TODO: Return Resolution instead of coercing to BundlerResolution here
    */
@@ -373,13 +394,22 @@ export class ModuleResolver {
   ): BundlerResolution {
     switch (resolution.type) {
       case 'sourceFile':
-        return resolution;
+        return this._options.collectPackageSideEffects
+          ? {
+              ...resolution,
+              ...this._getSideEffectsFields(resolution.filePath, observations),
+            }
+          : resolution;
       case 'assetFiles':
         // FIXME: we should forward ALL the paths/metadata,
         // not just an arbitrary item!
         const arbitrary = getArrayLowestItem(resolution.filePaths);
         invariant(arbitrary != null, 'invalid asset resolution');
-        return {filePath: arbitrary, type: 'sourceFile'};
+        return {
+          filePath: arbitrary,
+          type: 'sourceFile',
+          ...this._getSideEffectsFields(arbitrary, observations),
+        };
       case 'empty':
         return this._getEmptyModule(observations);
       case 'virtualModule':

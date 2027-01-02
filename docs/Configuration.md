@@ -734,6 +734,18 @@ Type: `string`
 
 The module (path or package name) that generated asset modules `require()` and call `registerAsset(descriptor)` on. React Native sets this to its `AssetRegistry`.
 
+#### `unstable_treeShake` <div class="label experimental">Experimental</div>
+
+Defaults to `false`. When `true`, Metro can remove unused ES module exports and unused modules declared side-effect-free by their package's `sideEffects` field. Packages without that declaration are treated conservatively.
+
+See [Tree Shaking](./TreeShaking.md) for examples of what Metro can remove and how to declare side effects.
+
+This option applies to complete production bundles built through `Server.build()` (including `metro build`). It does not apply to development, lazy or shallow bundles, RAM bundles, unwrapped modules, static Hermes optimized module factories, or builds with `unstable_moduleIRAnalyzers`. Metro's default worker supports tree shaking. A custom worker must support both the deferred ES module transform and `finalizeModule`; workers without `finalizeModule` keep the normal single-pass transform.
+
+A custom worker that runs Babel itself can pass the resulting AST to `unstable_transformESModule` from `metro-transform-worker` for the first pass. If it has its own import/export plugin, it can wrap `finalizeModule` and pass `{unstable_importExportPlugin}` as the last argument, so that modules behave the same with and without tree shaking.
+
+Calling the lower-level graph APIs directly does not opt into tree shaking. See [Building a bundle from a graph](./TreeShaking.md#building-a-bundle-from-a-graph).
+
 ### Babel-specific transformer options
 
 These options configure the Babel-based compilation done by Metro's default transformer. They only have an effect under the default [`transformerPath`](#transformerpath); custom transformers may ignore them.

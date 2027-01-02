@@ -1,0 +1,4 @@
+{
+  "name": "metro-test-tree-shaking",
+  "sideEffects": ["./exports.js"]
+}
