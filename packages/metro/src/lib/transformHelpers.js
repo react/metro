@@ -83,7 +83,7 @@ async function calcTransformerOptions(
         resolverOptions,
       ),
       shallow: false,
-      transform: await getTransformFn(
+      transformFn: await getTransformFn(
         [path],
         bundler,
         deltaBundler,

@@ -60,7 +60,7 @@ export default async function getPrependedScripts(
     [moduleSystem, ...polyfillModuleNames],
     {
       resolve,
-      transform: await transformHelpers.getTransformFn(
+      transformFn: await transformHelpers.getTransformFn(
         [moduleSystem, ...polyfillModuleNames],
         bundler,
         deltaBundler,

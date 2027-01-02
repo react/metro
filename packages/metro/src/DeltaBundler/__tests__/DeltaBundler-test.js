@@ -44,7 +44,7 @@ describe('DeltaBundler', () => {
       throw new Error('Never called');
     },
     shallow: false,
-    transform: (modulePath: string) => {
+    transformFn: (modulePath: string) => {
       throw new Error('Never called');
     },
     transformOptions: {
@@ -186,7 +186,7 @@ describe('DeltaBundler', () => {
         .mocked(DeltaCalculator.prototype.getGraph)
         .mockReturnValueOnce(graphA)
         .mockReturnValueOnce(graphB);
-      const transformingOptions = {...options, transform: jest.fn()};
+      const transformingOptions = {...options, transformFn: jest.fn()};
       return [
         await deltaBundler.buildGraph(graphA.entryPoints, transformingOptions),
         await deltaBundler.buildGraph(graphB.entryPoints, transformingOptions),
@@ -196,14 +196,14 @@ describe('DeltaBundler', () => {
     // Fails the next update of the graph built last, after it transforms
     // `paths`.
     function failNextUpdate(paths: ReadonlyArray<string>) {
-      const {transform} = jest
+      const {transformFn} = jest
         .requireMock('../DeltaCalculator')
         .default.mock.calls.at(-1)[2];
       jest
         .mocked(DeltaCalculator.prototype.getDelta)
         .mockImplementationOnce(async () => {
           await Promise.all(
-            paths.map(modulePath => transform(modulePath, null)),
+            paths.map(modulePath => transformFn(modulePath, null)),
           );
           throw new Error('Update failed');
         });
@@ -331,16 +331,16 @@ describe('DeltaBundler', () => {
         .mockReturnValueOnce(graph);
       const c = await deltaBundler.buildGraph(graph.entryPoints, {
         ...options,
-        transform: jest.fn(),
+        transformFn: jest.fn(),
       });
-      const {transform} = jest
+      const {transformFn} = jest
         .requireMock('../DeltaCalculator')
         .default.mock.calls.at(-1)[2];
       jest
         .mocked(DeltaCalculator.prototype.getDelta)
         .mockImplementationOnce(async () => {
           // A virtual module is transformed as its source path.
-          await transform('/c-virtual', {
+          await transformFn('/c-virtual', {
             type: 'buffer',
             source: Buffer.from(''),
             sha1: 'sha1',

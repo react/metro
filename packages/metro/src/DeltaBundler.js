@@ -116,14 +116,14 @@ export default class DeltaBundler<T = MixedOutput> {
           ? deriveVirtualModulePath(modulePath)
           : modulePath,
       );
-      return options.transform(modulePath, virtualSource);
+      return options.transformFn(modulePath, virtualSource);
     };
     const deltaCalculator = new DeltaCalculator(
       new Set(entryPoints),
       this._changeEventSource,
       this.#onModulesReleased == null
         ? options
-        : {...options, transform: recordingTransform},
+        : {...options, transformFn: recordingTransform},
       this.#getInvalidatedModules,
     );
 
