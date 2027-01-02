@@ -313,6 +313,11 @@ test.each([
     'mixed-late-marker-index.js',
     ['function', 'function'],
   ],
+  [
+    'after it requires a module that makes a call',
+    'mixed-requires-call-index.js',
+    ['helper', 'function'],
+  ],
 ])(
   'with unstable_liveBindings, keeps the helper for an ES module that replaces its exports %s',
   async (_, entry, expected) => {
@@ -328,6 +333,32 @@ test.each([
     expect(code.match(PADDED_REQUIRE)).toBe(null);
   },
 );
+
+test('with unstable_liveBindings, requires an ES module that replaces its exports after it requires modules that run no other code', async () => {
+  const {code} = await build('import-export-default/mixed-requires-index.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  expect(code.match(PADDED_REQUIRE)).toHaveLength(1);
+  expect(execBundleWithCachedRequires(code).read()).toBe('helper');
+});
+
+test('with unstable_liveBindings, keeps the helper for an ES module with a function that replaces its exports', async () => {
+  const {code} = await build('import-export-default/mixed-function-index.js', {
+    cachedRequires: true,
+    dev: false,
+    inlineRequires: true,
+    liveBindings: true,
+    minify: false,
+  });
+
+  expect(execBundleWithCachedRequires(code).read()).toBe('second');
+  expect(code.match(PADDED_REQUIRE)).toBe(null);
+});
 
 test('with unstable_liveBindings, keeps the helper where require may be a local binding', async () => {
   const {code} = await build('import-export-default/shadowed-require.js', {

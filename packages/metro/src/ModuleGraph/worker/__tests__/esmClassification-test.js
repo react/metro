@@ -12,6 +12,7 @@
 import {
   canDefineESModuleInterop,
   definesESModuleInterop,
+  loadRunsOnlyRequires,
   mayReplaceRequiredExports,
 } from '../esmClassification';
 import {parse} from '@babel/parser';
@@ -396,7 +397,6 @@ describe('mayReplaceRequiredExports', () => {
 
   test.each([
     ['a call', 'g();'],
-    ['a require', "var g = require('./g');"],
     ['a read of a global', 'var a = g;'],
     [
       'a read of a parameter of another function',
@@ -426,11 +426,59 @@ describe('mayReplaceRequiredExports', () => {
     expect(mayReplaceRequiredExports(ast(`${MARKED} ${code}`))).toBe(true);
   });
 
+  test('tells apart a module that only requires other modules as it loads', () => {
+    const code = `require(_dependencyMap[0]); ${MARKED}`;
+    expect(mayReplaceRequiredExports(ast(code))).toBe('during-its-requires');
+    expect(
+      mayReplaceRequiredExports(
+        ast(`var a = require(_dependencyMap[0]).a; ${MARKED}`),
+      ),
+    ).toBe('during-its-requires');
+    expect(mayReplaceRequiredExports(ast(`g(); ${code}`))).toBe(true);
+    // A function can replace the exports at any later time.
+    expect(
+      mayReplaceRequiredExports(ast(`${code} function g() { ${MARKED} }`)),
+    ).toBe(true);
+  });
+
   test.each([
     ['a function declaration', `function g() { ${MARKED} }`],
     ['a function in an expression', `exports.g = [() => { ${MARKED} }];`],
   ])('rejects an assignment to module.exports in %s', (_, code) => {
     expect(mayReplaceRequiredExports(ast(`${MARKED} ${code}`))).toBe(true);
     expect(mayReplaceRequiredExports(ast(code))).toBe(true);
+  });
+});
+
+describe('loadRunsOnlyRequires', () => {
+  test.each([
+    ['var a = 1; function f() { g(); } exports.a = a;'],
+    ['require(_dependencyMap[0]);'],
+    [
+      'var a = require(_dependencyMap[0]).default, b = require(_dependencyMap[1])["default"];',
+    ],
+    // What a function does when it is called makes no difference.
+    ['function f() { module.exports = {}; }'],
+  ])('accepts %s', code => {
+    expect(loadRunsOnlyRequires(ast(code))).toBe(true);
+  });
+
+  test.each([
+    ['a call of what is required', 'require(_dependencyMap[0])();'],
+    ['a method of require', 'require.resolveWeak(_dependencyMap[0]);'],
+    [
+      'a computed read of what is required',
+      'var a; a = require(_dependencyMap[0])[a];',
+    ],
+    [
+      'a read of a property of a property',
+      'var a = require(_dependencyMap[0]).a.b;',
+    ],
+    [
+      'a local named require',
+      'function require() {} require(_dependencyMap[0]);',
+    ],
+  ])('rejects %s', (_, code) => {
+    expect(loadRunsOnlyRequires(ast(code))).toBe(false);
   });
 });

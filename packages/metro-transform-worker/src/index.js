@@ -62,6 +62,7 @@ import collectDependencies from 'metro/private/ModuleGraph/worker/collectDepende
 import {
   canDefineESModuleInterop,
   definesESModuleInterop,
+  loadRunsOnlyRequires,
   mayReplaceRequiredExports,
 } from 'metro/private/ModuleGraph/worker/esmClassification';
 import generateImportNames from 'metro/private/ModuleGraph/worker/generateImportNames';
@@ -223,8 +224,13 @@ export type JsOutput = Readonly<{
     // Under the same options, set for an ES module that may replace its
     // exports after another module has required it. Hermes caches the first
     // `require`, so a default or namespace import of the module must keep its
-    // helper.
-    unstable_mayReplaceRequiredExports?: true,
+    // helper. With `'during-its-requires'`, only code that its requires run
+    // can do so.
+    unstable_mayReplaceRequiredExports?: true | 'during-its-requires',
+    // Under the same options, set for a module whose loading runs no code
+    // outside it except the top level of the modules that it requires (see
+    // `loadRunsOnlyRequires`).
+    unstable_loadRunsOnlyRequires?: true,
     // With `unstable_liveBindings`, set for an ES module whose `__esModule` the
     // module system defines, through its flags (`MODULE_FLAGS`). Unlike
     // `isESModule`, also set for a module that replaces `module.exports`.
@@ -470,7 +476,8 @@ async function transformJS(
   let isESModule: ?boolean;
   const cachedRequireData: {
     unstable_liveImportCallNames?: ReadonlyArray<string>,
-    unstable_mayReplaceRequiredExports?: true,
+    unstable_loadRunsOnlyRequires?: true,
+    unstable_mayReplaceRequiredExports?: true | 'during-its-requires',
   } = {};
   const isMarkedByModuleSystem =
     moduleSystemMarksESModule && importExportOut.isESModule;
@@ -542,13 +549,19 @@ async function transformJS(
           importAll,
         ];
       }
+      if (hasCachedRequires && loadRunsOnlyRequires(ast)) {
+        cachedRequireData.unstable_loadRunsOnlyRequires = true;
+      }
       // A module with dependencies may re-export an ES module wholesale, e.g.
       // `module.exports = require('./esm')`, so only a module without them can
       // be ruled out.
       if (definesESModuleInterop(ast, {isMarkedByModuleSystem})) {
         isESModule = true;
-        if (hasCachedRequires && mayReplaceRequiredExports(ast)) {
-          cachedRequireData.unstable_mayReplaceRequiredExports = true;
+        const mayReplaceExports =
+          hasCachedRequires && mayReplaceRequiredExports(ast);
+        if (mayReplaceExports !== false) {
+          cachedRequireData.unstable_mayReplaceRequiredExports =
+            mayReplaceExports;
         }
       } else if (dependencies.length === 0 && !canDefineESModuleInterop(ast)) {
         isESModule = false;
