@@ -299,12 +299,11 @@ function parseSvg(content: Buffer): ?Dimensions {
   const header = content
     .subarray(0, Math.min(content.length, MAX_SVG_HEADER_LENGTH))
     .toString('utf8');
-  const rootStartMatch = /<svg(?:\s|>)/.exec(header);
-  if (rootStartMatch == null || rootStartMatch.index == null) {
+  const rootStart = findSvgRootStart(header);
+  if (rootStart == null) {
     return null;
   }
 
-  const rootStart = rootStartMatch.index;
   const rootEnd = findTagEnd(header, rootStart);
   if (rootEnd == null) {
     return null;
@@ -346,6 +345,20 @@ function parseSvg(content: Buffer): ?Dimensions {
     };
   }
   return viewBox;
+}
+
+// Icon files often start with a comment that shows an example `<svg>` tag, so
+// an `<svg` inside a comment is not the root element.
+function findSvgRootStart(header: string): ?number {
+  const pattern = /<!--[\s\S]*?(?:-->|$)|<svg(?:\s|>)/g;
+  let match = pattern.exec(header);
+  while (match != null) {
+    if (!match[0].startsWith('<!--')) {
+      return match.index;
+    }
+    match = pattern.exec(header);
+  }
+  return null;
 }
 
 function findTagEnd(input: string, start: number): ?number {
