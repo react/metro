@@ -13,6 +13,7 @@ import {
   deriveAbsolutePathFromContext,
   fileMatchesContext,
 } from '../contextModule';
+import path from 'node:path';
 
 describe('deriveAbsolutePathFromContext', () => {
   test('appends a context query parameter to the input path', () => {
@@ -61,4 +62,22 @@ describe('fileMatchesContext', () => {
       }),
     ).toBe(true);
   });
+
+  test.each([/\.js$/g, /.*\.js$/y])(
+    'matches every file when the filter is %s',
+    filter => {
+      const context = {
+        mode: 'sync',
+        from: path.resolve('/path/to/project'),
+        filter,
+        recursive: true,
+      } as const;
+      const files = ['a.js', 'b.js', 'c.js'].map(name =>
+        path.join(context.from, name),
+      );
+      expect(files.filter(file => fileMatchesContext(file, context))).toEqual(
+        files,
+      );
+    },
+  );
 });
