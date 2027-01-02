@@ -3380,19 +3380,19 @@ flatted@^3.1.0:
   resolved "https://registry.yarnpkg.com/flatted/-/flatted-3.2.7.tgz#609f39207cb614b89d0765b477cb2d437fbf9787"
   integrity sha512-5nqDSxl8nn5BSNxyR3n4I6eDmbolI6WT+QqR547RwxQapgjQBmtktdP+HTBb/a/zLsbzERTONyUB5pefh5TtjQ==
 
-flow-api-translator@0.354.0:
-  version "0.354.0"
-  resolved "https://registry.yarnpkg.com/flow-api-translator/-/flow-api-translator-0.354.0.tgz#6c4169430d2f6e1030d1d8cba0a72b78311d8824"
-  integrity sha512-IVuI0h5hNKtfl7ElS9rGW0izxEMKnbSrgHakaf1B5h6MusYxy/MU2Iok7mDyE2bFyt8zxmlUwxUUDytHTc/1Rw==
+flow-api-translator@0.355.0:
+  version "0.355.0"
+  resolved "https://registry.yarnpkg.com/flow-api-translator/-/flow-api-translator-0.355.0.tgz#874c089c6489642b12ffe6f560df283558a2e0e2"
+  integrity sha512-0hLt8LrAPvB6zjnZTec4UW17ZFUK+Z0uyqnIWPpkTuDBgdvFTloqnK/QU6dWGDcDiAQtSyjr3xGD6S1IT/KF+Q==
   dependencies:
     "@babel/code-frame" "^7.16.0"
     "@typescript-eslint/parser" "8.38.0"
     "@typescript-eslint/visitor-keys" "8.38.0"
     flow-enums-runtime "^0.0.6"
-    flow-eslint "0.354.0"
-    flow-estree "0.354.0"
-    flow-parser "0.354.0"
-    flow-transform "0.354.0"
+    flow-eslint "0.355.0"
+    flow-estree "0.355.0"
+    flow-parser "0.355.0"
+    flow-transform "0.355.0"
     typescript "5.3.2"
 
 flow-bin@^0.354.0:
@@ -3405,38 +3405,38 @@ flow-enums-runtime@^0.0.6:
   resolved "https://registry.yarnpkg.com/flow-enums-runtime/-/flow-enums-runtime-0.0.6.tgz#5bb0cd1b0a3e471330f4d109039b7eba5cb3e787"
   integrity sha512-3PYnM29RFXwvAN6Pc/scUfkI7RwhQ/xqyLUyPNlXUp9S40zI8nup9tUSrTLSVnWGBN38FNiGWbwZOB6uR4OGdw==
 
-flow-eslint@0.354.0:
-  version "0.354.0"
-  resolved "https://registry.yarnpkg.com/flow-eslint/-/flow-eslint-0.354.0.tgz#aea8795aeb067c3eb0a6faf3ae7c65489c788d9a"
-  integrity sha512-R0lFH/TM3cTqFNP9vutA65m+FawGDArE7SZAvyJtxXgExvU1aohNrGhtrhb5jZqQ+opIHbDKGLZP1/+Fbp98XQ==
+flow-eslint@0.355.0:
+  version "0.355.0"
+  resolved "https://registry.yarnpkg.com/flow-eslint/-/flow-eslint-0.355.0.tgz#93508a66bcf476a1b7c0cfc98436fd5c352ceffe"
+  integrity sha512-HMf4Luylowvt5kR9dQXuZnLUnHy2Qqr1Kl2RL0k+ginUt1IOn2m/PtjcJnu4DviM44adssLXdqs0rHPS4CG19Q==
   dependencies:
     esrecurse "^4.3.0"
-    flow-estree "0.354.0"
-    flow-parser "0.354.0"
+    flow-estree "0.355.0"
+    flow-parser "0.355.0"
 
-flow-estree@0.354.0:
-  version "0.354.0"
-  resolved "https://registry.yarnpkg.com/flow-estree/-/flow-estree-0.354.0.tgz#ccbccda5ee40c56badcfac5853be0c71fb7922a9"
-  integrity sha512-iPLdojO0gxsUMhB1YU46y/jb1Z3yYHMsKbvt+AmNc3d/+XmdgJHdJ/A9VJsmVb9MJMDKoPkYFVRXaQebixwe5A==
+flow-estree@0.355.0:
+  version "0.355.0"
+  resolved "https://registry.yarnpkg.com/flow-estree/-/flow-estree-0.355.0.tgz#476bccd03433679a1966b54f3575e00b355ff9bb"
+  integrity sha512-ZHEGnb0MruJucT2WKPdkobzbb/jVeQNG+BpkF199av/bb+HrTVzhr8Qag8N1oWb1EWMZLv/Svt8IHelme24PCg==
 
-flow-parser@0.*, flow-parser@0.354.0:
-  version "0.354.0"
-  resolved "https://registry.yarnpkg.com/flow-parser/-/flow-parser-0.354.0.tgz#9692853efe393fb1687d7b7a69bfb2f7ea186af3"
-  integrity sha512-6fQ/nvkBD4+Pib6kUj06CTEwE1d0jS7crHP3CA0qXJSHqEqO1V/A9+ImMQJjvewbQRJ3bOCtV0zdueDslc+Sow==
+flow-parser@0.*, flow-parser@0.355.0:
+  version "0.355.0"
+  resolved "https://registry.yarnpkg.com/flow-parser/-/flow-parser-0.355.0.tgz#b7d33545ee4af82c17ba95963229f925793dee55"
+  integrity sha512-AXN510j7tL1/BngUULgR7CdlpISEeI4wafrRyFE0PS0jZ35SPnI6peaEpi09i4KI/x0kH0BzMwaqFiGLjDfPdg==
   dependencies:
-    flow-estree "0.354.0"
+    flow-estree "0.355.0"
 
-flow-transform@0.354.0:
-  version "0.354.0"
-  resolved "https://registry.yarnpkg.com/flow-transform/-/flow-transform-0.354.0.tgz#fa00795e02d288c8fd95b30d5e5a722ed9c38247"
-  integrity sha512-k/j5S95a6vKmWposi7rltphGWonsGAtj5Iv9h9R3KhFIJmPQBJi0KmofqRpwBpbaehl2DzmfXOKECIgeU+L7fA==
+flow-transform@0.355.0:
+  version "0.355.0"
+  resolved "https://registry.yarnpkg.com/flow-transform/-/flow-transform-0.355.0.tgz#ba1b644a71c7e56f9a73d9ca52a4084e29d07804"
+  integrity sha512-r5fZorMCUIL010souPDOQwz3ChGGj1YrrnuNWlqwEofZY0y00HMAkJvfZDIt+0kd0OzC9WE2Rw9ZrxEceRE9AA==
   dependencies:
     "@babel/code-frame" "^7.16.0"
     esquery "^1.4.0"
     flow-enums-runtime "^0.0.6"
-    flow-eslint "0.354.0"
-    flow-estree "0.354.0"
-    flow-parser "0.354.0"
+    flow-eslint "0.355.0"
+    flow-estree "0.355.0"
+    flow-parser "0.355.0"
     string-width "4.2.3"
 
 for-each@^0.3.3, for-each@^0.3.5:
