@@ -273,6 +273,21 @@ test('symbolicating a profiler map', async () =>
     execute([TESTFILE_MAP, resolve('testfile.profmap')]),
   ).resolves.toMatchSnapshot());
 
+test('symbolicating a profiler map with no trailing newline', async () => {
+  const input = read('testfile.profmap');
+  expect(input.endsWith('\n')).toBe(true);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metro-symbolicate-'));
+  try {
+    const profmap = path.join(tmpDir, 'testfile.profmap');
+    fs.writeFileSync(profmap, input.trimEnd());
+    expect(await execute([TESTFILE_MAP, profmap])).toEqual(
+      await execute([TESTFILE_MAP, resolve('testfile.profmap')]),
+    );
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+});
+
 test('symbolicating an attribution file', async () =>
   await expect(
     execute(

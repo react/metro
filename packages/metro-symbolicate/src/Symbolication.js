@@ -198,10 +198,12 @@ class SymbolicationContext<ModuleIdsT> {
   // JS_0163_xxxxxxxxxxxxxxxxxxxxxx value 108267
 
   symbolicateProfilerMap(mapFile: string): string {
-    return fs
-      .readFileSync(mapFile, 'utf8')
-      .split('\n')
-      .slice(0, -1)
+    const lines = fs.readFileSync(mapFile, 'utf8').split('\n');
+    // The last line may not end with a newline.
+    if (lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    return lines
       .map(line => {
         const line_list = line.split(' ');
         const trampoline = line_list[0];
