@@ -160,12 +160,12 @@ const esModuleExportTemplate = template.statement(`
 `);
 
 /**
- * With live bindings, imports of these exports of React's JSX runtimes are
- * copied when the importing module loads, as without live bindings. The
- * runtimes are CommonJS modules that assign each export once, and Node also
- * copies the named exports of a CommonJS module once it has run. A copy is
- * only undefined if the runtime is still loading, i.e. in a cycle, and the
- * runtimes require nothing but `react`.
+ * With live bindings, imports from `react`, and of these exports of its JSX
+ * runtimes, are copied when the importing module loads, as without live
+ * bindings. They are CommonJS modules that assign each export once, and Node
+ * also copies the named exports of a CommonJS module once it has run. A copy is
+ * only undefined if its module is still loading, i.e. in a cycle. The runtimes
+ * require nothing but `react`, which requires nothing.
  */
 const JSX_RUNTIMES = new Set(['react/jsx-runtime', 'react/jsx-dev-runtime']);
 const JSX_RUNTIME_EXPORTS = new Set(['Fragment', 'jsx', 'jsxDEV', 'jsxs']);
@@ -952,8 +952,8 @@ export default function importExportPlugin({
    * exports, or of `importDefault(m)` for a default import, so that it sees the
    * binding's current value. An import that the module exports is re-exported
    * from its module instead, and a string-named import used as a JSX element
-   * name is copied, because JSX has no computed member access. Imports from a
-   * JSX runtime are copied too (see `JSX_RUNTIMES`).
+   * name is copied, because JSX has no computed member access. Imports from
+   * React are copied too (see `JSX_RUNTIMES`).
    */
   function lowerImports(
     path: NodePath<Program>,
@@ -1039,6 +1039,10 @@ export default function importExportPlugin({
                 t.stringLiteral(imported),
                 true,
               );
+        if (source.value === 'react') {
+          declare(t.identifier(local), read());
+          continue;
+        }
         if (isJSXRuntime && JSX_RUNTIME_EXPORTS.has(imported)) {
           declare(t.identifier(local), read());
           copiesFromJSXRuntime.push(t.identifier(local));
