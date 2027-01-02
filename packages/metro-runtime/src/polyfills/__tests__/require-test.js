@@ -12,6 +12,7 @@
 
 const {transformSync} = require('@babel/core');
 const fs = require('node:fs');
+const v8 = require('node:v8');
 const vm = require('node:vm');
 
 function createModule(
@@ -3739,6 +3740,130 @@ describe('require', () => {
         expect(isAccessor(barrel, 'Component')).toBe(false);
         expect({...barrel}).toEqual({Component: 'Component', D: 'default'});
       });
+
+      test('keeps the order of a barrel with many lazy exports', () => {
+        createLiveModuleSystem(false);
+        const namesOf = moduleId =>
+          Array.from({length: 40}, (_, i) => `m${moduleId}e${i}`);
+
+        createLiveModule(
+          moduleSystem,
+          0,
+          'barrel.js',
+          (
+            global,
+            require,
+            importDefault,
+            importAll,
+            module,
+            exports,
+            dependencyMap,
+            linkExports,
+          ) => {
+            esModule(exports);
+            linkExports(1, namesOf(1), exports);
+            linkExports(2, namesOf(2), exports);
+          },
+        );
+        for (const moduleId of [1, 2]) {
+          createLiveModule(
+            moduleSystem,
+            moduleId,
+            `source${moduleId}.js`,
+            (global, require, importDefault, importAll, module, exports) => {
+              esModule(exports);
+              for (const name of namesOf(moduleId)) {
+                exports[name] = name;
+              }
+            },
+          );
+        }
+
+        const barrel = moduleSystem.__r(0);
+        const names = [...namesOf(1), ...namesOf(2)];
+        expect(barrel.m2e5).toBe('m2e5');
+        expect(Object.keys(barrel)).toEqual(names);
+        expect(names.map(name => barrel[name])).toEqual(names);
+        expect(Object.keys(barrel)).toEqual(names);
+        expect(names.some(name => isAccessor(barrel, name))).toBe(false);
+      });
+
+      let caseIndex = 0;
+      test.each([
+        [64, 'lazy exports', true],
+        [65, 'lazy exports', false],
+        [65, 'exports through `export *` of a barrel', false],
+      ])(
+        'leaves a module with %i %s in fast mode in V8: %s',
+        (count, kind, isFast) => {
+          // Natives syntax is the only way to observe V8's mode.
+          v8.setFlagsFromString('--allow-natives-syntax');
+          // eslint-disable-next-line no-new-func
+          const hasFastProperties = new Function(
+            'object',
+            'return %HasFastProperties(object)',
+          );
+          createLiveModuleSystem(false);
+          // V8 switches an object to dictionary mode when it defines a getter
+          // that another object defined first with another function, so each
+          // case has its own names.
+          const prefix = `case${caseIndex++}e`;
+          const names = Array.from({length: count}, (_, i) => prefix + i);
+          createLiveModule(
+            moduleSystem,
+            0,
+            'index.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              esModule(exports);
+              exports.own = 'own';
+              linkExports(1, exports);
+            },
+          );
+          createLiveModule(
+            moduleSystem,
+            1,
+            'barrel.js',
+            (
+              global,
+              require,
+              importDefault,
+              importAll,
+              module,
+              exports,
+              dependencyMap,
+              linkExports,
+            ) => {
+              esModule(exports);
+              linkExports(2, names, exports);
+            },
+          );
+          createLiveModule(
+            moduleSystem,
+            2,
+            'source.js',
+            (global, require, importDefault, importAll, module, exports) => {
+              esModule(exports);
+              for (const name of names) {
+                exports[name] = name;
+              }
+            },
+          );
+
+          const reexports = moduleSystem.__r(kind === 'lazy exports' ? 1 : 0);
+          expect(hasFastProperties(reexports)).toBe(isFast);
+          expect(reexports[names[0]]).toBe(names[0]);
+          expect(hasFastProperties(reexports)).toBe(isFast);
+        },
+      );
 
       test.each([[true], [false]])(
         'exports all but the default export and those already defined (dev: %s)',
